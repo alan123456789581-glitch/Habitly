@@ -209,3 +209,16 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .modal-backdrop .modal{margin:auto;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain}
 .modal-backdrop .close-modal{position:sticky;top:0;float:right;z-index:2;margin:-14px -14px 0 8px;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:var(--surface);color:var(--ink);font-size:22px;cursor:pointer}
 .modal-backdrop .close-modal:hover{background:var(--surface-2)}
+
+/* 發文視窗 */
+.post-modal{max-width:520px}
+.post-composer{display:flex;gap:12px;align-items:flex-start;margin:6px 0 16px}
+.post-composer .avatar{flex:none}
+.post-composer-main{flex:1;min-width:0}
+.post-composer-main strong{display:block;font-size:14px;margin:4px 0 8px}
+.post-composer textarea{width:100%;resize:vertical;min-height:110px;border:1px solid var(--line);border-radius:12px;padding:12px;font:inherit;font-size:15px;line-height:1.6;background:var(--surface);color:var(--ink)}
+.post-composer textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.post-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:8px}
+.post-modal-foot span{color:var(--muted);font-size:13px}
+.post-modal-foot .primary-btn{min-width:96px}
+.post-modal-foot .primary-btn:disabled{opacity:.45;cursor:not-allowed}

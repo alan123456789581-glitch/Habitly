@@ -1550,25 +1550,53 @@ document.getElementById("send-friend-request").addEventListener("click", async (
 renderSocialState();
 if (supabaseUser) loadSocialState();
 
-document.getElementById("share-post").addEventListener("click", async () => {
-  const body = window.prompt("想分享什麼進度？");
-  if (!body?.trim()) return;
+// 發文視窗：文字＋可選擇附上自己的一個習慣
+const postModal = document.getElementById("post-modal");
+const postBody = document.getElementById("post-body");
+const postHabitSelect = document.getElementById("post-habit");
+const postCount = document.getElementById("post-count");
+const submitPost = document.getElementById("submit-post");
+function updatePostComposer() {
+  const length = postBody.value.trim().length;
+  postCount.textContent = `${postBody.value.length} / 500`;
+  submitPost.disabled = length === 0 && !postHabitSelect.value;
+}
+function openPostModal(habitId = "") {
   if (!supabaseEnabled || !supabaseUser) {
     window.alert("請先登入雲端帳號後再分享。");
     return;
   }
-  if (body.trim().length > 500) {
-    window.alert("分享內容最多 500 字。");
-    return;
-  }
-  const { error } = await supabaseClient.from("habitly_posts").insert({
-    user_id: supabaseUser.id,
-    body: body.trim()
-  });
+  const postAvatar = document.getElementById("post-avatar");
+  document.getElementById("post-author").textContent = profile.name || "我";
+  postAvatar.textContent = (profile.name || "我").slice(0, 1);
+  postAvatar.className = `avatar small ${avatarColors.includes(profile.color) ? profile.color : "avatar-indigo"}`;
+  postHabitSelect.innerHTML = '<option value="">不附上</option>' + appData.habits
+    .map((habit) => `<option value="${escapeHtml(habit.id)}">${escapeHtml(habit.name)}（${escapeHtml(habit.frequency || "")}）</option>`)
+    .join("");
+  postHabitSelect.value = habitId;
+  postBody.value = "";
+  updatePostComposer();
+  postModal.classList.add("open");
+  setTimeout(() => postBody.focus(), 50);
+}
+postBody.addEventListener("input", updatePostComposer);
+postHabitSelect.addEventListener("change", updatePostComposer);
+document.getElementById("share-post").addEventListener("click", () => openPostModal());
+document.getElementById("close-post-modal").addEventListener("click", () => postModal.classList.remove("open"));
+submitPost.addEventListener("click", async () => {
+  const habit = appData.habits.find((item) => item.id === postHabitSelect.value);
+  const body = postBody.value.trim() || (habit ? `我正在養成「${habit.name}」，一起來吧！` : "");
+  if (!body) return;
+  submitPost.disabled = true;
+  submitPost.textContent = "發佈中…";
+  const error = await insertPost(body.slice(0, 500), habit);
+  submitPost.textContent = "發佈";
   if (error) {
+    updatePostComposer();
     window.alert(`分享失敗：${error.message}`);
     return;
   }
+  postModal.classList.remove("open");
   await loadFeed();
 });
 
@@ -1646,13 +1674,8 @@ function renderOverviewFeed() {
     : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';
 }
 // 打卡完成時分享：貼文附上習慣資訊，別人看到可以一鍵加入
-async function shareHabitToFeed(habit, note) {
-  if (!supabaseEnabled || !supabaseUser) return;
-  const body = (note || `今天完成了「${habit.name}」！`).slice(0, 500);
-  const { error } = await supabaseClient.from("habitly_posts").insert({
-    user_id: supabaseUser.id,
-    body,
-    habit: {
+function habitPayload(habit) {
+  return {
       name: habit.name,
       icon: habit.icon || "purple",
       frequency: habit.frequency || "",
@@ -1663,8 +1686,19 @@ async function shareHabitToFeed(habit, note) {
       startTime: habit.startTime || null,
       endTime: habit.endTime || null,
       time: habit.time || ""
-    }
+  };
+}
+async function insertPost(body, habit) {
+  const { error } = await supabaseClient.from("habitly_posts").insert({
+    user_id: supabaseUser.id,
+    body,
+    ...(habit ? { habit: habitPayload(habit) } : {})
   });
+  return error;
+}
+async function shareHabitToFeed(habit, note) {
+  if (!supabaseEnabled || !supabaseUser) return;
+  const error = await insertPost((note || `今天完成了「${habit.name}」！`).slice(0, 500), habit);
   if (error) {
     window.alert(`紀錄已儲存，但分享失敗：${error.message}`);
     return;
