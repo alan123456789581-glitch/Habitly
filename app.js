@@ -12,7 +12,6 @@ const initialAppData = {
     name: "林小安",
     handle: "anlin",
     bio: "每天進步一點點，讓好習慣成為生活的一部分。",
-    goal: "探索者",
     color: "avatar-indigo",
     bestStreak: 0,
     currentStreak: 0
@@ -838,7 +837,6 @@ profile.handle = profile.handle.replace(/^@+/, "");
 const profileNameInput = document.getElementById("profile-name-input");
 const profileHandleInput = document.getElementById("profile-handle-input");
 const profileBioInput = document.getElementById("profile-bio-input");
-const profileGoalInput = document.getElementById("profile-goal-input");
 const currentPasswordInput = document.getElementById("current-password-input");
 const newPasswordInput = document.getElementById("new-password-input");
 const confirmPasswordInput = document.getElementById("confirm-password-input");
@@ -924,12 +922,12 @@ function openProfileModal() {
   profileNameInput.value = profile.name;
   profileHandleInput.value = profile.handle;
   profileBioInput.value = profile.bio;
-  profileGoalInput.value = profile.goal;
   currentPasswordInput.value = "";
   newPasswordInput.value = "";
   confirmPasswordInput.value = "";
   updateHandleChangeHint();
   document.querySelectorAll(".color-choice").forEach((choice) => choice.classList.toggle("selected", choice.dataset.color === profile.color));
+  document.querySelectorAll(".color-choice").forEach((choice) => { choice.textContent = (profile.name || "我").slice(0, 1); });
   profileModal.classList.add("open");
 }
 
@@ -1005,7 +1003,6 @@ document.getElementById("save-profile").addEventListener("click", () => {
   profile.name = name;
   profile.handle = nextHandle || profileDefaults.handle;
   profile.bio = profileBioInput.value.trim();
-  profile.goal = profileGoalInput.value;
   appData.user = { ...appData.user, ...profile };
   if (handleChanged && account) {
     const changes = recentHandleChanges(account);
