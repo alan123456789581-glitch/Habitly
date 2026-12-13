@@ -1849,3 +1849,23 @@ document.querySelectorAll(".modal-backdrop:not(#reflection-modal)").forEach((bac
     if (event.target === backdrop) closeTopModal();
   });
 });
+
+// 把每個視窗的叉叉、小標與標題包進固定在頂端的標題列
+document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
+  const closeButton = modal.querySelector(":scope > .close-modal");
+  if (!closeButton) return;
+  const header = document.createElement("div");
+  header.className = "modal-header";
+  const text = document.createElement("div");
+  text.className = "modal-header-text";
+  let node = closeButton.nextElementSibling;
+  while (node && (node.matches(".eyebrow") || node.matches("h2") || node.matches(".modal-heading-actions"))) {
+    const next = node.nextElementSibling;
+    text.appendChild(node);
+    if (!node.matches(".eyebrow")) break;
+    node = next;
+  }
+  header.append(text, closeButton);
+  modal.prepend(header);
+  modal.addEventListener("scroll", () => modal.classList.toggle("scrolled", modal.scrollTop > 4), { passive: true });
+});
