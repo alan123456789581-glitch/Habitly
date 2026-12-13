@@ -222,3 +222,12 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .post-modal-foot span{color:var(--muted);font-size:13px}
 .post-modal-foot .primary-btn{min-width:96px}
 .post-modal-foot .primary-btn:disabled{opacity:.45;cursor:not-allowed}
+
+/* 窄螢幕：格線欄位不要被內容撐寬（1fr 的最小值預設是內容寬度） */
+.panel,.stat-card,.post,.feed,.community-side{min-width:0}
+@media(max-width:900px){
+  .dashboard-bottom,.community-layout{grid-template-columns:minmax(0,1fr)}
+  .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.overview-feed{grid-template-columns:minmax(0,1fr)}
+.overview-post{min-width:0}
