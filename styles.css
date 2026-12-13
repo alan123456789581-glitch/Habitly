@@ -240,3 +240,103 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .modal-header .modal-heading-actions{margin:0}
 .modal-backdrop .modal-header .close-modal{position:static;flex:none;width:36px;height:36px;margin:-4px 0 0;border-radius:50%;display:grid;place-items:center;background:transparent;color:var(--ink);font-size:22px;line-height:1;cursor:pointer}
 .modal-backdrop .modal-header .close-modal:hover{background:var(--surface-2)}
+
+/* 發文照片 */
+.post-photo-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 8px}
+.post-photo-pick .modal-help{margin:0}
+.post-photo-preview{position:relative;margin:0 0 10px;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--surface-2)}
+.post-photo-preview img{display:block;width:100%;max-height:320px;object-fit:contain}
+.post-photo-preview button{position:absolute;top:8px;right:8px;width:30px;height:30px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:18px;line-height:1;cursor:pointer}
+.post-image{display:block;margin:12px 0 4px;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:var(--surface-2)}
+.post-image img{display:block;width:100%;max-height:520px;object-fit:cover}
+
+/* 留言 */
+.post-actions{display:flex;align-items:center;gap:18px}
+.post-actions .comment-toggle{border:0;background:transparent;color:var(--ink);font:500 13px inherit;padding:0;cursor:pointer}
+.post-actions .comment-toggle.open{color:var(--accent)}
+.post-comments{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:grid;gap:12px}
+.comment{display:flex;gap:10px;align-items:flex-start}
+.comment .avatar{width:28px;height:28px;font-size:11px}
+.comment-main{flex:1;min-width:0}
+.comment-meta{display:flex;align-items:baseline;gap:8px}
+.comment-meta strong{font-size:13px}
+.comment-meta small{color:var(--muted);font-size:11px}
+.comment-main p{margin:3px 0 0!important;font-size:14px!important;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
+.delete-comment{margin-left:auto;border:0;background:transparent;color:var(--muted);font:500 11px inherit;cursor:pointer}
+.delete-comment:hover{color:var(--miss)}
+.comment-empty{margin:0!important;color:var(--muted)!important;font-size:13px!important}
+.comment-form{display:flex;gap:8px}
+.comment-form input{flex:1;min-width:0;border:1px solid var(--line);border-radius:999px;padding:9px 14px;font:inherit;background:var(--surface);color:var(--ink);outline:0}
+.comment-form input:focus{border-color:var(--accent)}
+.comment-form .primary-btn{padding:8px 16px;border-radius:999px}
+.post.highlight-post{box-shadow:0 0 0 2px var(--accent);transition:box-shadow .3s}
+
+/* 通知列表 */
+.activity-list{margin-top:10px;gap:2px}
+.activity-item{display:flex;align-items:flex-start;gap:10px;width:100%;border:0;background:transparent;text-align:left;padding:10px 8px;border-radius:10px;font:inherit;color:inherit;cursor:pointer}
+.activity-item:hover{background:var(--surface-2)}
+.activity-item.unread{background:var(--accent-soft)}
+.activity-item .avatar{width:34px;height:34px;font-size:13px}
+.activity-text{flex:1;min-width:0;display:grid;gap:3px;font-size:14px;line-height:1.45}
+.activity-text>span{word-break:break-word}
+.activity-text small{color:var(--muted);font-size:12px}
+.dark-theme .activity-item.unread{background:rgba(0,149,246,.14)}
+
+/* ── 共同習慣 ── */
+.avatar-stack{display:inline-flex;align-items:center;flex:none}
+.avatar-stack .avatar{width:22px;height:22px;font-size:10px;border:2px solid var(--surface);margin-left:-6px}
+.avatar-stack .avatar:first-child{margin-left:0}
+.avatar-stack .avatar.done{box-shadow:0 0 0 2px var(--done)}
+.habit-main{min-width:0}
+.habit-main .habit-group-tag{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:3px 10px 3px 5px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:500 12px inherit;cursor:pointer;max-width:100%}
+.habit-main .habit-group-tag:hover{border-color:var(--accent);color:var(--accent)}
+.habit-main .habit-group-tag span{display:inline-flex;margin:0;color:inherit;font-size:12px}
+.habit-main .habit-group-tag .habit-group-text{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.habit-main .habit-group-tag .avatar{display:inline-grid;color:#fff;font-size:10px}
+.group-side-list{display:grid;gap:4px;margin-top:10px}
+.group-side-item{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;padding:10px 8px;border-radius:10px;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.group-side-item:hover{background:var(--surface-2)}
+.group-side-item .habit-icon{width:32px;height:32px;font-size:14px;flex:none}
+.group-side-main{flex:1;min-width:0;display:grid;gap:2px}
+.group-side-main strong{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.group-side-main span{font-size:12px;color:var(--muted)}
+.group-modal{max-width:520px}
+.group-summary{display:flex;align-items:center;gap:12px;margin:4px 0 14px}
+.group-summary .habit-icon{flex:none}
+.group-summary>div>strong,.group-summary>div>span{display:block}
+.group-summary>div>strong{font-size:14px}
+.group-summary>div>span{font-size:12px;color:var(--muted);margin-top:2px}
+.group-today{border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px;background:var(--surface-2)}
+.group-today-text strong{display:block;font-size:16px}
+.group-today-text span{display:block;font-size:13px;color:var(--muted);margin-top:3px}
+.group-today-bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden}
+.group-today-bar i{display:block;height:100%;background:var(--done);border-radius:999px;transition:width .3s}
+.group-section-title{font-size:13px;color:var(--muted);font-weight:600;margin:18px 0 6px}
+.group-members,.group-days,.group-posts{display:grid;gap:2px}
+.group-member{display:flex;align-items:center;gap:10px;padding:8px 2px}
+.group-member .avatar{width:34px;height:34px;font-size:13px}
+.group-member-main{flex:1;min-width:0}
+.group-member-main strong,.group-member-main span{display:block}
+.group-member-main strong{font-size:14px}
+.group-member-main span{font-size:12px;color:var(--muted);margin-top:2px}
+.group-status{flex:none;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--surface-2);color:var(--muted)}
+.group-status.done{background:rgba(34,160,107,.14);color:var(--done)}
+.group-day{display:flex;align-items:center;gap:10px;padding:6px 2px;font-size:13px}
+.group-day-label{flex:none;width:40px;color:var(--muted);font-size:12px}
+.group-day-text{flex:1;min-width:0}
+.group-post{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;padding:8px 4px;border-radius:10px;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.group-post:hover{background:var(--surface-2)}
+.group-post .avatar{width:30px;height:30px;font-size:12px}
+.group-post-main{flex:1;min-width:0;display:grid;gap:2px}
+.group-post-main strong{font-size:13px}
+.group-post-main span{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.group-post-main small{font-size:11px;color:var(--muted)}
+.group-post img{width:48px;height:48px;border-radius:8px;object-fit:cover;flex:none}
+.group-actions{display:flex;gap:8px;margin-top:20px}
+.group-actions .primary-btn{flex:1}
+.group-actions .leave-group{color:var(--miss)}
+.group-privacy{margin:10px 0 0!important;font-size:12px}
+.post-habit-main .group-count{display:block;margin-top:4px;font-size:12px;color:var(--muted)}
+.post-habit-main button.group-count{border:0;background:transparent;padding:0;color:var(--accent);font:600 12px inherit;cursor:pointer;text-align:left}
+.group-hint{margin:8px 0 0;font-size:12px}
+.heading-buttons{display:inline-flex;gap:14px;align-items:center}

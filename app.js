@@ -223,6 +223,8 @@ function finishRemoteLogin(user) {
   applyProfile();
   formatToday();
   loadSocialState();
+  loadNotifications();
+  loadGroups({ resync: true });
   loadFeed();
 }
 
@@ -281,6 +283,9 @@ async function signInWithSupabase(handle, password) {
 }
 
 let supabaseUser = null;
+// 共同習慣：groupId → 小組摘要（成員、今天完成人數），登入後從 Supabase 載入
+const groupState = { byId: new Map(), loaded: false, error: "" };
+const groupSyncTimers = new Map();
 if (supabaseEnabled) {
   supabaseClient.auth.getSession().then(async ({ data, error }) => {
     if (error) {
@@ -338,6 +343,10 @@ function openRecordEditor(record) {
   const shareToggle = document.getElementById("reflection-share");
   shareToggle.checked = Boolean(supabaseEnabled && supabaseUser) && log?.status !== "completed";
   shareToggle.closest(".share-toggle").classList.toggle("hidden", !(supabaseEnabled && supabaseUser) || log?.status === "completed");
+  const groupHint = document.getElementById("reflection-group-hint");
+  const sharedHabit = Boolean(record.habit.groupId && supabaseEnabled && supabaseUser);
+  groupHint.classList.toggle("hidden", !sharedHabit);
+  groupHint.textContent = sharedHabit ? "這是共同習慣：夥伴會看到你這天有沒有完成，不會看到筆記和照片。" : "";
   renderReflectionMedia();
   reflectionModal.classList.add("open");
 }
@@ -413,6 +422,7 @@ document.getElementById("save-reflection").addEventListener("click", () => {
     if (logIndex >= 0) habit.logs[logIndex] = { ...habit.logs[logIndex], ...log };
     else habit.logs.push(log);
     if (status === "completed" && !alreadyCompleted && shareToFeed) shareHabitToFeed(habit, note);
+    queueGroupSync(habit);
     if (item && check) {
       item.classList.remove("done", "in-progress", "missed", "completed");
       item.classList.add(status);
@@ -1036,6 +1046,8 @@ function createHabitItem(habit, index, schedule = null) {
   const scheduleTime = schedule?.startTime && schedule?.endTime ? `${schedule.startTime} - ${schedule.endTime}` : schedule?.time || habit.time;
   item.querySelector("span").textContent = `${scheduleTime} · ${habit.frequency}`;
   bindHabitCheck(item.querySelector(".check"), habit);
+  const groupTag = buildGroupTag(habit);
+  if (groupTag) item.querySelector(".habit-main").appendChild(groupTag);
   item.dataset.habitIndex = index;
   return item;
 }
@@ -1114,6 +1126,9 @@ async function shareHabitRecord(habit, date, log, status) {
 }
 function openHabitDetails(habit) {
   selectedDetailsHabit = habit;
+  const groupButton = document.getElementById("open-habit-group");
+  groupButton.classList.toggle("hidden", !(supabaseEnabled && supabaseUser));
+  groupButton.textContent = habit.groupId ? "共同習慣" : "邀請朋友";
   habitDetailsMonth.value = monthValue(new Date());
   renderHabitDetails();
   habitDetailsModal.classList.add("open");
@@ -1327,7 +1342,12 @@ function renderHabitViews() {
     deleteButton.textContent = "刪除";
     row.appendChild(deleteButton);
     deleteButton.addEventListener("click", () => {
-      if (!window.confirm(`確定要刪除「${habit.name}」嗎？`)) return;
+      const sharedHabit = Boolean(habit.groupId && supabaseEnabled && supabaseUser);
+      const question = sharedHabit
+        ? `確定要刪除「${habit.name}」嗎？\n也會離開這個共同習慣，其他成員不受影響。`
+        : `確定要刪除「${habit.name}」嗎？`;
+      if (!window.confirm(question)) return;
+      if (sharedHabit) leaveGroupRemote(habit.groupId);
       appData.habits = appData.habits.filter((item) => item.id !== habit.id);
       Object.entries(appData.schedule).forEach(([key, schedules]) => {
         const remaining = schedules.filter((schedule) => schedule.habitId !== habit.id);
@@ -1358,9 +1378,7 @@ formatToday();
 renderHabitViews();
 
 function renderSoloState() {
-  if (appData.community.challenges.length === 0) {
-    document.getElementById("challenge-side").innerHTML = '<h2>熱門挑戰</h2><p>目前還沒有可加入的挑戰。</p><div class="empty-state compact"><span>你可以建立自己的挑戰，邀請好友一起參加。</span></div>';
-  }
+  renderGroupSide();
   applyProfile();
 }
 renderSoloState();
@@ -1423,6 +1441,7 @@ function openSettings() {
   document.getElementById("setting-week-start").value = settings.weekStart;
   document.getElementById("setting-language").value = settings.language;
   document.getElementById("setting-private").checked = settings.private;
+  document.getElementById("setting-social-alerts").checked = Boolean(settings.socialAlerts) && browserNotificationsAllowed();
   settingsModal.classList.add("open");
 }
 document.getElementById("open-settings").addEventListener("click", openSettings);
@@ -1435,6 +1454,14 @@ document.getElementById("save-settings").addEventListener("click", () => {
   settings.weekStart = document.getElementById("setting-week-start").value;
   settings.language = document.getElementById("setting-language").value;
   settings.private = document.getElementById("setting-private").checked;
+  settings.socialAlerts = document.getElementById("setting-social-alerts").checked;
+  if (settings.socialAlerts && "Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission().then((permission) => {
+      if (permission !== "granted") window.alert("瀏覽器沒有允許通知，App 內的通知列表仍然可以使用。");
+    });
+  } else if (settings.socialAlerts && !browserNotificationsAllowed()) {
+    window.alert("這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。App 內的通知列表仍然可以使用。");
+  }
   appData.settings = { ...appData.settings, ...settings };
   safeSetItem("habitly-settings", JSON.stringify(settings));
   safeSetItem("habitly-app-data", JSON.stringify(appData));
@@ -1473,12 +1500,107 @@ const socialState = { incoming: [], friends: [] };
 const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
 }[character]));
+// ── 通知：好友邀請（可接受／拒絕）＋ 按讚、留言、一起養成、好友接受 ──
+const activityList = document.getElementById("activity-list");
+const notificationState = { items: [], unread: 0, seen: new Set(), loaded: false, error: "" };
+function browserNotificationsAllowed() {
+  return "Notification" in window && Notification.permission === "granted";
+}
+function notificationText(item) {
+  const detail = item.detail ? escapeHtml(item.detail) : "";
+  if (item.type === "like") return "對你的貼文按讚";
+  if (item.type === "comment") return detail ? `留言：「${detail}」` : "在你的貼文留言";
+  if (item.type === "join") return detail ? `加入了你的習慣「${detail}」，一起養成` : "加入了你分享的習慣";
+  if (item.type === "friend_accept") return "接受了你的好友邀請";
+  return "有新的動態";
+}
+function updateNotificationBadge() {
+  const total = socialState.incoming.length + notificationState.unread;
+  notificationCount.textContent = total > 99 ? "99+" : String(total);
+  notificationCount.classList.toggle("hidden", total === 0);
+}
+function renderActivity() {
+  if (notificationState.items.length) {
+    activityList.innerHTML = notificationState.items.map((item) => {
+      const name = item.name || item.handle || "使用者";
+      const color = avatarColors.includes(item.color) ? item.color : "avatar-indigo";
+      return `<button class="activity-item${item.read ? "" : " unread"}" type="button" data-notification-type="${escapeHtml(item.type)}" data-post-id="${escapeHtml(item.post_id || "")}"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><span class="activity-text"><span><strong>${escapeHtml(name)}</strong> ${notificationText(item)}</span><small>${formatRelativeTime(item.created_at)}</small></span></button>`;
+    }).join("");
+  } else if (notificationState.error) {
+    activityList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(notificationState.error))}</p>`;
+  } else {
+    activityList.innerHTML = socialState.incoming.length ? "" : '<p class="modal-help">目前沒有新通知。有人按讚、留言或加入你的習慣時會出現在這裡。</p>';
+  }
+}
+async function loadNotifications() {
+  if (!supabaseEnabled || !supabaseUser) return;
+  const { data, error } = await supabaseClient.rpc("get_habitly_notifications", { max_count: 50 });
+  if (error) {
+    console.warn("無法載入通知：", error.message);
+    notificationState.error = error.message;
+    renderActivity();
+    return;
+  }
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const fresh = items.filter((item) => !item.read && !notificationState.seen.has(item.id));
+  items.forEach((item) => notificationState.seen.add(item.id));
+  // 第一次載入不跳提醒，之後只有 App 在背景時才跳
+  if (notificationState.loaded && fresh.length && settings.socialAlerts && browserNotificationsAllowed() && document.hidden) {
+    fresh.slice(0, 3).forEach((item) => {
+      const text = notificationText(item).replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+      new Notification("Habitly", { body: `${item.name || item.handle || "有人"} ${text}`, tag: item.id });
+    });
+  }
+  notificationState.items = items;
+  notificationState.unread = Number(data?.unread) || 0;
+  notificationState.error = "";
+  notificationState.loaded = true;
+  updateNotificationBadge();
+  renderActivity();
+}
+async function markNotificationsRead() {
+  if (!notificationState.unread || !supabaseEnabled || !supabaseUser) return;
+  const { error } = await supabaseClient.rpc("mark_habitly_notifications_read");
+  if (error) return;
+  notificationState.unread = 0;
+  updateNotificationBadge();
+}
+setInterval(() => { if (supabaseUser) loadNotifications(); }, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && supabaseUser) loadNotifications(); });
+activityList.addEventListener("click", (event) => {
+  const item = event.target.closest(".activity-item");
+  if (!item) return;
+  notificationsModal.classList.remove("open");
+  focusPostInFeed(item.dataset.postId, { openCommentsToo: item.dataset.notificationType === "comment" });
+});
+// 切到社群動態並捲到指定貼文（通知、共同習慣頁都會用到）
+async function focusPostInFeed(postId, { openCommentsToo = false } = {}) {
+  showView("community");
+  if (!postId) return;
+  const allTab = document.querySelector('[data-feed-scope="all"]');
+  if (feedState.scope !== "all" && allTab) {
+    document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.classList.toggle("selected", tab === allTab));
+    feedState.scope = "all";
+  }
+  await loadFeed();
+  if (!feedState.posts.some((post) => post.id === postId)) return;
+  if (openCommentsToo) {
+    commentState.open.add(postId);
+    await loadComments(postId);
+  }
+  const element = feedList.querySelector(`[data-post="${CSS.escape(postId)}"]`);
+  if (element) {
+    element.scrollIntoView({ block: "center", behavior: "smooth" });
+    element.classList.add("highlight-post");
+    setTimeout(() => element.classList.remove("highlight-post"), 1800);
+  }
+}
 const renderSocialState = () => {
-  notificationCount.textContent = String(socialState.incoming.length);
-  notificationCount.classList.toggle("hidden", socialState.incoming.length === 0);
+  updateNotificationBadge();
   notificationsList.innerHTML = socialState.incoming.length
     ? socialState.incoming.map((request) => `<div class="notification-item"><div><strong>${escapeHtml(request.name || request.handle || "使用者")}</strong><span>@${escapeHtml(request.handle || "")} 邀請你成為好友</span></div><div class="notification-actions"><button class="primary-btn accept-request" data-request-id="${request.id}">接受</button><button class="secondary-btn decline-request" data-request-id="${request.id}">拒絕</button></div></div>`).join("")
-    : '<p class="modal-help">目前沒有新的好友邀請。</p>';
+    : "";
+  renderActivity();
   friendsList.innerHTML = socialState.friends.length
     ? socialState.friends.map((friend) => `<div class="friend-item"><span class="avatar avatar-indigo">${escapeHtml((friend.name || friend.handle || "?").slice(0, 1))}</span><div><strong>${escapeHtml(friend.name || friend.handle)}</strong><small>@${escapeHtml(friend.handle || "")}</small></div></div>`).join("")
     : '<p class="modal-help">尚未有好友。</p>';
@@ -1502,7 +1624,9 @@ document.getElementById("open-friend").addEventListener("click", () => friendMod
 document.getElementById("close-friend-modal").addEventListener("click", () => friendModal.classList.remove("open"));
 document.getElementById("open-notifications").addEventListener("click", async () => {
   notificationsModal.classList.add("open");
-  await loadSocialState();
+  if (!notificationState.loaded) activityList.innerHTML = '<p class="modal-help">載入中…</p>';
+  await Promise.all([loadSocialState(), loadNotifications()]);
+  await markNotificationsRead();
 });
 document.getElementById("close-notifications").addEventListener("click", () => notificationsModal.classList.remove("open"));
 notificationsList.addEventListener("click", async (event) => {
@@ -1553,10 +1677,89 @@ const postBody = document.getElementById("post-body");
 const postHabitSelect = document.getElementById("post-habit");
 const postCount = document.getElementById("post-count");
 const submitPost = document.getElementById("submit-post");
+const POST_IMAGE_BUCKET = "habitly-post-images";
+const postPhotoInput = document.getElementById("post-photo-input");
+const postPhotoPreview = document.getElementById("post-photo-preview");
+const postPhotoImg = document.getElementById("post-photo-img");
+const postPhotoHint = document.getElementById("post-photo-hint");
+let postPhoto = null;
 function updatePostComposer() {
   const length = postBody.value.trim().length;
   postCount.textContent = `${postBody.value.length} / 500`;
-  submitPost.disabled = length === 0 && !postHabitSelect.value;
+  submitPost.disabled = length === 0 && !postHabitSelect.value && !postPhoto;
+}
+function clearPostPhoto() {
+  if (postPhoto) URL.revokeObjectURL(postPhoto.previewUrl);
+  postPhoto = null;
+  postPhotoInput.value = "";
+  postPhotoImg.removeAttribute("src");
+  postPhotoPreview.classList.add("hidden");
+  postPhotoHint.textContent = "照片會自動壓縮，最大 1600px";
+  updatePostComposer();
+}
+// 手機照片常常好幾 MB：先縮到最長邊 1600px、轉成 JPEG 再上傳
+async function compressImage(file, maxSize = 1600, quality = 0.85) {
+  const sourceUrl = URL.createObjectURL(file);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error("無法讀取這張照片，請換一張 JPG 或 PNG。"));
+      element.src = sourceUrl;
+    });
+    const scale = Math.min(1, maxSize / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (!blob) throw new Error("照片處理失敗，請再試一次。");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(sourceUrl);
+  }
+}
+document.getElementById("pick-post-photo").addEventListener("click", () => postPhotoInput.click());
+document.getElementById("remove-post-photo").addEventListener("click", clearPostPhoto);
+postPhotoInput.addEventListener("change", async () => {
+  const file = postPhotoInput.files?.[0];
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    window.alert("請選擇照片檔案。");
+    postPhotoInput.value = "";
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    window.alert("照片太大了（超過 20 MB），請換一張。");
+    postPhotoInput.value = "";
+    return;
+  }
+  postPhotoHint.textContent = "處理照片中…";
+  try {
+    const blob = await compressImage(file);
+    if (postPhoto) URL.revokeObjectURL(postPhoto.previewUrl);
+    postPhoto = { blob, previewUrl: URL.createObjectURL(blob) };
+    postPhotoImg.src = postPhoto.previewUrl;
+    postPhotoPreview.classList.remove("hidden");
+    postPhotoHint.textContent = `已壓縮為 ${Math.max(1, Math.round(blob.size / 1024))} KB`;
+  } catch (error) {
+    clearPostPhoto();
+    window.alert(error.message);
+  }
+  updatePostComposer();
+});
+async function uploadPostPhoto(blob) {
+  const id = window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const path = `${supabaseUser.id}/${id}.jpg`;
+  const { error } = await supabaseClient.storage.from(POST_IMAGE_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
+  return { path, error };
+}
+function postImageUrl(path) {
+  if (!path || !supabaseClient) return "";
+  return supabaseClient.storage.from(POST_IMAGE_BUCKET).getPublicUrl(path).data?.publicUrl || "";
 }
 function openPostModal(habitId = "") {
   if (!supabaseEnabled || !supabaseUser) {
@@ -1572,7 +1775,7 @@ function openPostModal(habitId = "") {
     .join("");
   postHabitSelect.value = habitId;
   postBody.value = "";
-  updatePostComposer();
+  clearPostPhoto();
   postModal.classList.add("open");
   setTimeout(() => postBody.focus(), 50);
 }
@@ -1583,16 +1786,30 @@ document.getElementById("close-post-modal").addEventListener("click", () => post
 submitPost.addEventListener("click", async () => {
   const habit = appData.habits.find((item) => item.id === postHabitSelect.value);
   const body = postBody.value.trim() || (habit ? `我正在養成「${habit.name}」，一起來吧！` : "");
-  if (!body) return;
+  if (!body && !postPhoto) return;
   submitPost.disabled = true;
   submitPost.textContent = "發佈中…";
-  const error = await insertPost(body.slice(0, 500), habit);
+  let imagePath = null;
+  if (postPhoto) {
+    submitPost.textContent = "上傳照片中…";
+    const upload = await uploadPostPhoto(postPhoto.blob);
+    if (upload.error) {
+      submitPost.textContent = "發佈";
+      updatePostComposer();
+      window.alert(`照片上傳失敗：${upload.error.message}\n（如果是第一次使用照片功能，請確認已在 Supabase 執行最新的 SQL。）`);
+      return;
+    }
+    imagePath = upload.path;
+  }
+  const error = await insertPost(body.slice(0, 500), habit, imagePath);
   submitPost.textContent = "發佈";
   if (error) {
+    if (imagePath) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([imagePath]);
     updatePostComposer();
     window.alert(`分享失敗：${error.message}`);
     return;
   }
+  clearPostPhoto();
   postModal.classList.remove("open");
   await loadFeed();
 });
@@ -1634,6 +1851,355 @@ function renderFeed() {
   }
   feedList.innerHTML = feedState.posts.map(renderPostHtml).join("");
 }
+// ───────────── 共同習慣 ─────────────
+// 一起養成的人連在一起：看得到彼此每天有沒有完成（看不到筆記和照片）
+const GROUP_HISTORY_DAYS = 120;
+const groupModal = document.getElementById("group-modal");
+const groupBody = document.getElementById("group-body");
+const groupTitle = document.getElementById("group-title");
+const groupModalState = { groupId: null, data: null, loading: false, error: "" };
+let groupsReloadTimer = null;
+
+// 網站先上線、資料庫還沒執行新的 SQL 時，給看得懂的提示
+function friendlyError(message) {
+  return /schema cache|does not exist|could not find/i.test(String(message || ""))
+    ? "資料庫還沒更新，請在 Supabase 執行最新的 SQL。"
+    : String(message || "");
+}
+function isGroupId(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || ""));
+}
+function safeAvatarColor(color) {
+  return ["avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple", "avatar-blue", "avatar-yellow"].includes(color) ? color : "avatar-indigo";
+}
+function safeHabitIcon(icon) {
+  return ["mint", "blue", "orange", "purple"].includes(icon) ? icon : "purple";
+}
+function groupWindowStart() {
+  const start = new Date();
+  start.setDate(start.getDate() - GROUP_HISTORY_DAYS);
+  return dateKey(start);
+}
+function completedDaysSince(habit, since) {
+  return [...new Set((habit.logs || [])
+    .filter((log) => log.date >= since && (log.status || "completed") === "completed")
+    .map((log) => log.date))];
+}
+// 打卡有變動就排一次同步；連續改好幾天只會送一次
+function queueGroupSync(habit) {
+  if (!habit?.groupId || !supabaseEnabled || !supabaseUser) return;
+  clearTimeout(groupSyncTimers.get(habit.groupId));
+  groupSyncTimers.set(habit.groupId, setTimeout(() => syncGroupCheckins(habit), 400));
+}
+async function syncGroupCheckins(habit) {
+  if (!habit?.groupId || !supabaseUser) return false;
+  groupSyncTimers.delete(habit.groupId);
+  const since = groupWindowStart();
+  const { error } = await supabaseClient.rpc("sync_habitly_checkins", {
+    target_group: habit.groupId,
+    done_days: completedDaysSince(habit, since),
+    window_start: since
+  });
+  if (error) {
+    console.warn("無法同步共同習慣的打卡：", error.message);
+    return false;
+  }
+  refreshGroupsSoon();
+  return true;
+}
+function refreshGroupsSoon() {
+  clearTimeout(groupsReloadTimer);
+  groupsReloadTimer = setTimeout(() => loadGroups(), 300);
+}
+async function loadGroups({ resync = false } = {}) {
+  if (!supabaseEnabled || !supabaseUser) return;
+  const { data, error } = await supabaseClient.rpc("get_habitly_groups", { local_today: dateKey(new Date()) });
+  if (error) {
+    console.warn("無法載入共同習慣：", error.message);
+    groupState.error = error.message;
+    renderGroupSide();
+    return;
+  }
+  groupState.byId = new Map((Array.isArray(data) ? data : []).filter((group) => isGroupId(group?.id)).map((group) => [group.id, group]));
+  groupState.loaded = true;
+  groupState.error = "";
+  // 在別的裝置離開了共同習慣：這裡的習慣和紀錄保留，只解除連結
+  let unlinked = false;
+  appData.habits.forEach((habit) => {
+    if (habit.groupId && !groupState.byId.has(habit.groupId)) {
+      delete habit.groupId;
+      unlinked = true;
+    }
+  });
+  if (unlinked) persistCurrentData();
+  if (resync) appData.habits.forEach((habit) => queueGroupSync(habit));
+  renderGroupSide();
+  renderHabitViews();
+}
+async function ensureHabitGroup(habit) {
+  if (!habit || !supabaseEnabled || !supabaseUser) return null;
+  if (habit.groupId) return habit.groupId;
+  const { data, error } = await supabaseClient.rpc("create_habitly_group", { habit_data: habitPayload(habit) });
+  if (error || !isGroupId(data)) {
+    console.warn("無法建立共同習慣：", error?.message || "沒有回傳編號");
+    return null;
+  }
+  habit.groupId = data;
+  persistCurrentData();
+  await syncGroupCheckins(habit);
+  return data;
+}
+function leaveGroupRemote(groupId) {
+  groupState.byId.delete(groupId);
+  feedState.posts.forEach((post) => {
+    if (post.habit?.group_id === groupId && post.group_joined) {
+      post.group_joined = false;
+      post.group_member_count = Math.max(0, (Number(post.group_member_count) || 1) - 1);
+    }
+  });
+  renderGroupSide();
+  return supabaseClient.rpc("leave_habitly_group", { target_group: groupId }).then(({ error }) => {
+    if (error) window.alert(`離開共同習慣失敗：${error.message}`);
+    refreshGroupsSoon();
+    return !error;
+  });
+}
+function isScheduledOn(template, date) {
+  if (template?.frequencyType !== "weekly") return true;
+  return (template.weekdays || []).map(Number).includes(date.getDay());
+}
+function groupTodayText(group) {
+  if (!isScheduledOn(group.habit, new Date())) return "今天休息";
+  return `今天 ${Number(group.done_today) || 0}/${Number(group.member_count) || 1} 完成`;
+}
+function groupMemberLabel(group) {
+  const others = (group.members || []).filter((member) => !member.is_me);
+  const total = Number(group.member_count) || 1;
+  if (!others.length) return "只有你，邀請朋友一起";
+  const names = others.slice(0, 2).map((member) => member.name || member.handle || "朋友");
+  return `你和 ${names.join("、")}${total - 1 > names.length ? ` 等 ${total} 人` : ""}`;
+}
+// 習慣清單上的夥伴標籤
+function buildGroupTag(habit) {
+  const group = habit.groupId ? groupState.byId.get(habit.groupId) : null;
+  if (!group) return null;
+  const tag = document.createElement("button");
+  tag.type = "button";
+  tag.className = "habit-group-tag";
+  const others = (group.members || []).filter((member) => !member.is_me).slice(0, 3);
+  if (others.length) {
+    const stack = document.createElement("span");
+    stack.className = "avatar-stack";
+    others.forEach((member) => {
+      const avatar = document.createElement("span");
+      avatar.className = `avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}`;
+      avatar.textContent = (member.name || member.handle || "?").slice(0, 1);
+      stack.appendChild(avatar);
+    });
+    tag.appendChild(stack);
+  }
+  const text = document.createElement("span");
+  text.className = "habit-group-text";
+  text.textContent = `${groupMemberLabel(group)} · ${groupTodayText(group)}`;
+  tag.appendChild(text);
+  tag.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openGroupModal(habit.groupId);
+  });
+  return tag;
+}
+// 社群頁側欄：我的共同習慣
+function renderGroupSide() {
+  const container = document.getElementById("challenge-side");
+  if (!container) return;
+  if (!supabaseEnabled || !supabaseUser) {
+    container.innerHTML = '<h2>我的共同習慣</h2><div class="empty-state compact"><span>登入雲端帳號後，就能和朋友一起養成習慣。</span></div>';
+    return;
+  }
+  const groups = [...groupState.byId.values()];
+  let body;
+  if (!groups.length && groupState.error) {
+    body = `<p class="modal-help">共同習慣暫時無法載入：${escapeHtml(friendlyError(groupState.error))}</p>`;
+  } else if (!groups.length) {
+    body = '<div class="empty-state compact"><span>還沒有共同習慣。分享你的習慣，或在動態按「＋ 一起養成」加入別人的習慣。</span></div>';
+  } else {
+    body = `<div class="group-side-list">${groups.map((group) => {
+      const avatars = (group.members || []).filter((member) => !member.is_me).slice(0, 3)
+        .map((member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${escapeHtml((member.name || member.handle || "?").slice(0, 1))}</span>`)
+        .join("");
+      return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">✦</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
+    }).join("")}</div>`;
+  }
+  container.innerHTML = `<h2>我的共同習慣</h2>${body}`;
+}
+document.getElementById("challenge-side").addEventListener("click", (event) => {
+  const item = event.target.closest(".group-side-item[data-group-id]");
+  if (item) openGroupModal(item.dataset.groupId);
+});
+// 共同習慣頁面
+async function openGroupModal(groupId) {
+  if (!supabaseEnabled || !supabaseUser || !isGroupId(groupId)) return;
+  groupModalState.groupId = groupId;
+  groupModalState.data = null;
+  groupModalState.error = "";
+  groupModalState.loading = true;
+  groupTitle.textContent = groupState.byId.get(groupId)?.habit?.name || "共同習慣";
+  renderGroupModal();
+  groupModal.classList.add("open");
+  await loadGroupDetail();
+}
+async function loadGroupDetail() {
+  const groupId = groupModalState.groupId;
+  if (!groupId) return;
+  const { data, error } = await supabaseClient.rpc("get_habitly_group", { target_group: groupId, since: groupWindowStart() });
+  if (groupModalState.groupId !== groupId) return;
+  groupModalState.loading = false;
+  groupModalState.data = error ? null : data;
+  groupModalState.error = error ? `共同習慣暫時無法載入：${friendlyError(error.message)}` : data ? "" : "找不到這個共同習慣。";
+  if (data?.habit?.name) groupTitle.textContent = data.habit.name;
+  renderGroupModal();
+}
+// 依習慣的頻率算連續次數：今天還沒做不算中斷，休息日跳過
+function memberStats(member, template) {
+  const days = new Set((member.days || []).map(String));
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const todayKey = dateKey(today);
+  let streak = 0;
+  const cursor = new Date(today);
+  for (let i = 0; i <= GROUP_HISTORY_DAYS; i += 1) {
+    if (isScheduledOn(template, cursor)) {
+      if (days.has(dateKey(cursor))) streak += 1;
+      else if (i > 0) break;
+    }
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  const weekStartKey = dateKey(getWeekStart(today));
+  const week = [...days].filter((key) => key >= weekStartKey && key <= todayKey).length;
+  return { doneToday: days.has(todayKey), streak, week };
+}
+function dayLabel(key) {
+  const date = new Date();
+  if (key === dateKey(date)) return "今天";
+  date.setDate(date.getDate() - 1);
+  if (key === dateKey(date)) return "昨天";
+  const [, month, day] = String(key).split("-");
+  return `${Number(month)}/${Number(day)}`;
+}
+function renderGroupModal() {
+  const { data, loading, error } = groupModalState;
+  if (loading && !data) {
+    groupBody.innerHTML = '<p class="modal-help">載入中…</p>';
+    return;
+  }
+  if (error || !data) {
+    groupBody.innerHTML = `<p class="modal-help">${escapeHtml(error || "找不到這個共同習慣。")}</p>`;
+    return;
+  }
+  const template = data.habit || {};
+  const localHabit = appData.habits.find((habit) => habit.groupId === data.id);
+  const total = Number(data.member_count) || 1;
+  const timeText = template.timeType === "range" && template.startTime && template.endTime ? `${template.startTime} - ${template.endTime}` : template.time;
+  const scheduleText = [template.frequency, timeText].filter(Boolean).join(" · ");
+  const summary = `<div class="group-summary"><span class="habit-icon ${safeHabitIcon(template.icon)}">✦</span><div><strong>${escapeHtml(scheduleText || "共同習慣")}</strong><span>${total} 人一起養成</span></div></div>`;
+  if (!data.is_member) {
+    groupBody.innerHTML = `${summary}<p class="modal-help">你目前不在這個共同習慣裡，可以在動態的貼文上按「＋ 一起養成」加入。</p>`;
+    return;
+  }
+  const scheduledToday = isScheduledOn(template, new Date());
+  const members = (data.members || [])
+    .map((member) => ({ ...member, stats: memberStats(member, template) }))
+    .sort((a, b) => Number(b.stats.doneToday) - Number(a.stats.doneToday) || b.stats.streak - a.stats.streak);
+  const doneCount = members.filter((member) => member.stats.doneToday).length;
+  const myTodayDone = localHabit ? isHabitCompletedOn(localHabit, dateKey(new Date())) : true;
+  const cheer = doneCount >= total ? "全員到齊，太厲害了 🎉" : !myTodayDone ? "你今天還沒打卡，一起完成吧！" : "幫還沒打卡的夥伴加油";
+  const progress = scheduledToday
+    ? `<div class="group-today"><div class="group-today-text"><strong>今天 ${doneCount}/${total} 人完成</strong><span>${cheer}</span></div><div class="group-today-bar"><i style="width:${Math.min(100, Math.round((doneCount / total) * 100))}%"></i></div></div>`
+    : '<div class="group-today rest"><div class="group-today-text"><strong>今天是休息日</strong><span>這個習慣今天不用做</span></div></div>';
+  const unit = template.frequencyType === "daily" ? "天" : "次";
+  const memberRows = members.map((member) => {
+    const name = member.name || member.handle || "使用者";
+    const status = !scheduledToday ? '<span class="group-status rest">休息</span>'
+      : member.stats.doneToday ? '<span class="group-status done">✓ 完成</span>' : '<span class="group-status">還沒打卡</span>';
+    const streakText = template.frequencyType === "custom"
+      ? `累積 ${Number(member.total) || 0} 次`
+      : `連續 ${member.stats.streak > GROUP_HISTORY_DAYS ? `${GROUP_HISTORY_DAYS}+` : member.stats.streak} ${unit}`;
+    return `<div class="group-member"><span class="avatar ${safeAvatarColor(member.color)}">${escapeHtml(name.slice(0, 1))}</span><div class="group-member-main"><strong>${escapeHtml(name)}${member.is_me ? "（你）" : ""}</strong><span>${streakText} · 本週 ${member.stats.week} 次</span></div>${status}</div>`;
+  }).join("");
+  const byDay = new Map();
+  (data.checkins || []).forEach((checkin) => {
+    if (!byDay.has(checkin.day)) byDay.set(checkin.day, []);
+    byDay.get(checkin.day).push(checkin);
+  });
+  const dayRows = [...byDay.entries()].slice(0, 7).map(([day, items]) => {
+    const names = items.map((item) => (item.is_me ? "你" : item.name || item.handle || "夥伴"));
+    const avatars = items.slice(0, 4).map((item) => `<span class="avatar ${safeAvatarColor(item.color)}">${escapeHtml((item.name || item.handle || "?").slice(0, 1))}</span>`).join("");
+    return `<div class="group-day"><span class="group-day-label">${escapeHtml(dayLabel(day))}</span><span class="avatar-stack">${avatars}</span><span class="group-day-text">${escapeHtml(names.slice(0, 3).join("、"))}${names.length > 3 ? ` 等 ${names.length} 人` : ""} 完成</span></div>`;
+  }).join("") || '<p class="modal-help">還沒有人打卡，當第一個吧！</p>';
+  const posts = (data.posts || []).slice(0, 5).map((post) => {
+    const name = post.name || post.handle || "使用者";
+    const imageUrl = postImageUrl(post.image_path);
+    return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}"><span class="avatar ${safeAvatarColor(post.color)}">${escapeHtml(name.slice(0, 1))}</span><span class="group-post-main"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(post.body || (post.image_path ? "分享了一張照片" : ""))}</span><small>${formatRelativeTime(post.created_at)}</small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
+  }).join("");
+  const mainAction = localHabit
+    ? '<button class="primary-btn" type="button" data-group-action="invite">邀請朋友一起養成</button>'
+    : '<button class="primary-btn" type="button" data-group-action="add-local">加到我的習慣</button>';
+  groupBody.innerHTML = `${summary}${progress}<h3 class="group-section-title">成員</h3><div class="group-members">${memberRows}</div><h3 class="group-section-title">最近打卡</h3><div class="group-days">${dayRows}</div>${posts ? `<h3 class="group-section-title">相關貼文</h3><div class="group-posts">${posts}</div>` : ""}<div class="group-actions">${mainAction}<button class="secondary-btn leave-group" type="button" data-group-action="leave">離開</button></div><p class="modal-help group-privacy">成員只看得到每天有沒有完成，看不到你的筆記和照片。</p>`;
+}
+document.getElementById("close-group-modal").addEventListener("click", () => {
+  groupModal.classList.remove("open");
+  groupModalState.groupId = null;
+});
+groupBody.addEventListener("click", async (event) => {
+  const postButton = event.target.closest(".group-post[data-post-id]");
+  if (postButton) {
+    groupModal.classList.remove("open");
+    groupModalState.groupId = null;
+    focusPostInFeed(postButton.dataset.postId);
+    return;
+  }
+  const action = event.target.closest("[data-group-action]")?.dataset.groupAction;
+  const data = groupModalState.data;
+  if (!action || !data) return;
+  const localHabit = appData.habits.find((habit) => habit.groupId === data.id);
+  if (action === "invite" && localHabit) {
+    groupModal.classList.remove("open");
+    groupModalState.groupId = null;
+    openPostModal(localHabit.id);
+  } else if (action === "add-local") {
+    const existing = appData.habits.find((habit) => !habit.groupId && habit.name.trim() === String(data.habit?.name || "").trim());
+    if (existing) {
+      existing.groupId = data.id;
+      persistCurrentData();
+      queueGroupSync(existing);
+      renderHabitViews();
+    } else {
+      createHabitFromTemplate(data.habit || {}, { groupId: data.id });
+    }
+    renderGroupModal();
+  } else if (action === "leave") {
+    const name = data.habit?.name || "這個共同習慣";
+    if (!window.confirm(`確定要離開「${name}」嗎？\n你的習慣和打卡紀錄都會保留，只是不再和大家一起顯示。`)) return;
+    const ok = await leaveGroupRemote(data.id);
+    if (!ok) return;
+    appData.habits.forEach((habit) => {
+      if (habit.groupId === data.id) delete habit.groupId;
+    });
+    persistCurrentData();
+    renderHabitViews();
+    renderFeed();
+    groupModal.classList.remove("open");
+    groupModalState.groupId = null;
+  }
+});
+document.getElementById("open-habit-group").addEventListener("click", () => {
+  const habit = selectedDetailsHabit;
+  if (!habit) return;
+  habitDetailsModal.classList.remove("open");
+  if (habit.groupId) openGroupModal(habit.groupId);
+  else openPostModal(habit.id);
+});
+
 function hasHabitNamed(name) {
   return appData.habits.some((habit) => habit.name.trim() === String(name || "").trim());
 }
@@ -1644,13 +2210,59 @@ function renderPostHtml(post) {
   const habit = post.habit && post.habit.name ? post.habit : null;
   let habitCard = "";
   if (habit) {
-    const joined = hasHabitNamed(habit.name);
+    const groupId = isGroupId(habit.group_id) ? habit.group_id : "";
+    const inGroup = Boolean(groupId && (post.group_joined || appData.habits.some((item) => item.groupId === groupId)));
+    const joined = groupId ? inGroup : hasHabitNamed(habit.name);
     const joinButton = post.is_mine ? "" : joined
-      ? '<button class="join-habit joined" type="button" disabled>✓ 已在你的習慣裡</button>'
+      ? `<button class="join-habit joined" type="button" disabled>${groupId ? "✓ 已加入" : "✓ 已在你的習慣裡"}</button>`
       : `<button class="join-habit" data-post-id="${escapeHtml(post.id)}" type="button">＋ 一起養成</button>`;
-    habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">✦</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span></div>${joinButton}</div>`;
+    const memberCount = Number(post.group_member_count) || 0;
+    const countLabel = `👥 ${memberCount} 人一起養成`;
+    const groupCount = groupId && memberCount
+      ? (inGroup ? `<button class="group-count open-group" type="button" data-group-id="${escapeHtml(groupId)}">${countLabel} ›</button>` : `<span class="group-count">${countLabel}</span>`)
+      : "";
+    habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">✦</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span>${groupCount}</div>${joinButton}</div>`;
   }
-  return `<article class="post"><div class="post-head"><div class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</div><div><strong>${escapeHtml(name)}${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div><p>${escapeHtml(post.body)}</p>${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${post.liked}">${post.liked ? "♥" : "♡"} <span>${Number(post.like_count) || 0}</span></button></div></article>`;
+  const imageUrl = postImageUrl(post.image_path);
+  const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
+  const commentsOpen = commentState.open.has(post.id);
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><div class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</div><div><strong>${escapeHtml(name)}${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div>${post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${post.liked}">${post.liked ? "♥" : "♡"} <span>${Number(post.like_count) || 0}</span></button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}">💬 <span>${Number(post.comment_count) || 0}</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+}
+// 留言：展開哪些貼文、載入好的留言、還沒送出的草稿
+const commentState = { open: new Set(), data: new Map(), drafts: new Map() };
+function renderCommentsHtml(post) {
+  const state = commentState.data.get(post.id) || { loading: true, items: [], error: "" };
+  let list;
+  if (state.error) list = `<p class="comment-empty">留言暫時無法載入：${escapeHtml(friendlyError(state.error))}</p>`;
+  else if (state.loading && state.items.length === 0) list = '<p class="comment-empty">載入留言中…</p>';
+  else if (state.items.length === 0) list = '<p class="comment-empty">還沒有留言，留下第一句鼓勵吧。</p>';
+  else list = state.items.map((comment) => {
+    const name = comment.name || comment.handle || "使用者";
+    const color = avatarColors.includes(comment.color) ? comment.color : "avatar-indigo";
+    const remove = comment.can_delete ? `<button class="delete-comment" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}">刪除</button>` : "";
+    return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}</small>${remove}</div><p>${escapeHtml(comment.body)}</p></div></div>`;
+  }).join("");
+  const draft = commentState.drafts.get(post.id) || "";
+  return `<div class="post-comments">${list}<form class="comment-form" data-post-id="${escapeHtml(post.id)}"><input class="comment-input" data-post-id="${escapeHtml(post.id)}" maxlength="300" placeholder="寫下留言…" value="${escapeHtml(draft)}" aria-label="留言" /><button class="primary-btn" type="submit">送出</button></form></div>`;
+}
+async function loadComments(postId) {
+  const previous = commentState.data.get(postId);
+  commentState.data.set(postId, { loading: true, items: previous?.items || [], error: "" });
+  renderFeed();
+  const { data, error } = await supabaseClient.rpc("get_habitly_comments", { target_post: postId });
+  const items = Array.isArray(data) ? data : [];
+  commentState.data.set(postId, { loading: false, items: error ? previous?.items || [] : items, error: error?.message || "" });
+  const post = feedState.posts.find((item) => item.id === postId);
+  if (post && !error) post.comment_count = items.length;
+  renderFeed();
+}
+function openComments(postId, focusInput = false) {
+  commentState.open.add(postId);
+  loadComments(postId).then(() => {
+    if (!focusInput) return;
+    const input = feedList.querySelector(`.comment-input[data-post-id="${CSS.escape(postId)}"]`);
+    if (input) input.focus();
+  });
 }
 // 總覽頁只放最新 3 則，點了直接到社群頁
 function renderOverviewFeed() {
@@ -1665,7 +2277,7 @@ function renderOverviewFeed() {
     ? posts.map((post) => {
       const name = post.name || post.handle || "使用者";
       const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
-      const summary = post.habit?.name ? `完成了「${post.habit.name}」` : post.body;
+      const summary = post.habit?.name ? `完成了「${post.habit.name}」` : (post.body || (post.image_path ? "分享了一張照片" : ""));
       return `<button class="overview-post" type="button" data-view-target="community"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><span class="overview-post-text"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(summary)}</span></span><small>${formatRelativeTime(post.created_at)}</small></button>`;
     }).join("")
     : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';
@@ -1682,14 +2294,18 @@ function habitPayload(habit) {
       timeType: habit.timeType || (habit.startTime ? "range" : "all-day"),
       startTime: habit.startTime || null,
       endTime: habit.endTime || null,
-      time: habit.time || ""
+      time: habit.time || "",
+      ...(habit.groupId ? { group_id: habit.groupId } : {})
   };
 }
-async function insertPost(body, habit) {
+async function insertPost(body, habit, imagePath = null) {
+  // 分享習慣時順便開成共同習慣，看到貼文的人按「一起養成」就會加入同一個小組
+  if (habit) await ensureHabitGroup(habit);
   const { error } = await supabaseClient.from("habitly_posts").insert({
     user_id: supabaseUser.id,
     body,
-    ...(habit ? { habit: habitPayload(habit) } : {})
+    ...(habit ? { habit: habitPayload(habit) } : {}),
+    ...(imagePath ? { image_path: imagePath } : {})
   });
   return error;
 }
@@ -1702,13 +2318,7 @@ async function shareHabitToFeed(habit, note) {
   }
   await loadFeed();
 }
-function joinHabitFromPost(post) {
-  const source = post?.habit;
-  if (!source?.name) return;
-  if (hasHabitNamed(source.name)) {
-    window.alert("你已經有這個習慣了。");
-    return;
-  }
+function createHabitFromTemplate(source, extra = {}) {
   const frequencyType = ["daily", "weekly", "custom"].includes(source.frequencyType) ? source.frequencyType : "custom";
   const habit = {
     id: `habit-${Date.now()}`,
@@ -1722,8 +2332,8 @@ function joinHabitFromPost(post) {
     weekdays: Array.isArray(source.weekdays) ? source.weekdays.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6) : [],
     customFrequency: source.customFrequency || "",
     icon: ["mint", "blue", "orange", "purple"].includes(source.icon) ? source.icon : "purple",
-    joinedFrom: post.handle || "",
-    done: false
+    done: false,
+    ...extra
   };
   appData.habits.push(habit);
   if (frequencyType !== "custom") createAutomaticSchedules(habit);
@@ -1731,8 +2341,61 @@ function joinHabitFromPost(post) {
   renderHabitViews();
   renderCalendar();
   applyProfile();
+  return habit;
+}
+async function joinHabitFromPost(post) {
+  const source = post?.habit;
+  if (!source?.name) return;
+  const groupId = isGroupId(source.group_id) ? source.group_id : null;
+  if (groupId && appData.habits.some((habit) => habit.groupId === groupId)) {
+    window.alert("你已經在這個共同習慣裡了。");
+    return;
+  }
+  const sameName = appData.habits.find((habit) => habit.name.trim() === String(source.name).trim());
+  if (sameName && (!groupId || sameName.groupId)) {
+    window.alert(sameName.groupId ? "你已經有一個同名的共同習慣，先改名或刪除後再加入。" : "你已經有這個習慣了。");
+    return;
+  }
+  let template = source;
+  let joinedGroup = false;
+  if (groupId) {
+    const { data, error } = await supabaseClient.rpc("join_habitly_group", { target_group: groupId });
+    // 資料庫還沒更新或共同習慣已不存在：退回只複製習慣
+    if (error) console.warn("無法加入共同習慣：", error.message);
+    else {
+      joinedGroup = true;
+      if (data?.name) template = data;
+    }
+  }
+  let habit;
+  if (sameName) {
+    if (!joinedGroup) {
+      window.alert("你已經有這個習慣了。");
+      return;
+    }
+    // 已經有同名的習慣：直接把它接上共同習慣，過去的打卡也一起算
+    sameName.groupId = groupId;
+    persistCurrentData();
+    habit = sameName;
+    queueGroupSync(habit);
+  } else {
+    habit = createHabitFromTemplate(template, { joinedFrom: post.handle || "", ...(joinedGroup ? { groupId } : {}) });
+  }
+  if (joinedGroup) {
+    post.group_joined = true;
+    post.group_member_count = (Number(post.group_member_count) || 0) + 1;
+    refreshGroupsSoon();
+  }
+  renderHabitViews();
   renderFeed();
-  window.alert(`已把「${habit.name}」加入你的習慣，一起加油！`);
+  if (supabaseEnabled && supabaseUser && post.id) {
+    supabaseClient.rpc("notify_habitly_join", { target_post: post.id }).then(({ error }) => {
+      if (error) console.warn("無法通知貼文作者：", error.message);
+    });
+  }
+  window.alert(sameName
+    ? `已把你的「${habit.name}」接上共同習慣，和大家一起養成！`
+    : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`);
 }
 async function loadFeed() {
   if (!supabaseEnabled || !supabaseUser) {
@@ -1760,11 +2423,69 @@ document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.addEventList
   feedState.posts = [];
   loadFeed();
 }));
+feedList.addEventListener("input", (event) => {
+  if (event.target.matches(".comment-input")) commentState.drafts.set(event.target.dataset.postId, event.target.value);
+});
+feedList.addEventListener("submit", async (event) => {
+  const form = event.target.closest(".comment-form");
+  if (!form) return;
+  event.preventDefault();
+  if (!supabaseEnabled || !supabaseUser) return;
+  const postId = form.dataset.postId;
+  const input = form.querySelector(".comment-input");
+  const body = input.value.trim();
+  if (!body) {
+    input.focus();
+    return;
+  }
+  const button = form.querySelector("button");
+  button.disabled = true;
+  input.disabled = true;
+  const { error } = await supabaseClient.from("habitly_post_comments").insert({ post_id: postId, user_id: supabaseUser.id, body: body.slice(0, 300) });
+  if (error) {
+    button.disabled = false;
+    input.disabled = false;
+    window.alert(`留言失敗：${error.message}`);
+    return;
+  }
+  commentState.drafts.delete(postId);
+  await loadComments(postId);
+});
 feedList.addEventListener("click", async (event) => {
   if (!supabaseEnabled || !supabaseUser) return;
+  const commentToggle = event.target.closest(".comment-toggle[data-post-id]");
+  if (commentToggle) {
+    const postId = commentToggle.dataset.postId;
+    if (commentState.open.has(postId)) {
+      commentState.open.delete(postId);
+      renderFeed();
+    } else {
+      openComments(postId, true);
+    }
+    return;
+  }
+  const deleteComment = event.target.closest(".delete-comment[data-comment-id]");
+  if (deleteComment) {
+    if (!window.confirm("確定要刪除這則留言嗎？")) return;
+    const { data, error } = await supabaseClient.from("habitly_post_comments").delete().eq("id", deleteComment.dataset.commentId).select("id");
+    if (error || !data?.length) {
+      window.alert(`刪除失敗：${error?.message || "沒有刪除權限"}`);
+      return;
+    }
+    await loadComments(deleteComment.dataset.postId);
+    return;
+  }
   const joinButton = event.target.closest(".join-habit[data-post-id]");
   if (joinButton) {
-    joinHabitFromPost(feedState.posts.find((item) => item.id === joinButton.dataset.postId));
+    if (joinButton.disabled) return;
+    joinButton.disabled = true;
+    joinButton.textContent = "加入中…";
+    joinHabitFromPost(feedState.posts.find((item) => item.id === joinButton.dataset.postId)).finally(() => renderFeed());
+    return;
+  }
+  const groupButton = event.target.closest(".open-group[data-group-id]");
+  if (groupButton) {
+    openGroupModal(groupButton.dataset.groupId);
     return;
   }
   const likeButton = event.target.closest(".like-btn[data-post-id]");
@@ -1795,6 +2516,8 @@ feedList.addEventListener("click", async (event) => {
       window.alert(`刪除失敗：${error?.message || "沒有刪除權限，請確認已在 Supabase 執行最新的 SQL。"}`);
       return;
     }
+    const removed = feedState.posts.find((item) => item.id === deleteButton.dataset.postId);
+    if (removed?.image_path) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([removed.image_path]);
     feedState.posts = feedState.posts.filter((item) => item.id !== deleteButton.dataset.postId);
     renderFeed();
   }
