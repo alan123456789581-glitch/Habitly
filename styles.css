@@ -632,3 +632,68 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 
 /* 切換深淺色：整頁一起淡過去（視窗本身的進出場不受影響） */
 .theme-switching body,.theme-switching body :not(.modal-backdrop,.modal),.theme-switching body :not(.modal-backdrop,.modal)::before,.theme-switching body :not(.modal-backdrop,.modal)::after{transition:background-color .35s ease,border-color .35s ease,color .35s ease,box-shadow .35s ease,fill .35s ease,stroke .35s ease!important}
+
+/* 登入：第三方登入、多個面板（忘記密碼、兩步驟驗證…）、本機帳號模式 */
+.local-auth .cloud-only,html:not(.local-auth) .local-only{display:none!important}
+.auth-logo{margin-bottom:30px}
+.auth-subtitle{line-height:1.6}
+.oauth-group{display:grid;gap:10px}
+.oauth-btn{position:relative;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font:600 14px inherit;cursor:pointer}
+.oauth-btn:hover{background:var(--surface-2)}
+.oauth-btn:active:not(:disabled){transform:scale(.97)}
+.oauth-btn svg{width:18px;height:18px;flex:none}
+.auth-divider{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px;margin:20px 0 2px}
+.auth-divider::before,.auth-divider::after{content:"";flex:1;border-top:1px solid var(--line)}
+.auth-form select{display:block;width:100%;margin-top:7px;border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit;background:var(--surface);color:var(--ink);outline:0}
+.auth-forgot{display:flex;justify-content:flex-end;margin:-6px 0 0}
+.auth-link{border:0;background:transparent;padding:2px 0;color:var(--accent);font:600 12px inherit;cursor:pointer}
+.auth-link:hover{color:var(--accent-strong)}
+.auth-link:active{opacity:.55}
+.auth-note{margin:0 0 14px;padding:12px 14px;border-radius:10px;background:var(--surface-2);color:var(--ink);font-size:13px;line-height:1.6}
+.auth-hint{margin:12px 0 0;color:var(--muted);font-size:12px;line-height:1.6;text-align:center}
+.auth-hint-left{text-align:left;margin:-4px 0 0}
+.auth-footer .auth-hint{margin-top:14px}
+.otp-input{font-size:22px!important;letter-spacing:.35em;text-align:center;font-variant-numeric:tabular-nums}
+.otp-input::placeholder{letter-spacing:.35em;opacity:.35}
+.auth-loading{display:grid;place-items:center;padding:26px 0 18px}
+.spinner{display:block;width:28px;height:28px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+/* 送出中：按鈕文字換成轉圈，避免連按 */
+.is-busy{position:relative;color:transparent!important;pointer-events:none}
+.is-busy>*{visibility:hidden}
+.is-busy::after{content:"";position:absolute;left:50%;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;border:2px solid rgba(127,127,127,.3);border-top-color:var(--accent);animation:spin .7s linear infinite}
+.primary-btn.is-busy::after{border-color:rgba(255,255,255,.35);border-top-color:#fff}
+.auth-card button:disabled:not(.is-busy),.settings-modal button:disabled:not(.is-busy),.mfa-modal button:disabled:not(.is-busy),#email-modal button:disabled:not(.is-busy){opacity:.55;cursor:not-allowed}
+
+/* 設定：帳號與安全 */
+.settings-divider{border:0;border-top:1px solid var(--line);margin:22px 0 16px}
+.account-section{margin-bottom:12px}
+.account-section .setting-row:last-child{border-bottom:0}
+.account-section .setting-row>div{min-width:0}
+.account-section .setting-row span{overflow-wrap:anywhere}
+.small-btn{flex:none;padding:7px 12px!important;font-size:12px!important;white-space:nowrap}
+.status-on{color:var(--done)!important;font-weight:600}
+.status-warn{color:#c2410c!important}
+.dark-theme .status-warn{color:#fdba74!important}
+.account-local-note{margin:4px 0 12px}
+
+/* 兩步驟驗證視窗 */
+.mfa-steps{margin:0 0 16px;padding-left:20px;font-size:13px;line-height:1.7}
+.mfa-qr{display:grid;place-items:center;width:max-content;margin:0 auto 12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.mfa-qr img{display:block;width:180px;height:180px}
+.mfa-open-app{display:block;text-align:center;text-decoration:none;margin:0 0 8px}
+.mfa-manual{margin:4px 0 6px;font-size:12px}
+.mfa-manual summary{color:var(--accent);font-weight:600;cursor:pointer;width:max-content}
+.mfa-secret{display:flex;align-items:center;gap:8px;margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--surface-2);font:600 13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mfa-secret code{flex:1;word-break:break-all;user-select:all}
+.mfa-enroll-note{margin:0 0 4px}
+#mfa-enroll .secondary-btn.full{margin-top:8px}
+.factor-list{display:grid;gap:8px;margin:0 0 6px}
+.factor-list:empty{display:none}
+.factor-item{display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--line);border-radius:10px}
+.factor-item>div{flex:1;min-width:0}
+.factor-item strong,.factor-item span{display:block}
+.factor-item strong{font-size:13px}
+.factor-item span{margin-top:2px;color:var(--muted);font-size:11px}
+.text-danger-btn{position:relative;flex:none;border:0;background:transparent;padding:4px 2px;color:var(--miss);font:600 12px inherit;cursor:pointer}
+.text-danger-btn:hover{opacity:.75}
