@@ -62,14 +62,22 @@ toastRegion.className = "toast-region";
 toastRegion.setAttribute("role", "status");
 toastRegion.setAttribute("aria-live", "polite");
 document.body.appendChild(toastRegion);
+// 「還沒同步」的提示放在提示訊息區最上面，和其他提示疊在一起不會互相蓋住
+const syncStatusBadge = document.getElementById("sync-status");
+if (syncStatusBadge) toastRegion.prepend(syncStatusBadge);
 const toastTimers = new WeakMap();
+const toastClosers = new WeakMap();
 function dismissToast(toast) {
   if (!toast.isConnected || toast.classList.contains("leaving")) return;
   clearTimeout(toastTimers.get(toast));
   toast.classList.add("leaving");
   setTimeout(() => toast.remove(), reducedMotion.matches ? 0 : 200);
+  const onClose = toastClosers.get(toast);
+  toastClosers.delete(toast);
+  onClose?.();
 }
-function showToast(message, tone = "info") {
+// actions：提示裡的按鈕（例如「復原」），按了就執行並收起提示；onClose：提示收起時（不管怎麼收的）呼叫一次
+function showToast(message, tone = "info", { actions = [], onClose } = {}) {
   const toast = document.createElement("div");
   toast.className = `toast ${tone}`;
   if (tone === "success" || tone === "error") {
@@ -83,12 +91,32 @@ function showToast(message, tone = "info") {
   text.className = "toast-text";
   text.textContent = message;
   toast.appendChild(text);
+  if (actions.length) {
+    toast.classList.add("has-actions");
+    const bar = document.createElement("span");
+    bar.className = "toast-actions";
+    actions.forEach(({ label, onClick }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "toast-action";
+      button.textContent = label;
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onClick?.();
+        dismissToast(toast);
+      });
+      bar.appendChild(button);
+    });
+    toast.appendChild(bar);
+  }
+  if (onClose) toastClosers.set(toast, onClose);
   toast.addEventListener("click", () => dismissToast(toast));
   toastRegion.appendChild(toast);
   // 同時最多留 3 則，舊的先收起來
   const active = [...toastRegion.querySelectorAll(".toast:not(.leaving)")];
   active.slice(0, Math.max(0, active.length - 3)).forEach(dismissToast);
-  const duration = Math.min(7000, (tone === "error" ? 3800 : 2400) + String(message).length * 40);
+  // 有按鈕的提示多留一下，讓人來得及按
+  const duration = Math.min(7000, (tone === "error" ? 3800 : 2400) + String(message).length * 40 + (actions.length ? 2600 : 0));
   toastTimers.set(toast, setTimeout(() => dismissToast(toast), duration));
   return toast;
 }
@@ -690,25 +718,270 @@ function remoteEmail(handle) {
   return `${handle.replace(/[^a-z0-9._-]/g, "")}@habitly.app`;
 }
 
-async function saveRemoteData() {
-  if (!supabaseEnabled || !supabaseUser) return { error: null };
-  const { error } = await supabaseClient.from("habitly_profiles").upsert({
-    user_id: supabaseUser.id,
-    data: JSON.parse(JSON.stringify(appData)),
-    updated_at: new Date().toISOString()
-  });
-  if (error) console.error("無法同步 Habitly 資料：", error.message);
-  return { error };
+// ───────────── 多裝置同步 ─────────────
+// 雲端的帳號資料每存一次版本號就 +1。存檔時帶上這台裝置讀到的版本號：如果別台裝置已經先存過，
+// 雲端不會寫入，而是把最新資料傳回來；這裡把兩邊的變更合併後再存一次，誰的變更都不會被蓋掉。
+// syncState.base 是上次和雲端一致時的資料，用來分辨哪些是這台改的、哪些是別台改的。
+const SYNC_STATE_KEY = "habitly-sync";
+const SYNC_PENDING_KEY = "habitly-sync-pending";
+let syncState = { userId: null, revision: 0, base: null };
+let syncPending = false;
+let syncRunning = null;
+let syncQueued = null;
+let syncPulling = null;
+let syncAfterLogin = false;
+function readSyncState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SYNC_STATE_KEY) || "null");
+    if (!saved || typeof saved.userId !== "string" || typeof saved.base !== "string") return null;
+    return { ...saved, baseData: JSON.parse(saved.base) };
+  } catch {
+    return null;
+  }
 }
+function writeSyncState() {
+  try {
+    localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(syncState));
+  } catch {
+    // 空間不夠就不留這份紀錄，下次開啟時直接用雲端的資料
+    localStorage.removeItem(SYNC_STATE_KEY);
+  }
+}
+// 這台裝置有變更還沒傳上雲端：記在 localStorage，關掉分頁再打開也還記得要合併、補存
+function setSyncPending(pending) {
+  syncPending = pending;
+  try {
+    if (pending && supabaseUser) localStorage.setItem(SYNC_PENDING_KEY, supabaseUser.id);
+    else localStorage.removeItem(SYNC_PENDING_KEY);
+  } catch {
+    // 寫不進去也沒關係，這個分頁開著的時候還是會一直重試
+  }
+}
+function showSyncProblem(show) {
+  const badge = document.getElementById("sync-status");
+  if (badge) badge.hidden = !show;
+}
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function cloneData(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+function sameData(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameData(item, b[index]));
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keys = Object.keys(a).filter((key) => a[key] !== undefined);
+  return keys.length === Object.keys(b).filter((key) => b[key] !== undefined).length && keys.every((key) => sameData(a[key], b[key]));
+}
+// 清單裡用哪個欄位認出「同一筆」：習慣和額外行程用 id、打卡紀錄用 date、照片影片用 path
+function syncItemKey(lists) {
+  return ["id", "date", "path"].find((field) => lists.every((list) => {
+    const seen = new Set();
+    return list.every((item) => {
+      const value = isPlainObject(item) ? item[field] : undefined;
+      if ((typeof value !== "string" && typeof value !== "number") || seen.has(value)) return false;
+      seen.add(value);
+      return true;
+    });
+  })) || null;
+}
+// 略過的日期可以兩邊各加各的；其他沒辦法逐筆合併的清單（例如每週哪幾天）以這台裝置為準
+const SYNC_SET_FIELDS = new Set(["skips"]);
+// 三方合併：base 是上次同步時的資料，local 是這台裝置現在的，remote 是雲端最新的。
+// 只有一邊改過就用那一邊；兩邊都改了就逐欄、逐筆往下合併：同一個欄位兩邊都改時以這台裝置為準，
+// 有一邊刪掉的習慣或紀錄就刪掉。會沿用 local 原本的物件，打開中的視窗手上拿的習慣才不會失效。
+function mergeSyncData(base, local, remote, field = "") {
+  if (sameData(local, remote) || sameData(remote, base)) return local;
+  if (sameData(local, base)) return adoptSyncData(local, remote);
+  if (isPlainObject(local) && isPlainObject(remote)) return mergeSyncObject(isPlainObject(base) ? base : {}, local, remote);
+  const lists = [base, local, remote].map((value) => (Array.isArray(value) ? value : value === undefined ? [] : null));
+  if (lists.every(Boolean)) return mergeSyncList(lists[0], lists[1], lists[2], field, local);
+  return local;
+}
+// 這台沒改、只有雲端改了：換成雲端的內容，但盡量沿用原本的物件
+function adoptSyncData(local, remote) {
+  if (isPlainObject(local) && isPlainObject(remote)) return mergeSyncObject(cloneData(local), local, remote);
+  if (Array.isArray(local) && Array.isArray(remote) && syncItemKey([local, remote])) return mergeSyncList(cloneData(local), local, remote, "", local);
+  return cloneData(remote);
+}
+function mergeSyncObject(base, local, remote) {
+  new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach((key) => {
+    const merged = mergeSyncData(base[key], local[key], remote[key], key);
+    // 清單合併後變成空的、而且有一邊本來就沒有這個欄位（例如某天的額外行程刪光後整天拿掉）
+    const dropEmpty = Array.isArray(merged) && !merged.length && (local[key] === undefined || remote[key] === undefined);
+    if (merged === undefined || dropEmpty) delete local[key];
+    else local[key] = merged;
+  });
+  return local;
+}
+function mergeSyncList(base, local, remote, field, target) {
+  const itemKey = syncItemKey([base, local, remote]);
+  let merged;
+  if (itemKey) {
+    const baseById = new Map(base.map((item) => [item[itemKey], item]));
+    const remoteById = new Map(remote.map((item) => [item[itemKey], item]));
+    const localIds = new Set(local.map((item) => item[itemKey]));
+    merged = [];
+    local.forEach((item) => {
+      const id = item[itemKey];
+      if (remoteById.has(id)) merged.push(mergeSyncData(baseById.get(id), item, remoteById.get(id)));
+      else if (!baseById.has(id)) merged.push(item); // 這台新增的；原本就有、雲端卻沒有的是別台刪掉了
+    });
+    remote.forEach((item) => {
+      const id = item[itemKey];
+      if (!localIds.has(id) && !baseById.has(id)) merged.push(cloneData(item)); // 別台新增的
+    });
+  } else if (SYNC_SET_FIELDS.has(field) && [base, local, remote].every((list) => list.every((item) => ["string", "number"].includes(typeof item)))) {
+    const baseSet = new Set(base);
+    const localSet = new Set(local);
+    const remoteSet = new Set(remote);
+    merged = local.filter((item) => remoteSet.has(item) || !baseSet.has(item));
+    remote.forEach((item) => {
+      if (!localSet.has(item) && !baseSet.has(item)) merged.push(item);
+    });
+    if (merged.every((item) => typeof item === "string")) merged.sort();
+  } else {
+    return target;
+  }
+  if (!Array.isArray(target)) return merged;
+  target.splice(0, target.length, ...merged);
+  return target;
+}
+// 把雲端的最新資料合併進來，畫面跟著更新
+function applyRemoteData(remoteData, revision) {
+  if (!isPlainObject(remoteData)) return false;
+  const remoteSnapshot = JSON.stringify(remoteData);
+  mergeSyncData(syncState.base ? JSON.parse(syncState.base) : undefined, appData, remoteData);
+  syncState.revision = revision;
+  syncState.base = remoteSnapshot;
+  writeSyncState();
+  refreshAfterSync();
+  return true;
+}
+function refreshAfterSync() {
+  normalizeHabitData();
+  Object.assign(profile, appData.user);
+  Object.assign(settings, appData.settings || {});
+  sessionHandle = appData.user?.handle || sessionHandle;
+  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  safeSetItem("habitly-profile", JSON.stringify(appData.user));
+  safeSetItem("habitly-settings", JSON.stringify(settings));
+  applyTheme();
+  applyLanguage();
+  applyProfile();
+  updateWeeklyCompletionRate();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
+}
+async function pushRemoteData() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!supabaseUser || syncState.userId !== supabaseUser.id) return;
+    const snapshot = JSON.stringify(appData);
+    if (snapshot === syncState.base) {
+      setSyncPending(false);
+      showSyncProblem(false);
+      return;
+    }
+    let result;
+    try {
+      const { data, error } = await supabaseClient.rpc("save_habitly_profile", { new_data: JSON.parse(snapshot), base_revision: syncState.revision });
+      if (error) throw error;
+      result = data;
+    } catch (error) {
+      console.error("無法同步 Habitly 資料：", error?.message || error);
+      showSyncProblem(true);
+      return;
+    }
+    if (!supabaseUser || syncState.userId !== supabaseUser.id) return;
+    if (result?.ok) {
+      syncState.revision = result.revision;
+      syncState.base = snapshot;
+      writeSyncState();
+      if (JSON.stringify(appData) === snapshot) setSyncPending(false);
+      showSyncProblem(false);
+      return;
+    }
+    // 別台裝置先存過了：把雲端的變更併進來，再用新的版本號存一次
+    if (!applyRemoteData(result?.data, result?.revision)) break;
+  }
+  showSyncProblem(true);
+}
+// 存檔：一次只送一個請求；送出途中又有變更就排在後面，用最新的資料再送一次
+function saveRemoteData() {
+  if (!supabaseEnabled || !supabaseUser) return Promise.resolve();
+  if (syncState.userId !== supabaseUser.id) syncState = { userId: supabaseUser.id, revision: 0, base: null };
+  setSyncPending(true);
+  if (syncQueued) return syncQueued;
+  const run = () => {
+    syncQueued = null;
+    syncRunning = pushRemoteData().finally(() => {
+      syncRunning = null;
+    });
+    return syncRunning;
+  };
+  if (!syncRunning) return run();
+  syncQueued = syncRunning.then(run, run);
+  return syncQueued;
+}
+// 回到 App、重新連上網路、或每分鐘一次：看看別台裝置有沒有存了新的資料
+function pullRemoteData() {
+  if (!supabaseEnabled || !supabaseUser || syncState.userId !== supabaseUser.id) return Promise.resolve();
+  if (syncPulling) return syncPulling;
+  const userId = supabaseUser.id;
+  syncPulling = (async () => {
+    try {
+      const head = await supabaseClient.from("habitly_profiles").select("revision").eq("user_id", userId).maybeSingle();
+      if (head.error) throw head.error;
+      if (head.data && head.data.revision !== syncState.revision) {
+        if (syncRunning) await syncRunning;
+        const latest = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", userId).maybeSingle();
+        if (latest.error) throw latest.error;
+        if (latest.data && latest.data.revision !== syncState.revision && supabaseUser?.id === userId) applyRemoteData(latest.data.data, latest.data.revision);
+      }
+      if (syncPending && supabaseUser?.id === userId) await saveRemoteData();
+    } catch (error) {
+      console.warn("無法取得雲端的最新資料：", error?.message || error);
+    }
+  })().finally(() => {
+    syncPulling = null;
+  });
+  return syncPulling;
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) pullRemoteData();
+});
+window.addEventListener("online", () => pullRemoteData());
+setInterval(() => {
+  if (!document.hidden) pullRemoteData();
+}, 60000);
 
 // 有個人檔案就載入並回傳 true；新帳號還沒有檔案時回傳 false，交給 prepareNewProfile 建立
 // （不會把這台裝置上前一位使用者的資料上傳成新帳號的檔案）
 async function loadRemoteData(user) {
-  const { data, error } = await supabaseClient.from("habitly_profiles").select("data").eq("user_id", user.id).maybeSingle();
+  const { data, error } = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", user.id).maybeSingle();
   if (error) throw new Error(`無法讀取帳號資料：${error.message}`);
-  if (!data?.data) return false;
-  Object.keys(appData).forEach((key) => delete appData[key]);
-  Object.assign(appData, data.data);
+  // 還沒有個人檔案（新帳號）：回傳 false，交給 prepareNewProfile 建立
+  if (!data?.data) {
+    syncState = { userId: user.id, revision: data?.revision ?? 0, base: null };
+    syncAfterLogin = false;
+    return false;
+  }
+  // 這台裝置上次有變更還沒傳上去（例如離線時打的卡）：先和雲端的資料合併，登入後再存回去
+  const pending = localStorage.getItem(SYNC_PENDING_KEY) === user.id;
+  const saved = readSyncState();
+  syncState = { userId: user.id, revision: data.revision ?? 0, base: JSON.stringify(data.data) };
+  syncAfterLogin = pending;
+  if (pending) {
+    mergeSyncData(saved?.userId === user.id ? saved.baseData : undefined, appData, data.data);
+  } else {
+    Object.keys(appData).forEach((key) => delete appData[key]);
+    Object.assign(appData, data.data);
+  }
+  writeSyncState();
   appData.user = { ...initialAppData.user, ...appData.user };
   appData.settings = { ...initialAppData.settings, ...appData.settings };
   safeSetItem("habitly-app-data", JSON.stringify(appData));
@@ -735,6 +1008,11 @@ function finishRemoteLogin(user) {
   loadGroups({ resync: true });
   loadFeed();
   migrateInlineMedia();
+  // 上次還沒傳上去的變更已經和雲端合併好了：現在存回去
+  if (syncAfterLogin) {
+    syncAfterLogin = false;
+    saveRemoteData();
+  }
 }
 
 // ───────────── 雲端帳號：註冊、登入、開機流程 ─────────────
@@ -951,10 +1229,13 @@ async function createRemoteProfile(user, { name, handle }) {
   appData.user = { ...initialAppData.user, ...(source.user || {}), name, handle, id: user.id };
   appData.settings = { ...initialAppData.settings, ...(appData.settings || {}) };
   supabaseUser = user;
-  const { error } = await saveRemoteData();
-  if (error) {
+  await saveRemoteData();
+  // 存檔失敗時不會丟出錯誤，只會留著「還沒同步」的標記：這時不要進 App，留在建立個人檔案的畫面重試
+  if (syncPending) {
+    setSyncPending(false);
+    showSyncProblem(false);
     supabaseUser = null;
-    throw new Error(`無法建立帳號資料：${friendlyError(error.message)}`);
+    throw new Error("無法建立帳號資料，請檢查網路後再試一次。");
   }
   localStorage.removeItem("habitly-local-import");
   safeSetItem("habitly-app-data", JSON.stringify(appData));
@@ -1246,10 +1527,6 @@ async function prepareReflectionMedia(hint) {
   }
   return result;
 }
-function openReflection(habit, item, check) {
-  reflectionHabit = { habit, item, check, date: dateKey(new Date()) };
-  openRecordEditor(reflectionHabit);
-}
 function openRecordEditor(record) {
   reflectionHabit = record;
   const log = (record.habit.logs || []).find((item) => item.date === record.date);
@@ -1263,8 +1540,9 @@ function openRecordEditor(record) {
   reflectionUploads = [];
   document.getElementById("reflection-media-hint").textContent = MEDIA_HINT;
   // 已經完成過的紀錄不再重複分享；登入雲端帳號時預設勾選分享
+  // offerShare：剛用一鍵打卡完成、還沒分享出去，按「寫心得」進來時仍可分享（連同筆記一起）
   const shareToggle = document.getElementById("reflection-share");
-  const canShare = Boolean(supabaseEnabled && supabaseUser) && log?.status !== "completed" && isToday;
+  const canShare = Boolean(supabaseEnabled && supabaseUser) && (log?.status !== "completed" || record.offerShare) && isToday;
   shareToggle.checked = canShare;
   shareToggle.closest(".share-toggle").classList.toggle("hidden", !canShare);
   const groupHint = document.getElementById("reflection-group-hint");
@@ -1308,16 +1586,93 @@ function getHabitStatus(habit, key = dateKey(new Date())) {
   if (isHabitCompletedOn(habit, key)) return "completed";
   return "in-progress";
 }
+// 總覽的打卡圓圈：和「我的習慣」一樣放在右邊，點一下就完成；已完成的點開可以查看或修改今天的紀錄
 function bindHabitCheck(check, habit) {
   const status = getHabitStatus(habit);
-  check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
-  check.classList.toggle("completed-action", status === "completed");
-  check.classList.toggle("in-progress-action", status === "in-progress");
-  // 已完成的也能點開，查看或修改今天的紀錄（以前點了沒有任何反應）
-  check.addEventListener("click", () => openReflection(habit, check.closest(".habit-item"), check));
+  check.textContent = "✓";
+  check.classList.toggle("done", status === "completed");
+  check.classList.toggle("missed", status === "missed");
+  check.setAttribute("aria-label", status === "completed" ? `${habit.name}：今天已完成，查看紀錄`
+    : status === "missed" ? `${habit.name}：今天記為沒做到，點一下改成完成` : `${habit.name}：打卡`);
+  check.addEventListener("click", () => quickComplete(habit, currentDateKey()));
+}
+// 一鍵打卡：點一下就記成完成，不用再開視窗；提示裡可以「復原」，或「寫心得」補上筆記和照片。
+// 已經完成的再點一次，打開紀錄查看或修改。
+const recentQuickCompletes = new Map();
+function quickComplete(habit, date) {
+  const recentKey = `${habit.id}|${date}`;
+  if (isHabitCompletedOn(habit, date)) {
+    // 連點兩下時，第二下不要馬上打開紀錄視窗
+    if (Date.now() - (recentQuickCompletes.get(recentKey) || 0) < 700) return;
+    openRecordEditor({ habit, date });
+    return;
+  }
+  recentQuickCompletes.set(recentKey, Date.now());
+  habit.logs = habit.logs || [];
+  const index = habit.logs.findIndex((entry) => entry.date === date);
+  const previous = index >= 0 ? habit.logs[index] : null;
+  const applied = previous ? { ...previous, status: "completed" } : { date, status: "completed", note: "", media: [] };
+  if (index >= 0) habit.logs[index] = applied;
+  else habit.logs.push(applied);
+  // 登入雲端帳號時，和記錄視窗預設一樣分享到動態；等提示收起來（沒按復原）才發佈
+  const share = { pending: date === currentDateKey() && Boolean(supabaseEnabled && supabaseUser) };
+  afterRecordSaved(habit);
+  celebrateCheckin(habit, date, {
+    actions: [
+      {
+        label: "寫心得",
+        onClick: () => {
+          const offerShare = share.pending;
+          share.pending = false;
+          openRecordEditor({ habit, date, offerShare });
+        }
+      },
+      {
+        label: "復原",
+        onClick: () => {
+          share.pending = false;
+          undoQuickComplete(habit, date, applied, previous);
+        }
+      }
+    ],
+    onClose: () => {
+      if (share.pending && appData.habits.includes(habit) && isHabitCompletedOn(habit, date)) shareHabitToFeed(habit, "");
+    }
+  });
+}
+function undoQuickComplete(habit, date, applied, previous) {
+  const current = appData.habits.find((item) => item.id === habit.id);
+  const logs = current?.logs || [];
+  const index = logs.findIndex((entry) => entry.date === date);
+  // 這筆紀錄在別的地方已經改過（例如寫了心得、換了狀態），就不動它
+  if (index < 0 || JSON.stringify(logs[index]) !== JSON.stringify(applied)) {
+    showToast("這筆紀錄已經改過，沒有復原。可以打開紀錄調整狀態。");
+    return;
+  }
+  if (previous) logs[index] = previous;
+  else logs.splice(index, 1);
+  afterRecordSaved(current);
+  showToast(`已復原「${current.name}」`);
+}
+// 打卡紀錄改完之後：同步共同習慣、存檔，再更新所有畫面
+function afterRecordSaved(habit) {
+  queueGroupSync(habit);
+  Object.assign(profile, appData.user);
+  // 存檔交給 persistCurrentData（會稍微延後），畫面可以馬上更新
+  persistCurrentData();
+  applyProfile();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
 }
 document.getElementById("close-reflection-modal").addEventListener("click", () => {
   if (reflectionSaving) return;
+  // 一鍵打卡後按「寫心得」進來、沒存檔就關掉：照分享勾選的狀態，把完成分享出去
+  const record = reflectionHabit;
+  if (record?.offerShare && document.getElementById("reflection-share").checked
+    && appData.habits.includes(record.habit) && isHabitCompletedOn(record.habit, record.date)) {
+    shareHabitToFeed(record.habit, "");
+  }
   // 沒存檔就關掉：這次先傳上去的檔案刪掉
   removeCheckinMedia(reflectionUploads);
   reflectionUploads = [];
@@ -1367,7 +1722,7 @@ document.getElementById("reflection-media").addEventListener("change", async (ev
 document.getElementById("save-reflection").addEventListener("click", async () => {
   if (!reflectionHabit || reflectionSaving) return;
   const record = reflectionHabit;
-  const { habit, item, check, date } = record;
+  const { habit, date } = record;
   const note = document.getElementById("reflection-note").value.trim();
   const status = document.getElementById("reflection-status").value;
   const existingLog = (habit.logs || []).find((log) => log.date === date);
@@ -1387,6 +1742,17 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
     hint.textContent = MEDIA_HINT;
   }
   if (reflectionHabit !== record) return;
+  if (!appData.habits.includes(habit)) {
+    // 存檔途中，這個習慣在其他裝置被刪掉了
+    removeCheckinMedia(reflectionUploads);
+    reflectionUploads = [];
+    releaseReflectionMedia();
+    reflectionMedia = [];
+    reflectionHabit = null;
+    reflectionModal.classList.remove("open");
+    showToast("這個習慣已經在其他裝置刪除，這筆紀錄沒有儲存。", "error");
+    return;
+  }
   const alreadyCompleted = existingLog?.status === "completed" || (!existingLog?.status && isHabitCompletedOn(habit, date));
   const shareToFeed = document.getElementById("reflection-share").checked;
   habit.logs = habit.logs || [];
@@ -1402,33 +1768,21 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   reflectionUploads = [];
   releaseReflectionMedia();
   reflectionMedia = [];
-  if (status === "completed" && !alreadyCompleted && shareToFeed) shareHabitToFeed(habit, note);
-  queueGroupSync(habit);
-  if (item && check) {
-    item.classList.remove("done", "in-progress", "missed", "completed");
-    item.classList.add(status);
-    check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
-    check.classList.toggle("completed-action", status === "completed");
-  }
-  Object.assign(profile, appData.user);
-  // 存檔交給 persistCurrentData（會稍微延後），視窗可以馬上收起來
-  persistCurrentData();
-  applyProfile();
-  renderHabitViews();
-  renderHabitDetails();
-  renderCalendar();
+  if (status === "completed" && (!alreadyCompleted || record.offerShare) && shareToFeed) shareHabitToFeed(habit, note);
+  afterRecordSaved(habit);
   reflectionHabit = null;
   reflectionModal.classList.remove("open");
   if (status === "completed" && !alreadyCompleted) celebrateCheckin(habit, date);
   else showToast("已儲存紀錄", "success");
 });
 // 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
-function celebrateCheckin(habit, date) {
+// toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）
+function celebrateCheckin(habit, date, toastOptions) {
   const id = CSS.escape(habit.id);
   const targets = [
-    document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`),
-    date === currentDateKey() ? document.querySelector(`.habit-item[data-habit-id="${id}"] .check`) : null,
-    date === selectedCalendarKey ? document.querySelector(`#day-panel .day-row[data-habit-id="${id}"] .day-check.done`) : null,
+    date === currentDateKey() ? document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`) : null,
+    date === currentDateKey() ? document.querySelector(`.habit-item[data-habit-id="${id}"] .habit-check.done`) : null,
+    date === selectedCalendarKey ? document.querySelector(`#day-panel .day-row[data-habit-id="${id}"] .habit-check.done`) : null,
     selectedDetailsHabit === habit ? document.querySelector(`#habit-month-grid .hm-day[data-date="${date}"]`) : null
   ];
   targets.forEach((element) => {
@@ -1438,7 +1792,7 @@ function celebrateCheckin(habit, date) {
   const stats = habitStats(habit);
   const streak = !isCustomHabit(habit) && stats.current > 1 ? ` · 🔥 連續 ${stats.current} ${streakUnit(habit)}` : "";
   const label = date === currentDateKey() ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
-  showToast(`${label}「${habit.name}」${streak}`, "success");
+  showToast(`${label}「${habit.name}」${streak}`, "success", toastOptions);
 }
 document.getElementById("complete-reflection").addEventListener("click", () => {
   document.getElementById("reflection-status").value = "completed";
@@ -1815,18 +2169,20 @@ function renderDayPanel() {
     const done = isHabitCompletedOn(habit, key);
     const skipped = !done && isSkipped(habit, key);
     const extraOnly = Boolean(extraEntry(habit, key)) && !ruleDueOn(habit, key);
+    // 打卡圓圈和總覽、我的習慣一樣：點一下就完成（過去的日子是補打卡），已完成的點開看紀錄
+    const name = escapeHtml(habit.name);
     let status;
-    if (done) status = '<button class="day-check done" type="button" data-action="record">✓ 完成</button>';
+    if (done) status = `<button class="habit-check done" type="button" data-action="record" aria-label="${name}：已完成，查看紀錄">✓</button>`;
     else if (skipped) status = '<span class="day-row-note">已跳過</span>';
     else if (key > today) status = '<span class="day-row-note">還沒到</span>';
-    else status = `<button class="day-check" type="button" data-action="record">${key === today ? "打卡" : "補打卡"}</button>`;
+    else status = `<button class="habit-check" type="button" data-action="record" aria-label="${name}：${key === today ? "打卡" : "補打卡"}" title="${key === today ? "打卡" : "補打卡"}">✓</button>`;
     let secondary = "";
     if (skipped) secondary = '<button class="text-btn day-row-more" type="button" data-action="unskip">復原</button>';
     else if (!done && extraOnly) secondary = '<button class="text-btn day-row-more" type="button" data-action="remove-extra">取消加做</button>';
     else if (!done) secondary = '<button class="text-btn day-row-more" type="button" data-action="skip">跳過</button>';
     const state = done ? "done" : skipped ? "skipped" : key < today ? "missed" : key === today ? "today" : "upcoming";
     const sub = `${habitTimeText(habit, key)}${extraOnly ? " · 加做" : ""}`;
-    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${status}${secondary}</div></div>`;
+    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${secondary}${status}</div></div>`;
   }).join("");
   dayPanel.innerHTML = `<div class="day-panel-head"><div><strong>${escapeHtml(formatDayTitle(key))}</strong><span>${summary}</span></div></div>`
     + (rows ? `<div class="day-rows">${rows}</div>` : '<p class="day-panel-empty">這天可以休息，或加做一個習慣。</p>')
@@ -1892,7 +2248,7 @@ dayPanel?.addEventListener("click", (event) => {
   else if (action === "add-extra") openExtraModal(key);
   else if (!habit) return;
   else if (action === "open") openHabitDetails(habit);
-  else if (action === "record") openRecordEditor({ habit, date: key });
+  else if (action === "record") quickComplete(habit, key);
   else if (action === "skip" || action === "unskip") {
     setSkipped(habit, key, action === "skip");
     afterScheduleChange();
@@ -2060,6 +2416,13 @@ function updateStreaks() {
   setCount(document.getElementById("user-best-streak").firstChild, best);
   const bestFoot = document.querySelector("#user-best-streak + .stat-foot");
   if (bestFoot) bestFoot.lastChild.textContent = best ? ` 目前連續 ${current} 天` : " 開始你的第一個紀錄";
+  // 手機看不到側欄和「最佳連續紀錄」卡片，連續天數改放在問候語下面
+  const streakChip = document.getElementById("streak-chip");
+  if (streakChip) {
+    streakChip.classList.toggle("cold", !current);
+    streakChip.querySelector("strong").textContent = current ? `連續 ${current} 天` : "今天開始累積連續天數";
+    streakChip.querySelector(".streak-chip-best").textContent = best > current ? `最佳 ${best} 天` : "";
+  }
   const streakCard = document.querySelector(".streak-card");
   if (streakCard) {
     streakCard.querySelector("strong").textContent = `連續 ${current} 天`;
@@ -2191,12 +2554,12 @@ function createHabitItem(habit, key = currentDateKey()) {
   const status = getHabitStatus(habit, key);
   item.className = `habit-item habit-details-trigger ${status}`;
   item.dataset.habitId = habit.id;
-  item.innerHTML = `<button class="check" aria-label="習慣狀態"></button><div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div>`;
+  item.innerHTML = `<div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div><button class="habit-check" type="button"></button>`;
   item.querySelector(".habit-icon").textContent = habitSymbol(habit);
   item.querySelector("strong").textContent = habit.name;
   const timeText = isCustomHabit(habit) && !isHabitDueOn(habit, key) ? "隨時可做" : habitTimeText(habit, key);
   item.querySelector(".habit-main span").textContent = `${timeText} · ${habit.frequency || ""}`;
-  bindHabitCheck(item.querySelector(".check"), habit);
+  bindHabitCheck(item.querySelector(".habit-check"), habit);
   const groupTag = buildGroupTag(habit);
   if (groupTag) item.querySelector(".habit-main").appendChild(groupTag);
   item.addEventListener("click", (event) => {
@@ -2265,7 +2628,7 @@ function createHabitCard(habit, mode) {
     check.setAttribute("aria-label", doneToday ? `${habit.name}：今天已完成，查看紀錄` : `${habit.name}：打卡`);
     check.addEventListener("click", (event) => {
       event.stopPropagation();
-      openRecordEditor({ habit, date: today });
+      quickComplete(habit, today);
     });
     action.appendChild(check);
   }
@@ -4302,6 +4665,11 @@ document.getElementById("logout").addEventListener("click", async () => {
   sessionStorage.removeItem("habitly-pending-link");
   sessionStorage.removeItem("habitly-recovery");
   if (supabaseEnabled) {
+    // 還有變更沒傳上雲端（例如離線）：再試一次，還是不行就先問過再登出
+    if (syncPending && supabaseUser) {
+      await saveRemoteData();
+      if (syncPending && !window.confirm("還有變更沒有同步到雲端，現在登出就會遺失。確定要登出嗎？")) return;
+    }
     supabaseClient.auth.signOut().then(({ error }) => {
       if (error) {
         showToast(authErrorMessage(error, "登出失敗，請稍後再試。"), "error");
@@ -4309,7 +4677,7 @@ document.getElementById("logout").addEventListener("click", async () => {
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
       stopPersisting();
-      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times"].forEach((key) => localStorage.removeItem(key));
+      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY].forEach((key) => localStorage.removeItem(key));
       window.location.reload();
     });
     return;

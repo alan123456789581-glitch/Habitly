@@ -697,3 +697,43 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .factor-item span{margin-top:2px;color:var(--muted);font-size:11px}
 .text-danger-btn{position:relative;flex:none;border:0;background:transparent;padding:4px 2px;color:var(--miss);font:600 12px inherit;cursor:pointer}
 .text-danger-btn:hover{opacity:.75}
+
+/* 同步失敗的提示：放在提示訊息區（.toast-region）最上面，一直顯示到同步成功 */
+.sync-status{max-width:440px;padding:8px 14px;border:1px solid #f2d39b;border-radius:999px;background:#fff6e5;color:#8a5a00;font-size:12px;font-weight:600;line-height:1.4;text-align:center;box-shadow:0 6px 18px #17202e1f}
+.dark-theme .sync-status{background:#3a2a10;border-color:#5a4420;color:#f3c77a}
+
+/* 打卡圓圈：總覽、我的習慣、日程表都一樣放在右邊，點一下就完成 */
+.habit-item .habit-check,.day-row .habit-check{flex:none}
+.habit-item .habit-check{margin-left:auto}
+.day-row .habit-check{width:36px;height:36px;font-size:16px}
+.habit-check.missed,.day-row.missed .habit-check:not(.done){border-color:rgba(217,83,79,.45)}
+.habit-check.missed:hover,.day-row.missed .habit-check:not(.done):hover{border-color:var(--done)}
+
+/* 提示裡的按鈕（復原、寫心得） */
+.toast.has-actions{align-items:center}
+.toast-actions{display:flex;gap:2px;margin:-4px -8px -4px 4px;flex:none}
+.toast-action{min-height:32px;padding:6px 9px;border:0;border-radius:8px;background:transparent;color:#7cc4ff;font:700 13px inherit;white-space:nowrap;cursor:pointer}
+.toast-action:hover{background:rgba(255,255,255,.12)}
+.toast-action:active{transform:scale(.95)}
+.dark-theme .toast-action{color:var(--accent-strong)}
+.dark-theme .toast-action:hover{background:rgba(0,0,0,.08)}
+
+/* 手機看不到側欄和「最佳連續紀錄」卡片：連續天數放在問候語下面 */
+.streak-chip{display:none}
+@media(max-width:620px){
+  .streak-chip{display:inline-flex;align-items:center;gap:6px;margin:-6px 0 0;padding:7px 12px;border-radius:999px;background:#fff4e0;color:#8a5a00;font-size:13px;line-height:1.2}
+  .streak-chip strong{font-weight:700}
+  .streak-chip-best{color:#a8803a;font-size:12px}
+  .streak-chip-best:empty{display:none}
+  .streak-chip.cold{border:1px solid var(--line);background:var(--surface);color:var(--muted)}
+  .streak-chip.cold .streak-chip-fire{filter:grayscale(1);opacity:.6}
+  .dark-theme .streak-chip{background:#3a2a10;color:#f3c77a}
+  .dark-theme .streak-chip.cold{background:var(--surface);color:var(--muted)}
+  .dark-theme .streak-chip-best{color:#c9a565}
+}
+
+/* 按讚、留言的字很小：點擊範圍往外擴，手機比較好點（畫面看起來不變） */
+.post-actions .like-btn,.post-actions .comment-toggle{position:relative}
+.post-actions .like-btn::after,.post-actions .comment-toggle::after{content:"";position:absolute;inset:-13px -9px -10px}
+/* 留言區打開時下方只剩一點空間，不要蓋到留言 */
+.post:has(.post-comments) .post-actions .like-btn::after,.post:has(.post-comments) .post-actions .comment-toggle::after{bottom:-5px}
