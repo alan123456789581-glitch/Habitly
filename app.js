@@ -62,6 +62,9 @@ toastRegion.className = "toast-region";
 toastRegion.setAttribute("role", "status");
 toastRegion.setAttribute("aria-live", "polite");
 document.body.appendChild(toastRegion);
+// 「還沒同步」的提示放在提示訊息區最上面，和其他提示疊在一起不會互相蓋住
+const syncStatusBadge = document.getElementById("sync-status");
+if (syncStatusBadge) toastRegion.prepend(syncStatusBadge);
 const toastTimers = new WeakMap();
 function dismissToast(toast) {
   if (!toast.isConnected || toast.classList.contains("leaving")) return;
@@ -287,25 +290,264 @@ function remoteEmail(handle) {
   return `${handle.replace(/[^a-z0-9._-]/g, "")}@habitly.app`;
 }
 
-async function saveRemoteData() {
-  if (!supabaseEnabled || !supabaseUser) return;
-  const { error } = await supabaseClient.from("habitly_profiles").upsert({
-    user_id: supabaseUser.id,
-    data: JSON.parse(JSON.stringify(appData)),
-    updated_at: new Date().toISOString()
-  });
-  if (error) console.error("無法同步 Habitly 資料：", error.message);
+// ───────────── 多裝置同步 ─────────────
+// 雲端的帳號資料每存一次版本號就 +1。存檔時帶上這台裝置讀到的版本號：如果別台裝置已經先存過，
+// 雲端不會寫入，而是把最新資料傳回來；這裡把兩邊的變更合併後再存一次，誰的變更都不會被蓋掉。
+// syncState.base 是上次和雲端一致時的資料，用來分辨哪些是這台改的、哪些是別台改的。
+const SYNC_STATE_KEY = "habitly-sync";
+const SYNC_PENDING_KEY = "habitly-sync-pending";
+let syncState = { userId: null, revision: 0, base: null };
+let syncPending = false;
+let syncRunning = null;
+let syncQueued = null;
+let syncPulling = null;
+let syncAfterLogin = false;
+function readSyncState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SYNC_STATE_KEY) || "null");
+    if (!saved || typeof saved.userId !== "string" || typeof saved.base !== "string") return null;
+    return { ...saved, baseData: JSON.parse(saved.base) };
+  } catch {
+    return null;
+  }
 }
+function writeSyncState() {
+  try {
+    localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(syncState));
+  } catch {
+    // 空間不夠就不留這份紀錄，下次開啟時直接用雲端的資料
+    localStorage.removeItem(SYNC_STATE_KEY);
+  }
+}
+// 這台裝置有變更還沒傳上雲端：記在 localStorage，關掉分頁再打開也還記得要合併、補存
+function setSyncPending(pending) {
+  syncPending = pending;
+  try {
+    if (pending && supabaseUser) localStorage.setItem(SYNC_PENDING_KEY, supabaseUser.id);
+    else localStorage.removeItem(SYNC_PENDING_KEY);
+  } catch {
+    // 寫不進去也沒關係，這個分頁開著的時候還是會一直重試
+  }
+}
+function showSyncProblem(show) {
+  const badge = document.getElementById("sync-status");
+  if (badge) badge.hidden = !show;
+}
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function cloneData(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+function sameData(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameData(item, b[index]));
+  }
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+  const keys = Object.keys(a).filter((key) => a[key] !== undefined);
+  return keys.length === Object.keys(b).filter((key) => b[key] !== undefined).length && keys.every((key) => sameData(a[key], b[key]));
+}
+// 清單裡用哪個欄位認出「同一筆」：習慣和額外行程用 id、打卡紀錄用 date、照片影片用 path
+function syncItemKey(lists) {
+  return ["id", "date", "path"].find((field) => lists.every((list) => {
+    const seen = new Set();
+    return list.every((item) => {
+      const value = isPlainObject(item) ? item[field] : undefined;
+      if ((typeof value !== "string" && typeof value !== "number") || seen.has(value)) return false;
+      seen.add(value);
+      return true;
+    });
+  })) || null;
+}
+// 略過的日期可以兩邊各加各的；其他沒辦法逐筆合併的清單（例如每週哪幾天）以這台裝置為準
+const SYNC_SET_FIELDS = new Set(["skips"]);
+// 三方合併：base 是上次同步時的資料，local 是這台裝置現在的，remote 是雲端最新的。
+// 只有一邊改過就用那一邊；兩邊都改了就逐欄、逐筆往下合併：同一個欄位兩邊都改時以這台裝置為準，
+// 有一邊刪掉的習慣或紀錄就刪掉。會沿用 local 原本的物件，打開中的視窗手上拿的習慣才不會失效。
+function mergeSyncData(base, local, remote, field = "") {
+  if (sameData(local, remote) || sameData(remote, base)) return local;
+  if (sameData(local, base)) return adoptSyncData(local, remote);
+  if (isPlainObject(local) && isPlainObject(remote)) return mergeSyncObject(isPlainObject(base) ? base : {}, local, remote);
+  const lists = [base, local, remote].map((value) => (Array.isArray(value) ? value : value === undefined ? [] : null));
+  if (lists.every(Boolean)) return mergeSyncList(lists[0], lists[1], lists[2], field, local);
+  return local;
+}
+// 這台沒改、只有雲端改了：換成雲端的內容，但盡量沿用原本的物件
+function adoptSyncData(local, remote) {
+  if (isPlainObject(local) && isPlainObject(remote)) return mergeSyncObject(cloneData(local), local, remote);
+  if (Array.isArray(local) && Array.isArray(remote) && syncItemKey([local, remote])) return mergeSyncList(cloneData(local), local, remote, "", local);
+  return cloneData(remote);
+}
+function mergeSyncObject(base, local, remote) {
+  new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach((key) => {
+    const merged = mergeSyncData(base[key], local[key], remote[key], key);
+    // 清單合併後變成空的、而且有一邊本來就沒有這個欄位（例如某天的額外行程刪光後整天拿掉）
+    const dropEmpty = Array.isArray(merged) && !merged.length && (local[key] === undefined || remote[key] === undefined);
+    if (merged === undefined || dropEmpty) delete local[key];
+    else local[key] = merged;
+  });
+  return local;
+}
+function mergeSyncList(base, local, remote, field, target) {
+  const itemKey = syncItemKey([base, local, remote]);
+  let merged;
+  if (itemKey) {
+    const baseById = new Map(base.map((item) => [item[itemKey], item]));
+    const remoteById = new Map(remote.map((item) => [item[itemKey], item]));
+    const localIds = new Set(local.map((item) => item[itemKey]));
+    merged = [];
+    local.forEach((item) => {
+      const id = item[itemKey];
+      if (remoteById.has(id)) merged.push(mergeSyncData(baseById.get(id), item, remoteById.get(id)));
+      else if (!baseById.has(id)) merged.push(item); // 這台新增的；原本就有、雲端卻沒有的是別台刪掉了
+    });
+    remote.forEach((item) => {
+      const id = item[itemKey];
+      if (!localIds.has(id) && !baseById.has(id)) merged.push(cloneData(item)); // 別台新增的
+    });
+  } else if (SYNC_SET_FIELDS.has(field) && [base, local, remote].every((list) => list.every((item) => ["string", "number"].includes(typeof item)))) {
+    const baseSet = new Set(base);
+    const localSet = new Set(local);
+    const remoteSet = new Set(remote);
+    merged = local.filter((item) => remoteSet.has(item) || !baseSet.has(item));
+    remote.forEach((item) => {
+      if (!localSet.has(item) && !baseSet.has(item)) merged.push(item);
+    });
+    if (merged.every((item) => typeof item === "string")) merged.sort();
+  } else {
+    return target;
+  }
+  if (!Array.isArray(target)) return merged;
+  target.splice(0, target.length, ...merged);
+  return target;
+}
+// 把雲端的最新資料合併進來，畫面跟著更新
+function applyRemoteData(remoteData, revision) {
+  if (!isPlainObject(remoteData)) return false;
+  const remoteSnapshot = JSON.stringify(remoteData);
+  mergeSyncData(syncState.base ? JSON.parse(syncState.base) : undefined, appData, remoteData);
+  syncState.revision = revision;
+  syncState.base = remoteSnapshot;
+  writeSyncState();
+  refreshAfterSync();
+  return true;
+}
+function refreshAfterSync() {
+  normalizeHabitData();
+  Object.assign(profile, appData.user);
+  Object.assign(settings, appData.settings || {});
+  sessionHandle = appData.user?.handle || sessionHandle;
+  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  safeSetItem("habitly-profile", JSON.stringify(appData.user));
+  safeSetItem("habitly-settings", JSON.stringify(settings));
+  applyTheme();
+  applyLanguage();
+  applyProfile();
+  updateWeeklyCompletionRate();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
+}
+async function pushRemoteData() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!supabaseUser || syncState.userId !== supabaseUser.id) return;
+    const snapshot = JSON.stringify(appData);
+    if (snapshot === syncState.base) {
+      setSyncPending(false);
+      showSyncProblem(false);
+      return;
+    }
+    let result;
+    try {
+      const { data, error } = await supabaseClient.rpc("save_habitly_profile", { new_data: JSON.parse(snapshot), base_revision: syncState.revision });
+      if (error) throw error;
+      result = data;
+    } catch (error) {
+      console.error("無法同步 Habitly 資料：", error?.message || error);
+      showSyncProblem(true);
+      return;
+    }
+    if (!supabaseUser || syncState.userId !== supabaseUser.id) return;
+    if (result?.ok) {
+      syncState.revision = result.revision;
+      syncState.base = snapshot;
+      writeSyncState();
+      if (JSON.stringify(appData) === snapshot) setSyncPending(false);
+      showSyncProblem(false);
+      return;
+    }
+    // 別台裝置先存過了：把雲端的變更併進來，再用新的版本號存一次
+    if (!applyRemoteData(result?.data, result?.revision)) break;
+  }
+  showSyncProblem(true);
+}
+// 存檔：一次只送一個請求；送出途中又有變更就排在後面，用最新的資料再送一次
+function saveRemoteData() {
+  if (!supabaseEnabled || !supabaseUser) return Promise.resolve();
+  if (syncState.userId !== supabaseUser.id) syncState = { userId: supabaseUser.id, revision: 0, base: null };
+  setSyncPending(true);
+  if (syncQueued) return syncQueued;
+  const run = () => {
+    syncQueued = null;
+    syncRunning = pushRemoteData().finally(() => {
+      syncRunning = null;
+    });
+    return syncRunning;
+  };
+  if (!syncRunning) return run();
+  syncQueued = syncRunning.then(run, run);
+  return syncQueued;
+}
+// 回到 App、重新連上網路、或每分鐘一次：看看別台裝置有沒有存了新的資料
+function pullRemoteData() {
+  if (!supabaseEnabled || !supabaseUser || syncState.userId !== supabaseUser.id) return Promise.resolve();
+  if (syncPulling) return syncPulling;
+  const userId = supabaseUser.id;
+  syncPulling = (async () => {
+    try {
+      const head = await supabaseClient.from("habitly_profiles").select("revision").eq("user_id", userId).maybeSingle();
+      if (head.error) throw head.error;
+      if (head.data && head.data.revision !== syncState.revision) {
+        if (syncRunning) await syncRunning;
+        const latest = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", userId).maybeSingle();
+        if (latest.error) throw latest.error;
+        if (latest.data && latest.data.revision !== syncState.revision && supabaseUser?.id === userId) applyRemoteData(latest.data.data, latest.data.revision);
+      }
+      if (syncPending && supabaseUser?.id === userId) await saveRemoteData();
+    } catch (error) {
+      console.warn("無法取得雲端的最新資料：", error?.message || error);
+    }
+  })().finally(() => {
+    syncPulling = null;
+  });
+  return syncPulling;
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) pullRemoteData();
+});
+window.addEventListener("online", () => pullRemoteData());
+setInterval(() => {
+  if (!document.hidden) pullRemoteData();
+}, 60000);
 
 async function loadRemoteData(user) {
-  const { data, error } = await supabaseClient.from("habitly_profiles").select("data").eq("user_id", user.id).maybeSingle();
+  const { data, error } = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", user.id).maybeSingle();
   if (error) throw new Error(`無法讀取帳號資料：${error.message}`);
+  // 這台裝置上次有變更還沒傳上去（例如離線時打的卡）：先和雲端的資料合併，登入後再存回去
+  const pending = localStorage.getItem(SYNC_PENDING_KEY) === user.id;
+  const saved = readSyncState();
+  syncState = { userId: user.id, revision: data?.revision ?? 0, base: data?.data ? JSON.stringify(data.data) : null };
+  syncAfterLogin = pending;
   if (data?.data) {
-    Object.keys(appData).forEach((key) => delete appData[key]);
-    Object.assign(appData, data.data);
-  } else {
-    await saveRemoteData();
+    if (pending) {
+      mergeSyncData(saved?.userId === user.id ? saved.baseData : undefined, appData, data.data);
+    } else {
+      Object.keys(appData).forEach((key) => delete appData[key]);
+      Object.assign(appData, data.data);
+    }
   }
+  writeSyncState();
   appData.user = { ...initialAppData.user, ...appData.user };
   appData.settings = { ...initialAppData.settings, ...appData.settings };
   safeSetItem("habitly-app-data", JSON.stringify(appData));
@@ -331,6 +573,11 @@ function finishRemoteLogin(user) {
   loadGroups({ resync: true });
   loadFeed();
   migrateInlineMedia();
+  // 上次還沒傳上去的變更已經和雲端合併好了：現在存回去
+  if (syncAfterLogin) {
+    syncAfterLogin = false;
+    saveRemoteData();
+  }
 }
 
 async function registerWithSupabase(handle, password, displayName) {
@@ -793,6 +1040,17 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
     hint.textContent = MEDIA_HINT;
   }
   if (reflectionHabit !== record) return;
+  if (!appData.habits.includes(habit)) {
+    // 存檔途中，這個習慣在其他裝置被刪掉了
+    removeCheckinMedia(reflectionUploads);
+    reflectionUploads = [];
+    releaseReflectionMedia();
+    reflectionMedia = [];
+    reflectionHabit = null;
+    reflectionModal.classList.remove("open");
+    showToast("這個習慣已經在其他裝置刪除，這筆紀錄沒有儲存。", "error");
+    return;
+  }
   const alreadyCompleted = existingLog?.status === "completed" || (!existingLog?.status && isHabitCompletedOn(habit, date));
   const shareToFeed = document.getElementById("reflection-share").checked;
   habit.logs = habit.logs || [];
@@ -3425,6 +3683,11 @@ document.getElementById("logout").addEventListener("click", async () => {
     console.error("登出前存檔失敗：", error);
   }
   if (supabaseEnabled) {
+    // 還有變更沒傳上雲端（例如離線）：再試一次，還是不行就先問過再登出
+    if (syncPending && supabaseUser) {
+      await saveRemoteData();
+      if (syncPending && !window.confirm("還有變更沒有同步到雲端，現在登出就會遺失。確定要登出嗎？")) return;
+    }
     supabaseClient.auth.signOut().then(({ error }) => {
       if (error) {
         showToast(`登出失敗：${error.message}`, "error");
@@ -3432,7 +3695,7 @@ document.getElementById("logout").addEventListener("click", async () => {
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
       stopPersisting();
-      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times"].forEach((key) => localStorage.removeItem(key));
+      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY].forEach((key) => localStorage.removeItem(key));
       window.location.reload();
     });
     return;
