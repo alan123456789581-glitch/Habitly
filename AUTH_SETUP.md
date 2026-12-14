@@ -6,6 +6,9 @@ App 的程式已經支援 Google / Facebook 登入、忘記密碼、兩步驟驗
 - Supabase 專案網址：`https://vnhqzzwxgndxdchychrf.supabase.co`
 - 網站網址（GitHub Pages）：`https://alan123456789581-glitch.github.io/Habitly/`
 - 第三方登入的回呼網址（Callback URL）：`https://vnhqzzwxgndxdchychrf.supabase.co/auth/v1/callback`
+- 自己的網域：`habitlyclub.com`（Cloudflare 註冊、Cloudflare 管 DNS）
+  - `auth.habitlyclub.com`：寄驗證信用（Resend）
+  - `users.habitlyclub.com`：舊帳號的系統 Email（`使用者 ID@users.habitlyclub.com`），**不收信**
 
 還沒設定的登入方式，登入畫面會自動藏起按鈕（App 會讀 Supabase 公開的登入設定）。
 
@@ -28,7 +31,17 @@ Supabase 後台 → **Authentication → URL Configuration**
 Supabase 後台 → **Authentication → Emails → SMTP Settings**
 
 - Supabase 內建的寄信服務只會寄給你 Supabase 組織裡的成員，而且每小時只能寄很少封。**一般使用者收不到確認信和重設密碼的信。**
-- 找一家寄信服務（例如 Resend、Brevo、Postmark、Amazon SES、SendGrid），在那邊驗證一個**你自己的網域**（設定 SPF、DKIM），再把 SMTP 主機、埠、帳號、密碼填進 Supabase。寄件人用你網域的地址，例如 `no-reply@你的網域`。
+- 用 [Resend](https://resend.com)（免費方案每天 100 封、每月 3,000 封）：
+  1. Resend → **Domains → Add Domain**，輸入 `auth.habitlyclub.com`，按 **Sign in to Cloudflare** 讓它自動加 DNS 紀錄，等到 **Verified**。
+     手動加的話：Cloudflare 的 Name 欄位不要加網域（例如只填 `send.auth`），Proxy status 選 **DNS only**。
+  2. Resend → **API Keys → Create API Key**，權限選 **Sending access**。
+  3. Supabase 的 SMTP Settings 打開 **Enable Custom SMTP**，填：
+     - Sender email：`no-reply@auth.habitlyclub.com`
+     - Sender name：`Habitly`
+     - Host：`smtp.resend.com`
+     - Port：`465`
+     - Username：`resend`
+     - Password：Resend 的 API Key
 - 設好之後預設每小時 30 封，可以在 **Authentication → Rate Limits** 調整。
 
 ## 3. Supabase：Email 登入的開關
@@ -39,7 +52,7 @@ Supabase 後台 → **Authentication → Sign In / Providers → Email**
   關著的時候，任何人都能用別人的 Email 註冊，而且會被當成已驗證；再加上 Google 的自動連結，就可能先佔用別人的帳號。
   打開之後，新註冊的人會看到「請到信箱確認」，點信裡的連結就會自動建立個人檔案。
 - **Secure email change：關掉。**
-  開著時改 Email 要新、舊兩個信箱都點確認。舊帳號的登入 Email 是 `ID@habitly.app`，收不到信，就沒辦法在設定裡補上真的 Email。
+  開著時改 Email 要新、舊兩個信箱都點確認。舊帳號的登入 Email 是 `ID@users.habitlyclub.com`（以前是 `ID@habitly.app`），收不到信，就沒辦法在設定裡補上真的 Email。
 - 密碼最短長度：App 要求至少 6 個字元，和 Supabase 預設一樣。如果在後台改得更長，App 的提示也要一起改。
 
 ## 4. Supabase：信件範本（建議）
@@ -96,11 +109,12 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
 
 ## 已知風險與之後可以做的事
 
-1. **`habitly.app` 不是你的網域。**
-   舊的雲端帳號用 `ID@habitly.app` 當登入 Email，而這個網域目前是別人的停放網域。設好寄信服務之後，任何人都能直接呼叫 Supabase 的重設密碼 API，讓重設信寄到 `ID@habitly.app`；萬一有人買下這個網域並開始收信，就能重設舊帳號的密碼。App 畫面已經擋掉寄到 `@habitly.app`，但擋不住直接呼叫 API。可以考慮：
-   - 請舊帳號使用者盡快到「設定 → 帳號與安全」補上自己的 Email（補上後就不再用 `@habitly.app`）。
-   - 有了自己的網域後，把舊帳號的 Email 改成那個網域底下、不收信的地址，並同步修改 `app.js` 的 `remoteEmail()`。
-   - 如果 `habitly.app` 買得到，直接買下來。
+1. **舊帳號的系統 Email 已改到自己的網域。**
+   舊的雲端帳號以前用 `ID@habitly.app` 當登入 Email，而 `habitly.app` 是別人的網域：萬一有人買下它並開始收信，就能用重設密碼的信搶走舊帳號。
+   - 執行 `supabase-migration-2026-12-14f.sql` 後，這些帳號改用 `ID@users.habitlyclub.com`。App 用使用者 ID 登入時先試新地址，找不到再試舊地址，所以 SQL 跑之前、之後都能登入。
+   - **`users.habitlyclub.com` 不可以設定 MX 紀錄或收信轉寄**（包括 Cloudflare Email Routing 的萬用收件）。一旦能收信，任何收得到信的人都能重設舊帳號的密碼。
+   - 也請舊帳號使用者到「設定 → 帳號與安全」補上自己的 Email，才能用信件找回密碼。
+   - `habitlyclub.com` 記得開自動續約；過期被別人買走，就等於把舊帳號交出去。
 2. **兩步驟驗證目前只在 App 畫面上把關。** 知道密碼的人如果直接呼叫 API，仍然讀寫得到資料。要真正擋住，需要在資料表的 RLS 加上「有開兩步驟驗證的帳號必須是 aal2」的限制（Supabase 的 MFA 文件有範例）。
 3. **舊帳號忘記密碼、又還沒補 Email：** 沒辦法用信件找回，只能由你用 Supabase 的管理 API（`auth.admin.updateUserById`）幫他設定新密碼。
 
