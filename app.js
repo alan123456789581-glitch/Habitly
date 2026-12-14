@@ -343,8 +343,15 @@ function clearAuthRedirectFromUrl() {
   if (authRedirect.hasParams || window.location.href.endsWith("#")) history.replaceState(history.state, "", window.location.pathname);
 }
 
+// 舊雲端帳號用「使用者 ID@系統網域」當登入 Email，這些地址收不到信。
+// 以前用 habitly.app（不是我們的網域），現在改用自己網域底下不收信的 users.habitlyclub.com
+const LEGACY_EMAIL_DOMAIN = "users.habitlyclub.com";
+const OLD_LEGACY_EMAIL_DOMAIN = "habitly.app";
 function isLegacyEmail(email) {
-  return /@habitly\.app$/i.test(String(email || "").trim());
+  return /@(users\.habitlyclub\.com|habitly\.app)$/i.test(String(email || "").trim());
+}
+function isInvalidCredentials(error) {
+  return error?.code === "invalid_credentials" || /invalid login credentials/i.test(error?.message || "");
 }
 function cleanHandle(value) {
   return String(value || "").replace(/^@+/, "").trim().toLowerCase();
@@ -716,8 +723,8 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) flushPersist();
 });
 
-function remoteEmail(handle) {
-  return `${handle.replace(/[^a-z0-9._-]/g, "")}@habitly.app`;
+function remoteEmail(handle, domain = LEGACY_EMAIL_DOMAIN) {
+  return `${handle.replace(/[^a-z0-9._-]/g, "")}@${domain}`;
 }
 
 // ───────────── 多裝置同步 ─────────────
@@ -1056,15 +1063,19 @@ async function registerWithSupabase({ name, handle, email, password }, button) {
 }
 
 async function signInWithSupabase(identifier, password, button) {
-  // 中間有 @ 就是 Email；沒有的話是舊帳號的使用者 ID（可以打成 @anlin，雲端帳號用 ID@habitly.app 登入）
+  // 中間有 @ 就是 Email；沒有的話是舊帳號的使用者 ID（可以打成 @anlin，雲端帳號用 ID@users.habitlyclub.com 登入）
   const trimmed = identifier.replace(/^@+/, "");
   const usingEmail = trimmed.includes("@");
   const handle = cleanHandle(trimmed);
   const email = usingEmail ? trimmed.toLowerCase() : remoteEmail(handle);
   setBusy(button, true);
-  const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  let { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  // 資料庫裡的系統 Email 還沒從 habitly.app 搬過來的舊帳號：用以前的地址再試一次
+  if (!usingEmail && isInvalidCredentials(error)) {
+    ({ data, error } = await supabaseClient.auth.signInWithPassword({ email: remoteEmail(handle, OLD_LEGACY_EMAIL_DOMAIN), password }));
+  }
   setBusy(button, false);
-  if (error || !data.session) {
+  if (error || !data?.session) {
     const legacyAccount = usingEmail ? null : authAccounts[handle];
     if (legacyAccount?.password === password && legacyAccount.data) {
       offerLocalImport(handle, legacyAccount);
@@ -1075,7 +1086,7 @@ async function signInWithSupabase(identifier, password, button) {
       showAuthPanel("signup-sent", { subtitle: `${email} 還沒完成驗證，請到信箱點確認連結。` });
       return;
     }
-    const wrongPassword = error?.code === "invalid_credentials" || /invalid login credentials/i.test(error?.message || "");
+    const wrongPassword = isInvalidCredentials(error);
     const message = wrongPassword && !usingEmail
       ? "使用者 ID 或密碼錯誤。用 Email 註冊的帳號，請輸入 Email 登入。"
       : authErrorMessage(error, "登入失敗，請稍後再試。");
