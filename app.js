@@ -163,7 +163,7 @@ function persistCurrentData() {
     authAccounts[sessionHandle].data = JSON.parse(JSON.stringify(appData));
     safeSetItem("habitly-accounts", JSON.stringify(authAccounts));
   }
-  saveRemoteData();
+  return saveRemoteData();
 }
 
 function remoteEmail(handle) {
@@ -213,6 +213,7 @@ function finishRemoteLogin(user) {
   loadNotifications();
   loadGroups({ resync: true });
   loadFeed();
+  migrateInlineMedia();
 }
 
 async function registerWithSupabase(handle, password, displayName) {
@@ -314,6 +315,212 @@ document.getElementById("close-modal").addEventListener("click", () => modal.cla
 const reflectionModal = document.getElementById("reflection-modal");
 let reflectionHabit = null;
 let reflectionMedia = [];
+let reflectionUploads = [];
+let reflectionSaving = false;
+// ───────────── 打卡的照片和影片：存在 Supabase 的私人檔案空間 ─────────────
+// 紀錄裡只存檔案路徑 { type, path }，要顯示時才換成一小時有效的網址。
+// 舊版把照片直接存成文字（data:…）放在紀錄裡，登入後會自動搬到雲端。
+const CHECKIN_MEDIA_BUCKET = "habitly-checkin-media";
+const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 30 * 1024 * 1024;
+const LOCAL_MEDIA_BYTES = 2 * 1024 * 1024;
+const MEDIA_HINT = "照片會自動壓縮，影片最大 30 MB，只有你自己看得到。";
+const VIDEO_TYPES = { mp4: "video/mp4", m4v: "video/x-m4v", mov: "video/quicktime", webm: "video/webm", "3gp": "video/3gpp" };
+const mediaUrlCache = new Map();
+function canUseCloudMedia() {
+  return Boolean(supabaseEnabled && supabaseUser && supabaseClient);
+}
+function logMediaItems(log) {
+  return log?.media || (log?.photo ? [{ type: "image", data: log.photo }] : []);
+}
+function mediaPaths(items) {
+  return (items || []).map((item) => item?.path).filter(Boolean);
+}
+function isInlineMedia(item) {
+  return String(item?.data || "").startsWith("data:");
+}
+function videoContentType(file, name = file.name) {
+  if (Object.values(VIDEO_TYPES).includes(file.type)) return file.type;
+  return VIDEO_TYPES[String(name || "").split(".").pop().toLowerCase()] || "";
+}
+function videoExtension(contentType) {
+  return Object.keys(VIDEO_TYPES).find((key) => VIDEO_TYPES[key] === contentType) || "mp4";
+}
+function cachedMediaUrl(path) {
+  const hit = mediaUrlCache.get(path);
+  return hit && hit.expires > Date.now() + 60 * 1000 ? hit.url : "";
+}
+async function signMediaPaths(paths) {
+  const missing = [...new Set(paths.filter(Boolean))].filter((path) => !cachedMediaUrl(path));
+  if (!missing.length || !canUseCloudMedia()) return;
+  const { data, error } = await supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET).createSignedUrls(missing, 3600);
+  if (error) {
+    console.warn("無法取得照片網址：", error.message);
+    return;
+  }
+  (data || []).forEach((entry) => {
+    if (entry?.path && entry.signedUrl) mediaUrlCache.set(entry.path, { url: entry.signedUrl, expires: Date.now() + 3600 * 1000 });
+  });
+}
+// 先把照片影片的位置放好，拿到雲端網址後再補上
+function setMediaSource(element, item) {
+  const direct = item.preview || item.data;
+  if (direct) {
+    element.src = direct;
+    return;
+  }
+  const url = cachedMediaUrl(item.path);
+  if (url) element.src = url;
+  else if (item.path) element.dataset.mediaPath = item.path;
+}
+async function hydrateMedia(container) {
+  const pending = [...container.querySelectorAll("[data-media-path]")];
+  if (!pending.length) return;
+  await signMediaPaths(pending.map((element) => element.dataset.mediaPath));
+  pending.forEach((element) => {
+    const url = cachedMediaUrl(element.dataset.mediaPath);
+    if (!url) return;
+    element.src = url;
+    element.removeAttribute("data-media-path");
+  });
+}
+function newMediaId() {
+  return window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+async function uploadCheckinMedia(type, blob, contentType) {
+  const extension = type === "video" ? videoExtension(contentType) : "jpg";
+  const path = `${supabaseUser.id}/${newMediaId()}.${extension}`;
+  const { error } = await supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET).upload(path, blob, { contentType, upsert: false });
+  return error ? { error } : { item: { type, path } };
+}
+// 舊格式（data:）的照片影片：照片重新壓縮後上傳，影片直接上傳
+async function uploadInlineMedia(item) {
+  const source = await (await fetch(item.data)).blob();
+  if (item.type === "video") {
+    const contentType = videoContentType(source, item.name || "");
+    if (!contentType) throw new Error("影片格式不支援");
+    return uploadCheckinMedia("video", source, contentType);
+  }
+  return uploadCheckinMedia("image", await compressImage(source), "image/jpeg");
+}
+function removeCheckinMedia(paths) {
+  const list = [...new Set((paths || []).filter(Boolean))];
+  if (!list.length || !canUseCloudMedia()) return;
+  supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET).remove(list).then(({ error }) => {
+    if (error) console.warn("無法刪除雲端的照片：", error.message);
+  });
+}
+// 清除資料時：自己資料夾裡的照片影片全部刪掉（包含之前沒清乾淨的）
+async function removeAllCheckinMedia() {
+  if (!canUseCloudMedia()) return;
+  const bucket = supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET);
+  for (let round = 0; round < 50; round += 1) {
+    const { data, error } = await bucket.list(supabaseUser.id, { limit: 1000 });
+    if (error || !data?.length) return;
+    const { data: removed, error: removeError } = await bucket.remove(data.map((file) => `${supabaseUser.id}/${file.name}`));
+    if (removeError || !removed?.length) return;
+  }
+}
+// 登入後把舊格式的照片一筆一筆搬到雲端；搬不動的先留著，下次登入再試
+let mediaMigrationRunning = false;
+async function migrateInlineMedia() {
+  if (mediaMigrationRunning || !canUseCloudMedia()) return;
+  mediaMigrationRunning = true;
+  let moved = 0;
+  try {
+    for (const habit of [...appData.habits]) {
+      for (const log of [...(habit.logs || [])]) {
+        const items = logMediaItems(log);
+        if (!items.some(isInlineMedia)) continue;
+        const next = [];
+        const uploaded = [];
+        for (const item of items) {
+          if (!isInlineMedia(item)) {
+            next.push(item);
+            continue;
+          }
+          try {
+            const result = await uploadInlineMedia(item);
+            if (result.error) throw result.error;
+            next.push(result.item);
+            uploaded.push(result.item.path);
+          } catch (error) {
+            console.warn("舊照片搬到雲端失敗，下次登入再試：", error?.message || error);
+            next.push(item);
+          }
+        }
+        if (!uploaded.length) continue;
+        // 搬的途中剛好改了這筆紀錄或刪了習慣：不動它，剛上傳的檔案刪掉
+        if (!appData.habits.includes(habit) || !(habit.logs || []).includes(log)) {
+          removeCheckinMedia(uploaded);
+          continue;
+        }
+        log.media = next;
+        delete log.photo;
+        moved += uploaded.length;
+        await persistCurrentData();
+      }
+    }
+  } finally {
+    mediaMigrationRunning = false;
+    if (moved) renderHabitDetails();
+  }
+}
+function releaseReflectionMedia() {
+  reflectionMedia.forEach((item) => {
+    if (item.preview) URL.revokeObjectURL(item.preview);
+  });
+}
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(reader.result));
+    reader.addEventListener("error", () => reject(new Error("無法讀取檔案")));
+    reader.readAsDataURL(blob);
+  });
+}
+// 存檔時才上傳新加的照片影片，舊格式的也順便搬上雲端；沒登入時照舊存在這台裝置
+async function prepareReflectionMedia(hint) {
+  const result = [];
+  for (const [index, item] of reflectionMedia.entries()) {
+    if (item.path) {
+      result.push({ type: item.type, path: item.path });
+      continue;
+    }
+    if (!canUseCloudMedia()) {
+      if (item.data) {
+        result.push({ type: item.type, data: item.data, ...(item.name ? { name: item.name } : {}) });
+        continue;
+      }
+      if (item.blob.size > LOCAL_MEDIA_BYTES) throw new Error(`「${item.name || "檔案"}」超過 2 MB：沒登入時照片影片存在這台裝置，空間有限。`);
+      result.push({ type: item.type, data: await blobToDataUrl(item.blob), name: item.name || "" });
+      continue;
+    }
+    hint.textContent = `上傳中…（${index + 1}/${reflectionMedia.length}）`;
+    if (!item.blob) {
+      // 舊格式搬不上去就先照舊保留，不擋住存檔
+      try {
+        const upload = await uploadInlineMedia(item);
+        if (upload.error) throw upload.error;
+        reflectionUploads.push(upload.item.path);
+        item.path = upload.item.path;
+        delete item.data;
+        result.push(upload.item);
+      } catch (error) {
+        console.warn("舊照片搬到雲端失敗：", error?.message || error);
+        result.push({ type: item.type, data: item.data, ...(item.name ? { name: item.name } : {}) });
+      }
+      continue;
+    }
+    const upload = await uploadCheckinMedia(item.type, item.blob, item.contentType);
+    if (upload.error) throw new Error(`「${item.name || "照片"}」上傳失敗：${upload.error.message}`);
+    reflectionUploads.push(upload.item.path);
+    item.path = upload.item.path;
+    delete item.blob;
+    result.push(upload.item);
+  }
+  return result;
+}
 function openReflection(habit, item, check) {
   reflectionHabit = { habit, item, check, date: dateKey(new Date()) };
   openRecordEditor(reflectionHabit);
@@ -326,7 +533,10 @@ function openRecordEditor(record) {
   document.getElementById("reflection-status").value = log?.status || (record.date === dateKey(new Date()) ? "in-progress" : "missed");
   document.getElementById("reflection-note").value = log?.note || "";
   document.getElementById("reflection-media").value = "";
-  reflectionMedia = [...(log?.media || (log?.photo ? [{ type: "image", data: log.photo }] : []))];
+  releaseReflectionMedia();
+  reflectionMedia = logMediaItems(log).map((item) => ({ ...item }));
+  reflectionUploads = [];
+  document.getElementById("reflection-media-hint").textContent = MEDIA_HINT;
   // 已經完成過的紀錄不再重複分享；登入雲端帳號時預設勾選分享
   const shareToggle = document.getElementById("reflection-share");
   const canShare = Boolean(supabaseEnabled && supabaseUser) && log?.status !== "completed" && isToday;
@@ -346,7 +556,7 @@ function renderReflectionMedia() {
     const wrapper = document.createElement("div");
     wrapper.className = "reflection-media-wrapper";
     const preview = document.createElement(item.type === "video" ? "video" : "img");
-    preview.src = item.data;
+    setMediaSource(preview, item);
     preview.controls = item.type === "video";
     preview.className = "reflection-media-item";
     const remove = document.createElement("button");
@@ -354,12 +564,15 @@ function renderReflectionMedia() {
     remove.className = "remove-media";
     remove.textContent = "刪除";
     remove.addEventListener("click", () => {
-      reflectionMedia.splice(index, 1);
+      if (reflectionSaving) return;
+      const [removed] = reflectionMedia.splice(index, 1);
+      if (removed?.preview) URL.revokeObjectURL(removed.preview);
       renderReflectionMedia();
     });
     wrapper.append(preview, remove);
     list.appendChild(wrapper);
   });
+  hydrateMedia(list);
 }
 function isHabitCompletedOn(habit, key) {
   return Boolean(habit && (habit.logs || []).some((log) => log.date === key && (log.status || "completed") === "completed"));
@@ -379,58 +592,109 @@ function bindHabitCheck(check, habit) {
     if (status !== "completed") openReflection(habit, check.closest(".habit-item"), check);
   });
 }
-document.getElementById("close-reflection-modal").addEventListener("click", () => { reflectionHabit = null; reflectionModal.classList.remove("open"); });
-document.getElementById("reflection-media").addEventListener("change", (event) => {
-  // 照片影片會存在瀏覽器裡（容量約 5MB），太大的檔案先擋下來
-  const MAX_MEDIA_BYTES = 2 * 1024 * 1024;
-  const tooLarge = [...event.target.files].filter((file) => file.size > MAX_MEDIA_BYTES);
-  if (tooLarge.length) window.alert(`以下檔案超過 2MB，已略過：\n${tooLarge.map((file) => file.name).join("\n")}`);
-  const files = [...event.target.files].filter((file) => file.size <= MAX_MEDIA_BYTES);
-  Promise.all(files.map((file) => new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.addEventListener("load", () => resolve({ type: file.type.startsWith("video/") ? "video" : "image", data: reader.result, name: file.name }));
-    reader.readAsDataURL(file);
-  }))).then((media) => {
-    reflectionMedia.push(...media);
-    renderReflectionMedia();
-    event.target.value = "";
-  });
+document.getElementById("close-reflection-modal").addEventListener("click", () => {
+  if (reflectionSaving) return;
+  // 沒存檔就關掉：這次先傳上去的檔案刪掉
+  removeCheckinMedia(reflectionUploads);
+  reflectionUploads = [];
+  releaseReflectionMedia();
+  reflectionMedia = [];
+  reflectionHabit = null;
+  reflectionModal.classList.remove("open");
 });
-document.getElementById("save-reflection").addEventListener("click", () => {
-  if (!reflectionHabit) return;
-  const { habit, item, check, date } = reflectionHabit;
+document.getElementById("reflection-media").addEventListener("change", async (event) => {
+  const input = event.target;
+  const files = [...input.files];
+  input.value = "";
+  if (!files.length || reflectionSaving) return;
+  const session = reflectionHabit;
+  const hint = document.getElementById("reflection-media-hint");
+  hint.textContent = "處理中…";
+  const added = [];
+  const skipped = [];
+  for (const file of files) {
+    try {
+      if (file.type.startsWith("image/")) {
+        if (file.size > MAX_PHOTO_BYTES) throw new Error("照片超過 20 MB");
+        // 手機照片常常好幾 MB：先壓縮再預覽，存檔時上傳的就是這張
+        const blob = await compressImage(file);
+        added.push({ type: "image", blob, contentType: "image/jpeg", preview: URL.createObjectURL(blob), name: file.name });
+      } else if (file.type.startsWith("video/") || videoContentType(file)) {
+        const contentType = videoContentType(file);
+        if (!contentType) throw new Error("影片格式不支援，請用 MP4 或 MOV");
+        if (file.size > MAX_VIDEO_BYTES) throw new Error("影片超過 30 MB");
+        added.push({ type: "video", blob: file, contentType, preview: URL.createObjectURL(file), name: file.name });
+      } else {
+        throw new Error("只能加入照片或影片");
+      }
+    } catch (error) {
+      skipped.push(`${file.name}：${error.message}`);
+    }
+  }
+  if (reflectionHabit !== session) {
+    added.forEach((item) => URL.revokeObjectURL(item.preview));
+    return;
+  }
+  reflectionMedia.push(...added);
+  hint.textContent = MEDIA_HINT;
+  renderReflectionMedia();
+  if (skipped.length) window.alert(`這些檔案沒有加進來：\n${skipped.join("\n")}`);
+});
+document.getElementById("save-reflection").addEventListener("click", async () => {
+  if (!reflectionHabit || reflectionSaving) return;
+  const record = reflectionHabit;
+  const { habit, item, check, date } = record;
   const note = document.getElementById("reflection-note").value.trim();
   const status = document.getElementById("reflection-status").value;
   const existingLog = (habit.logs || []).find((log) => log.date === date);
-  const finishReflection = () => {
-    const alreadyCompleted = existingLog?.status === "completed" || (!existingLog?.status && isHabitCompletedOn(habit, date));
-    const shareToFeed = document.getElementById("reflection-share").checked;
-    habit.logs = habit.logs || [];
-    const log = { date, status, note, media: reflectionMedia };
-    const logIndex = habit.logs.findIndex((entry) => entry.date === date);
-    if (logIndex >= 0) habit.logs[logIndex] = { ...habit.logs[logIndex], ...log };
-    else habit.logs.push(log);
-    if (status === "completed" && !alreadyCompleted && shareToFeed) shareHabitToFeed(habit, note);
-    queueGroupSync(habit);
-    if (item && check) {
-      item.classList.remove("done", "in-progress", "missed", "completed");
-      item.classList.add(status);
-      check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
-      check.classList.toggle("completed-action", status === "completed");
-    }
-    Object.assign(profile, appData.user);
-    safeSetItem("habitly-profile", JSON.stringify(appData.user));
-    safeSetItem("habitly-app-data", JSON.stringify(appData));
-    persistCurrentData();
-    applyProfile();
-    updateWeeklyCompletionRate();
-    renderHabitViews();
-    renderHabitDetails();
-    renderCalendar();
-    reflectionHabit = null;
-    reflectionModal.classList.remove("open");
-  };
-  finishReflection();
+  const hint = document.getElementById("reflection-media-hint");
+  const buttons = [document.getElementById("save-reflection"), document.getElementById("complete-reflection")];
+  let media;
+  reflectionSaving = true;
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    media = await prepareReflectionMedia(hint);
+  } catch (error) {
+    window.alert(`${error.message}\n紀錄還沒儲存，可以再按一次儲存。`);
+    return;
+  } finally {
+    reflectionSaving = false;
+    buttons.forEach((button) => { button.disabled = false; });
+    hint.textContent = MEDIA_HINT;
+  }
+  if (reflectionHabit !== record) return;
+  const alreadyCompleted = existingLog?.status === "completed" || (!existingLog?.status && isHabitCompletedOn(habit, date));
+  const shareToFeed = document.getElementById("reflection-share").checked;
+  habit.logs = habit.logs || [];
+  const log = { date, status, note, media };
+  const logIndex = habit.logs.findIndex((entry) => entry.date === date);
+  if (logIndex >= 0) {
+    const { photo, ...previous } = habit.logs[logIndex];
+    habit.logs[logIndex] = { ...previous, ...log };
+  } else habit.logs.push(log);
+  // 拿掉的照片影片（包含這次傳上去又刪掉的）從雲端刪除
+  const kept = new Set(mediaPaths(media));
+  removeCheckinMedia([...mediaPaths(logMediaItems(existingLog)), ...reflectionUploads].filter((path) => !kept.has(path)));
+  reflectionUploads = [];
+  releaseReflectionMedia();
+  reflectionMedia = [];
+  if (status === "completed" && !alreadyCompleted && shareToFeed) shareHabitToFeed(habit, note);
+  queueGroupSync(habit);
+  if (item && check) {
+    item.classList.remove("done", "in-progress", "missed", "completed");
+    item.classList.add(status);
+    check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
+    check.classList.toggle("completed-action", status === "completed");
+  }
+  Object.assign(profile, appData.user);
+  persistCurrentData();
+  applyProfile();
+  updateWeeklyCompletionRate();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
+  reflectionHabit = null;
+  reflectionModal.classList.remove("open");
 });
 document.getElementById("complete-reflection").addEventListener("click", () => {
   document.getElementById("reflection-status").value = "completed";
@@ -1291,10 +1555,10 @@ function renderHabitJournal(habit, year, month) {
     if (log.note) note.textContent = log.note;
     else note.remove();
     const mediaBox = entry.querySelector(".journal-media");
-    const media = log.media || (log.photo ? [{ type: "image", data: log.photo }] : []);
+    const media = logMediaItems(log);
     media.forEach((item) => {
       const element = document.createElement(item.type === "video" ? "video" : "img");
-      element.src = item.data;
+      setMediaSource(element, item);
       if (item.type === "video") element.controls = true;
       else element.alt = `${log.date} 的照片`;
       mediaBox.appendChild(element);
@@ -1304,6 +1568,7 @@ function renderHabitJournal(habit, year, month) {
     entry.querySelector('[data-journal="share"]').addEventListener("click", () => shareHabitRecord(habit, log.date, log, statusText));
     list.appendChild(entry);
   });
+  hydrateMedia(list);
 }
 function renderHabitDetails() {
   const habit = selectedDetailsHabit;
@@ -1325,7 +1590,7 @@ function renderHabitDetails() {
   const unit = streakUnit(habit);
   const tiles = isCustomHabit(habit)
     ? [[stats.total, "總共完成（次）"], [stats.count30, "近 30 天（次）"], [stats.week, "本週（次）"]]
-    : [[stats.current, `目前連續（${unit}）`], [stats.best, `最長連續（${unit}）`], [stats.rate30 === null ? "—" : `${stats.rate30}%`, "完成率（近 30 天）"]];
+    : [[stats.current, `目前連續（${unit}）`], [stats.best, `最長連續（${unit}）`], [stats.rate30 === null ? "—" : `${stats.rate30}%`, "完成率（近\u00a030\u00a0天）"]];
   document.getElementById("habit-page-stats").innerHTML = tiles.map(([value, label]) => `<div class="habit-stat"><strong>${escapeHtml(String(value))}</strong><span>${escapeHtml(label)}</span></div>`).join("");
   const year = habitPageMonth.getFullYear();
   const month = habitPageMonth.getMonth();
@@ -1362,17 +1627,27 @@ document.getElementById("habit-month-next").addEventListener("click", () => {
   habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() + 1, 1);
   renderHabitDetails();
 });
+// 分享紀錄時附上照片影片：雲端的檔案要先下載，超過 4 秒（例如大影片）就只分享文字
+async function collectShareFiles(habit, date, media) {
+  const gather = (async () => {
+    await signMediaPaths(mediaPaths(media));
+    const files = [];
+    for (const item of media) {
+      const source = item.data || cachedMediaUrl(item.path);
+      if (!source) continue;
+      const blob = await (await fetch(source)).blob();
+      const extension = item.type === "video" ? videoExtension(blob.type) : "jpg";
+      files.push(new File([blob], item.name || `${habit.name}-${date}-${files.length + 1}.${extension}`, { type: blob.type }));
+    }
+    return files;
+  })();
+  const timeout = new Promise((resolve) => setTimeout(() => resolve([]), 4000));
+  return Promise.race([gather, timeout]).catch(() => []);
+}
 async function shareHabitRecord(habit, date, log, status) {
   const text = `${habit.name} · ${date}\n狀態：${status}${log?.note ? `\n筆記：${log.note}` : ""}`;
   try {
-    const media = log?.media || (log?.photo ? [{ type: "image", data: log.photo }] : []);
-    const files = [];
-    for (const item of media) {
-      if (!item.data || !item.data.startsWith("data:")) continue;
-      const response = await fetch(item.data);
-      const blob = await response.blob();
-      files.push(new File([blob], item.name || `${habit.name}-${date}.${item.type === "video" ? "mp4" : "jpg"}`, { type: blob.type }));
-    }
+    const files = await collectShareFiles(habit, date, logMediaItems(log));
     if (navigator.share) {
       const shareData = files.length ? { title: habit.name, text, files } : { title: habit.name, text };
       if (!navigator.canShare || navigator.canShare(shareData)) {
@@ -1502,10 +1777,11 @@ document.getElementById("delete-habit").addEventListener("click", () => {
   if (!habit) return;
   const sharedHabit = Boolean(habit.groupId && supabaseEnabled && supabaseUser);
   const question = sharedHabit
-    ? `確定要刪除「${habit.name}」嗎？\n所有打卡紀錄會一起刪除，也會離開這個共同習慣（其他成員不受影響）。`
-    : `確定要刪除「${habit.name}」嗎？\n所有打卡紀錄會一起刪除，刪除後無法復原。`;
+    ? `確定要刪除「${habit.name}」嗎？\n所有打卡紀錄和照片會一起刪除，也會離開這個共同習慣（其他成員不受影響）。`
+    : `確定要刪除「${habit.name}」嗎？\n所有打卡紀錄和照片會一起刪除，刪除後無法復原。`;
   if (!window.confirm(question)) return;
   if (sharedHabit) leaveGroupRemote(habit.groupId);
+  removeCheckinMedia((habit.logs || []).flatMap((log) => mediaPaths(logMediaItems(log))));
   appData.habits = appData.habits.filter((item) => item.id !== habit.id);
   Object.keys(appData.schedule).forEach((key) => removeExtra(habit, key));
   persistCurrentData();
@@ -1678,7 +1954,8 @@ document.getElementById("save-settings").addEventListener("click", () => {
   settingsModal.classList.remove("open");
 });
 document.getElementById("reset-account").addEventListener("click", () => {
-  if (!window.confirm("確定要清除所有習慣、日程與打卡紀錄嗎？好友不會被刪除。")) return;
+  if (!window.confirm("確定要清除所有習慣、日程與打卡紀錄（包含照片和影片）嗎？好友不會被刪除。")) return;
+  removeAllCheckinMedia();
   appData.habits = [];
   appData.schedule = {};
   appData.user.bestStreak = 0;
