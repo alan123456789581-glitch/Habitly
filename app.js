@@ -185,6 +185,8 @@ function readObject(key, fallback) {
   }
 }
 const appData = readObject("habitly-app-data", initialAppData);
+// 設定物件建立後指向它；在那之前（第一次畫月曆時）用 appData.settings
+let settingsRef = null;
 if (appData.schemaVersion !== initialAppData.schemaVersion) {
   const resetData = JSON.parse(JSON.stringify(initialAppData));
   Object.keys(appData).forEach((key) => delete appData[key]);
@@ -1172,9 +1174,73 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   if (status === "completed" && !alreadyCompleted) celebrateCheckin(habit, date);
   else showToast("已儲存紀錄", "success");
 });
+// 完成音效（設定裡的「完成音效」）：用 Web Audio 合成兩個短音，不用另外載入音檔
+let checkinAudio = null;
+function playCheckinSound() {
+  if (!settingsRef?.sounds) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  try {
+    checkinAudio = checkinAudio || new AudioContextClass();
+    if (checkinAudio.state === "suspended") checkinAudio.resume();
+    const now = checkinAudio.currentTime;
+    [[880, 0], [1318.5, 0.09]].forEach(([frequency, offset]) => {
+      const tone = checkinAudio.createOscillator();
+      const volume = checkinAudio.createGain();
+      tone.type = "sine";
+      tone.frequency.value = frequency;
+      volume.gain.setValueAtTime(0.0001, now + offset);
+      volume.gain.exponentialRampToValueAtTime(0.12, now + offset + 0.015);
+      volume.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.35);
+      tone.connect(volume).connect(checkinAudio.destination);
+      tone.start(now + offset);
+      tone.stop(now + offset + 0.4);
+    });
+  } catch (error) {
+    // 瀏覽器不支援或被擋下就安靜略過，不影響打卡
+  }
+}
+// 習慣提醒（設定裡的「習慣提醒」）：有指定時段的習慣，開始前 10 分鐘提醒一次。
+// 網頁沒有背景推播，所以只在 App 開著（包含切到其他分頁）時提醒。
+const REMINDER_LEAD_MINUTES = 10;
+let reminderTimers = [];
+let reminderDayTimer = null;
+function scheduleHabitReminders() {
+  reminderTimers.forEach(clearTimeout);
+  reminderTimers = [];
+  clearTimeout(reminderDayTimer);
+  if (!settingsRef?.notifications) return;
+  const now = new Date();
+  const today = currentDateKey();
+  appData.habits.forEach((habit) => {
+    if (habit.timeType !== "range" || !habit.startTime) return;
+    if (!isHabitDueOn(habit, today) || isHabitCompletedOn(habit, today) || isSkipped(habit, today)) return;
+    const [hour, minute] = habit.startTime.split(":").map(Number);
+    const remindAt = new Date(now);
+    remindAt.setHours(hour, minute - REMINDER_LEAD_MINUTES, 0, 0);
+    const wait = remindAt - now;
+    if (wait <= 0) return;
+    reminderTimers.push(setTimeout(() => remindHabit(habit.id, today), wait));
+  });
+  // 過了午夜換排明天的提醒
+  const midnight = new Date(now);
+  midnight.setHours(24, 0, 5, 0);
+  reminderDayTimer = setTimeout(scheduleHabitReminders, midnight - now);
+}
+function remindHabit(habitId, key) {
+  const habit = appData.habits.find((item) => item.id === habitId);
+  if (!settingsRef?.notifications || !habit || key !== currentDateKey() || isHabitCompletedOn(habit, key)) return;
+  const text = `${habit.name} 再 ${REMINDER_LEAD_MINUTES} 分鐘開始（${habit.startTime}）`;
+  if (document.hidden && browserNotificationsAllowed()) {
+    new Notification("Habitly 習慣提醒", { body: text, tag: `habit-reminder-${habit.id}-${key}` });
+  } else {
+    showToast(`⏰ ${text}`);
+  }
+}
 // 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
 // toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）
 function celebrateCheckin(habit, date, toastOptions) {
+  playCheckinSound();
   const id = CSS.escape(habit.id);
   const targets = [
     date === currentDateKey() ? document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`) : null,
@@ -1288,6 +1354,8 @@ document.getElementById("create-habit").addEventListener("click", () => {
   habitFrequencyType.dispatchEvent(new Event("change"));
   habitTimeType.value = "all-day";
   createPickers.set("✦", "purple");
+  updateHabitStylePreview();
+  habitStyleOptions.open = false;
   habitStartTime.value = "08:00";
   habitEndTime.value = "09:00";
   updateHabitTimeFields();
@@ -1528,7 +1596,8 @@ function renderCalendar() {
   const year = calendarDate.getFullYear();
   const month = calendarDate.getMonth();
   document.getElementById("calendar-title").textContent = `${year} 年 ${month + 1} 月`;
-  const firstDay = new Date(year, month, 1).getDay();
+  renderWeekdayHeaders();
+  const firstDay = monthLeadingBlanks(year, month);
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const weeks = Math.ceil((firstDay + daysInMonth) / 7);
   const today = currentDateKey();
@@ -1728,7 +1797,17 @@ function setupHabitPickers(symbolPicker, colorPicker) {
   };
 }
 const createPickers = setupHabitPickers(document.getElementById("habit-symbol-picker"), document.getElementById("habit-color-picker"));
+// 新增習慣時圖示和顏色收在「圖示和顏色」裡（有預設值），標題旁邊的小圖示顯示目前選的樣子
+const habitStyleOptions = document.getElementById("habit-style-options");
+const habitStylePreview = document.getElementById("habit-style-preview");
+function updateHabitStylePreview() {
+  habitStylePreview.textContent = createPickers.symbol();
+  HABIT_COLORS.forEach(([color]) => habitStylePreview.classList.remove(color));
+  habitStylePreview.classList.add(createPickers.color());
+}
+habitStyleOptions.addEventListener("click", updateHabitStylePreview);
 createPickers.set("✦", "purple");
+updateHabitStylePreview();
 normalizeHabitData();
 renderCalendar();
 
@@ -1940,12 +2019,92 @@ document.getElementById("save-profile").addEventListener("click", () => {
 });
 applyProfile();
 
+// 問候語跟著時間換：早上「早安」、中午到傍晚「午安」、晚上「晚安」
+function greetingFor(date) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 11) return "早安";
+  if (hour >= 11 && hour < 18) return "午安";
+  return "晚安";
+}
 function formatToday() {
   const date = new Date();
   const weekday = date.toLocaleDateString("zh-TW", { weekday: "long" });
   document.getElementById("today-label").textContent = `${weekday}，${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  document.getElementById("welcome-greeting").textContent = greetingFor(date);
   document.getElementById("welcome-name").textContent = appData.user.name;
 }
+// App 一直開著的話，切回來時更新日期和問候語
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) formatToday();
+});
+document.getElementById("weekly-rate-info").addEventListener("click", () => {
+  const first = weekStartDay() === 0 ? "日" : "一";
+  showToast(`本週完成率＝本週已完成的次數 ÷ 本週所有要做的次數（包含還沒到的日子），每週${first}重新計算。`);
+});
+
+// 頂部搜尋：找自己的習慣，點結果打開習慣紀錄（手機版沒有搜尋框）
+const habitSearchInput = document.getElementById("habit-search");
+const habitSearchResults = document.getElementById("search-results");
+let habitSearchActive = -1;
+function closeHabitSearch() {
+  habitSearchResults.hidden = true;
+  habitSearchResults.innerHTML = "";
+  habitSearchActive = -1;
+  habitSearchInput.setAttribute("aria-expanded", "false");
+}
+function markHabitSearchOption(options) {
+  options.forEach((option, index) => {
+    option.classList.toggle("active", index === habitSearchActive);
+    option.setAttribute("aria-selected", String(index === habitSearchActive));
+  });
+}
+function renderHabitSearch() {
+  const raw = habitSearchInput.value.trim();
+  const query = raw.toLowerCase();
+  if (!query) {
+    closeHabitSearch();
+    return;
+  }
+  const matches = appData.habits.filter((habit) => String(habit.name).toLowerCase().includes(query)).slice(0, 8);
+  habitSearchResults.innerHTML = matches.length
+    ? matches.map((habit) => `<button type="button" class="search-result" role="option" aria-selected="false" data-habit-id="${escapeHtml(habit.id)}"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="search-result-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")} · ${escapeHtml(habitTimeText(habit))}</span></span></button>`).join("")
+    : `<p class="search-empty">找不到「${escapeHtml(raw)}」，可以到「我的習慣」新增。</p>`;
+  habitSearchActive = matches.length ? 0 : -1;
+  markHabitSearchOption([...habitSearchResults.querySelectorAll(".search-result")]);
+  habitSearchResults.hidden = false;
+  habitSearchInput.setAttribute("aria-expanded", "true");
+}
+function openHabitSearchResult(option) {
+  const habit = appData.habits.find((item) => item.id === option?.dataset.habitId);
+  if (!habit) return;
+  habitSearchInput.value = "";
+  closeHabitSearch();
+  habitSearchInput.blur();
+  openHabitDetails(habit);
+}
+habitSearchInput.addEventListener("input", renderHabitSearch);
+habitSearchInput.addEventListener("focus", renderHabitSearch);
+habitSearchInput.addEventListener("blur", closeHabitSearch);
+habitSearchInput.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    habitSearchInput.value = "";
+    closeHabitSearch();
+    return;
+  }
+  const options = [...habitSearchResults.querySelectorAll(".search-result")];
+  if (!options.length) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    habitSearchActive = (habitSearchActive + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+    markHabitSearchOption(options);
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    openHabitSearchResult(options[Math.max(0, habitSearchActive)]);
+  }
+});
+// 按下結果時輸入框先不要失焦，不然清單會在點到之前就收起來
+habitSearchResults.addEventListener("mousedown", (event) => event.preventDefault());
+habitSearchResults.addEventListener("click", (event) => openHabitSearchResult(event.target.closest(".search-result")));
 function createHabitItem(habit, key = currentDateKey()) {
   const item = document.createElement("article");
   const status = getHabitStatus(habit, key);
@@ -2152,7 +2311,8 @@ function renderHabitDetails() {
   const year = habitPageMonth.getFullYear();
   const month = habitPageMonth.getMonth();
   document.getElementById("habit-month-title").textContent = `${year} 年 ${month + 1} 月`;
-  const firstDay = new Date(year, month, 1).getDay();
+  renderWeekdayHeaders();
+  const firstDay = monthLeadingBlanks(year, month);
   const days = new Date(year, month + 1, 0).getDate();
   const today = currentDateKey();
   const noted = new Set((habit.logs || []).filter((log) => log?.note || (log?.media || []).length || log?.photo).map((log) => log.date));
@@ -2372,10 +2532,26 @@ document.getElementById("close-habit-details-modal").addEventListener("click", (
   selectedDetailsHabit = null;
   habitDetailsModal.classList.remove("open");
 });
+// 每週從星期幾開始（設定裡的「每週開始日」）：0 是星期日、1 是星期一。
+// settings 在檔案後面才建立，建立前先讀 appData.settings（settingsRef 宣告在 appData 旁邊）
+function weekStartDay() {
+  return (settingsRef || appData.settings)?.weekStart === "星期日" ? 0 : 1;
+}
+// 某個月的 1 號前面要空幾格
+function monthLeadingBlanks(year, month) {
+  return (new Date(year, month, 1).getDay() - weekStartDay() + 7) % 7;
+}
+// 月曆上方的「日 一 二 …」照每週開始日排（每次畫月曆格子時一起畫，兩者不會對不上）
+function renderWeekdayHeaders() {
+  const order = Array.from({ length: 7 }, (_, index) => (weekStartDay() + index) % 7);
+  document.querySelectorAll(".calendar-days, .habit-month-days").forEach((header) => {
+    header.innerHTML = order.map((day) => `<span>${weekdayNames[day]}</span>`).join("");
+  });
+}
 function getWeekStart(date) {
   const start = new Date(date);
   start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  start.setDate(start.getDate() - ((start.getDay() - weekStartDay() + 7) % 7));
   return start;
 }
 function renderWeeklyProgress() {
@@ -2425,7 +2601,36 @@ function updateWeeklyCompletionRate() {
   progress.style.width = `${rate}%`;
   progress.setAttribute("aria-valuenow", String(rate));
   document.getElementById("weekly-completion-foot").textContent = total ? `${completed} / ${total} 個習慣已完成` : "本週還沒有安排習慣";
+  updateWeeklyProgressNote(start);
   renderWeeklyProgress();
+}
+// 「本週進度」下面那句話跟著實際進度換：只算到今天為止該做的
+function updateWeeklyProgressNote(start) {
+  const note = document.getElementById("weekly-progress-note");
+  if (!note) return;
+  const today = currentDateKey();
+  let due = 0;
+  let done = 0;
+  for (let offset = 0; offset < 7; offset += 1) {
+    const date = new Date(start);
+    date.setDate(start.getDate() + offset);
+    const key = dateKey(date);
+    if (key > today) break;
+    habitsDueOn(key).forEach((habit) => {
+      due += 1;
+      if (isHabitCompletedOn(habit, key)) done += 1;
+    });
+  }
+  const rate = due ? done / due : 0;
+  let text;
+  if (!appData.habits.length) text = "新增第一個習慣後，這裡會顯示每天的完成比例。";
+  else if (!due) text = "這週到今天還沒有要做的習慣。";
+  else if (rate >= 0.8) text = "保持穩定，你做得很棒！";
+  else if (rate >= 0.5) text = "進度不錯，再加把勁！";
+  else if (done > 0) text = "慢慢來，每完成一次都算數。";
+  else if (dateKey(start) === today) text = "新的一週開始了，從今天的第一個習慣做起。";
+  else text = "這週還沒有完成紀錄，今天就開始吧。";
+  note.textContent = text;
 }
 function renderHabitViews() {
   const todayList = document.querySelector(".habit-list");
@@ -2439,6 +2644,8 @@ function renderHabitViews() {
   document.getElementById("today-habit-count").textContent = todayHabits.length;
   renderHabitLibrary();
   updateWeeklyCompletionRate();
+  // 打卡、改時段、新增或刪除習慣後，重新排今天的提醒
+  scheduleHabitReminders();
 }
 formatToday();
 renderHabitViews();
@@ -2454,6 +2661,15 @@ const settingsDefaults = { ...initialAppData.settings, ...appData.settings };
 const settings = { ...settingsDefaults, ...(JSON.parse(localStorage.getItem("habitly-settings") || "{}")) };
 if (settings.language === "繁體中文") settings.language = "zh";
 if (settings.language === "English") settings.language = "en";
+settingsRef = settings;
+// 這台裝置存的設定可能和帳號資料不同：照最後的每週開始日重畫一次
+renderWeekStartViews();
+scheduleHabitReminders();
+function renderWeekStartViews() {
+  updateWeeklyCompletionRate();
+  renderCalendar();
+  renderHabitDetails();
+}
 // animate：從設定切換時讓整頁顏色一起淡過去，而不是一閃就換掉
 let themeSwitchTimer = null;
 function applyTheme({ animate = false } = {}) {
@@ -2519,6 +2735,7 @@ document.getElementById("open-settings").addEventListener("click", openSettings)
 document.getElementById("mobile-settings").addEventListener("click", openSettings);
 document.getElementById("close-settings-modal").addEventListener("click", () => settingsModal.classList.remove("open"));
 document.getElementById("save-settings").addEventListener("click", () => {
+  const previous = { notifications: settings.notifications, weekStart: settings.weekStart };
   settings.notifications = document.getElementById("setting-notifications").checked;
   settings.sounds = document.getElementById("setting-sounds").checked;
   settings.theme = document.getElementById("setting-theme").value;
@@ -2526,7 +2743,9 @@ document.getElementById("save-settings").addEventListener("click", () => {
   settings.language = document.getElementById("setting-language").value;
   settings.private = document.getElementById("setting-private").checked;
   settings.socialAlerts = document.getElementById("setting-social-alerts").checked;
-  if (settings.socialAlerts && "Notification" in window && Notification.permission === "default") {
+  // 剛打開「習慣提醒」時也問一次瀏覽器通知權限，切到其他分頁時才收得到提醒
+  const reminderTurnedOn = settings.notifications && !previous.notifications;
+  if ((settings.socialAlerts || reminderTurnedOn) && "Notification" in window && Notification.permission === "default") {
     Notification.requestPermission().then((permission) => {
       if (permission !== "granted") showToast("瀏覽器沒有允許通知，App 內的通知列表仍然可以使用。");
     });
@@ -2538,6 +2757,8 @@ document.getElementById("save-settings").addEventListener("click", () => {
   persistCurrentData();
   applyTheme({ animate: true });
   applyLanguage();
+  if (settings.weekStart !== previous.weekStart) renderWeekStartViews();
+  scheduleHabitReminders();
   settingsModal.classList.remove("open");
   showToast(settings.language === "en" ? "Settings saved" : "已儲存設定", "success");
 });
@@ -3370,10 +3591,11 @@ function renderPostHtml(post) {
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
   const commentsOpen = commentState.open.has(post.id);
-  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><div class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</div><div><strong>${escapeHtml(name)}${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div>${post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}">💬 <span>${Number(post.comment_count) || 0}</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><div class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</div><div><strong>${escapeHtml(name)}${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div>${post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span aria-hidden="true">💬</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
 }
+// 愛心和數字之外，螢幕閱讀器另外念「個讚」（按過沒按過由 aria-pressed 表示）
 function likeButtonInner(post) {
-  return `<span class="like-icon">${post.liked ? "♥" : "♡"}</span> <span>${Number(post.like_count) || 0}</span>`;
+  return `<span class="like-icon" aria-hidden="true">${post.liked ? "♥" : "♡"}</span> <span>${Number(post.like_count) || 0}</span><span class="sr-only"> 個讚</span>`;
 }
 // 按讚只更新那一顆按鈕：不用整串重畫，照片不會閃、捲動位置也不會跳
 function updateLikeButton(post, { pop = false } = {}) {
@@ -3416,7 +3638,7 @@ function updatePostComments(postId) {
   if (toggle) {
     toggle.classList.toggle("open", open);
     toggle.setAttribute("aria-expanded", String(open));
-    const count = toggle.querySelector("span");
+    const count = toggle.querySelector(".comment-count");
     if (count) count.textContent = String(Number(post.comment_count) || 0);
   }
   const block = article.querySelector(".post-comments");
@@ -3807,6 +4029,12 @@ document.getElementById("logout").addEventListener("click", async () => {
 });
 applyTheme();
 applyLanguage();
+
+// 視窗右上角的「×」：螢幕閱讀器念「關閉」，不是「乘號」
+document.querySelectorAll(".close-modal").forEach((button) => {
+  if (!button.getAttribute("aria-label")) button.setAttribute("aria-label", "關閉");
+  if (!button.getAttribute("type")) button.type = "button";
+});
 
 // 彈出視窗：按 Esc 或點視窗外的背景都能關閉（沿用各視窗自己的關閉按鈕，確保清理邏輯一致）
 function closeTopModal() {
