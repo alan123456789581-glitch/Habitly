@@ -169,7 +169,29 @@ function safeSetItem(key, value) {
 }
 const supabaseConfig = window.HABITLY_SUPABASE_CONFIG || {};
 const supabaseEnabled = Boolean(window.supabase && supabaseConfig.url && supabaseConfig.anonKey);
-const supabaseClient = supabaseEnabled ? window.supabase.createClient(supabaseConfig.url, supabaseConfig.anonKey) : null;
+// 從信件連結或 Google、Facebook 登入回來時，網址會帶著結果（type=recovery、錯誤代碼…）。
+// 要在建立 Supabase client 之前先讀起來：client 一建立就會處理網址，成功時還會把登入資訊清掉。
+function readAuthRedirect() {
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const query = new URLSearchParams(window.location.search);
+  const pick = (key) => hash.get(key) || query.get(key) || "";
+  const authKeys = ["access_token", "refresh_token", "expires_in", "expires_at", "token_type", "provider_token", "provider_refresh_token", "token_hash", "type", "code", "error", "error_code", "error_description", "message"];
+  return {
+    type: pick("type"),
+    tokenHash: query.get("token_hash") || "",
+    error: pick("error"),
+    errorCode: pick("error_code"),
+    errorDescription: pick("error_description"),
+    message: pick("message"),
+    hasParams: [...hash.keys(), ...query.keys()].some((key) => authKeys.includes(key))
+  };
+}
+const authRedirect = readAuthRedirect();
+// 沒有 Supabase 時是本機帳號模式：第三方登入、找回密碼、兩步驟驗證都用不到，畫面上一起藏起來
+document.documentElement.classList.toggle("local-auth", !supabaseEnabled);
+const supabaseClient = supabaseEnabled
+  ? window.supabase.createClient(supabaseConfig.url, supabaseConfig.anonKey, { auth: { flowType: "implicit", detectSessionInUrl: true, persistSession: true } })
+  : null;
 function readObject(key, fallback) {
   const clone = () => JSON.parse(JSON.stringify(fallback));
   const stored = localStorage.getItem(key);
@@ -225,58 +247,439 @@ if (!supabaseEnabled && sessionHandle && authAccounts[sessionHandle]?.data) {
   safeSetItem("habitly-app-data", JSON.stringify(appData));
 }
 document.body.classList.toggle("authenticated", Boolean(sessionHandle && authAccounts[sessionHandle]));
-function setAuthError(id, message) {
+// ───────────── 登入畫面 ─────────────
+// 登入卡片有好幾個面板（登入、註冊、忘記密碼、兩步驟驗證…），一次只顯示一個；標題跟著面板換
+const authPanelText = {
+  loading: ["請稍候", "Habitly", "正在確認登入狀態…"],
+  login: ["建立你的日常", "登入 Habitly", "登入後繼續管理你的習慣與日程。"],
+  register: ["建立你的日常", "建立 Habitly 帳號", "建立帳號後開始養成你的第一個習慣。"],
+  forgot: ["找回密碼", "忘記密碼了嗎？", "輸入註冊時用的 Email，我們會寄一封重設密碼的信給你。"],
+  "forgot-sent": ["找回密碼", "請查看你的信箱", ""],
+  "signup-sent": ["快完成了", "請到信箱確認", ""],
+  mfa: ["兩步驟驗證", "輸入驗證碼", "打開你的驗證器 App，輸入 Habitly 的 6 位數驗證碼。"],
+  recovery: ["重設密碼", "設定新密碼", "請輸入新的密碼，之後就用它登入。"],
+  onboarding: ["最後一步", "建立你的個人檔案", "取一個暱稱和使用者 ID，朋友可以用 ID 找到你。"]
+};
+const OAUTH_PROVIDERS = { google: "Google", facebook: "Facebook" };
+const HANDLE_PATTERN = /^[a-z0-9._-]{1,30}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_OTP_TYPES = ["signup", "invite", "magiclink", "recovery", "email_change", "email"];
+// recovery：從重設密碼的信回來，要先設定新密碼才能進 App（重新整理也記得）
+const authState = {
+  panel: "",
+  recovery: authRedirect.type === "recovery" || sessionStorage.getItem("habitly-recovery") === "1",
+  user: null,
+  mfaFactors: [],
+  lastEmail: ""
+};
+if (authState.recovery) sessionStorage.setItem("habitly-recovery", "1");
+// Supabase 後台開了哪些第三方登入（讀不到時照常顯示按鈕）
+let authProviderSettings = null;
+
+// Supabase 的錯誤訊息是英文，換成看得懂的中文；沒對應到的保留原文方便回報
+const AUTH_ERROR_TEXT = {
+  invalid_credentials: "帳號或密碼錯誤。",
+  email_not_confirmed: "這個 Email 還沒完成驗證，請先到信箱點確認連結。",
+  user_already_exists: "這個 Email 已經被其他帳號使用了。",
+  email_exists: "這個 Email 已經被其他帳號使用了。",
+  weak_password: "密碼太容易被猜到，請換一個更長、更複雜的密碼。",
+  same_password: "新密碼不能和目前的密碼一樣。",
+  over_email_send_rate_limit: "寄信次數太多了，請過一段時間再試。",
+  over_request_rate_limit: "嘗試次數太多了，請稍後再試。",
+  email_address_invalid: "這個 Email 無法使用，請換一個。",
+  email_address_not_authorized: "網站的寄信服務還沒設定好，暫時沒辦法寄信到這個 Email。",
+  signup_disabled: "目前暫停開放註冊。",
+  email_provider_disabled: "目前不開放用 Email 註冊或登入。",
+  provider_disabled: "這個登入方式還沒開放。",
+  otp_expired: "這個信件連結已經失效或用過了，請重新寄一次。",
+  mfa_verification_failed: "驗證碼不正確，請確認後再試一次。",
+  mfa_challenge_expired: "驗證碼已過期，請輸入新的驗證碼。",
+  mfa_verification_rejected: "這次驗證被拒絕，請稍後再試。",
+  mfa_factor_not_found: "找不到這個驗證器，請重新整理後再試。",
+  mfa_totp_enroll_not_enabled: "網站還沒開放兩步驟驗證。",
+  mfa_totp_verify_not_enabled: "網站還沒開放兩步驟驗證。",
+  too_many_enrolled_mfa_factors: "驗證器數量已達上限（10 個）。",
+  insufficient_aal: "請先完成兩步驟驗證。",
+  identity_already_exists: "這個帳號已經連結到另一個 Habitly 帳號了。",
+  identity_not_found: "找不到要處理的連結帳號，請重新整理後再試。",
+  single_identity_not_deletable: "這是你目前唯一的登入方式，不能解除連結。",
+  email_conflict_identity_not_deletable: "解除後會讓帳號的 Email 和其他帳號衝突，所以不能解除這個連結。",
+  manual_linking_disabled: "網站還沒開放連結其他帳號。",
+  provider_email_needs_verification: "請先到第三方帳號驗證你的 Email，再回來登入。",
+  session_not_found: "登入已過期，請重新登入。",
+  session_expired: "登入已過期，請重新登入。",
+  refresh_token_not_found: "登入已過期，請重新登入。",
+  reauthentication_needed: "為了安全，請重新登入後再修改密碼。",
+  user_banned: "這個帳號已被停用。",
+  bad_oauth_callback: "第三方登入沒有完成，請再試一次。",
+  bad_oauth_state: "第三方登入沒有完成，請再試一次。"
+};
+function authErrorMessage(error, fallback = "發生錯誤，請稍後再試。") {
+  if (!error) return fallback;
+  const code = error.code || error.error_code;
+  if (code && AUTH_ERROR_TEXT[code]) return AUTH_ERROR_TEXT[code];
+  const message = String(error.message || error || "");
+  if (/invalid login credentials/i.test(message)) return AUTH_ERROR_TEXT.invalid_credentials;
+  if (/email not confirmed/i.test(message)) return AUTH_ERROR_TEXT.email_not_confirmed;
+  if (/already (been )?registered/i.test(message)) return AUTH_ERROR_TEXT.user_already_exists;
+  if (/rate limit|too many/i.test(message)) return AUTH_ERROR_TEXT.over_request_rate_limit;
+  if (/aal2/i.test(message)) return AUTH_ERROR_TEXT.insufficient_aal;
+  if (/failed to fetch|networkerror|load failed/i.test(message)) return "連不上伺服器，請檢查網路後再試。";
+  return message ? `${fallback}（${message}）` : fallback;
+}
+function isInsufficientAal(error) {
+  return error?.code === "insufficient_aal" || /aal2/i.test(String(error?.message || ""));
+}
+// 從第三方或信件連結回來時，網址上的錯誤代碼
+function describeRedirectError(redirect) {
+  if (!redirect.error && !redirect.errorCode) return "";
+  if (redirect.errorCode && AUTH_ERROR_TEXT[redirect.errorCode]) return AUTH_ERROR_TEXT[redirect.errorCode];
+  const description = redirect.errorDescription || "";
+  if (redirect.error === "access_denied" && !redirect.errorCode) return "已取消登入。";
+  if (/email/i.test(description) && /provider|external/i.test(description)) return "沒辦法從這個帳號取得 Email，請確認帳號有設定 Email，或改用其他方式登入。";
+  return `登入沒有完成，請再試一次。（${description || redirect.errorCode || redirect.error}）`;
+}
+function clearAuthRedirectFromUrl() {
+  if (authRedirect.hasParams || window.location.href.endsWith("#")) history.replaceState(history.state, "", window.location.pathname);
+}
+
+function isLegacyEmail(email) {
+  return /@habitly\.app$/i.test(String(email || "").trim());
+}
+function cleanHandle(value) {
+  return String(value || "").replace(/^@+/, "").trim().toLowerCase();
+}
+// 信件和第三方登入要回到的網址：GitHub Pages 是 /Habitly/，本機測試是 localhost
+function appUrl() {
+  return `${window.location.origin}${window.location.pathname.replace(/index\.html$/, "")}`;
+}
+const canAutoFocus = () => Boolean(window.matchMedia?.("(hover: hover) and (pointer: fine)").matches);
+const coarsePointer = () => Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function providerEnabled(provider) {
+  return !authProviderSettings || authProviderSettings[provider] === true;
+}
+function oauthAvailable() {
+  return supabaseEnabled && Object.keys(OAUTH_PROVIDERS).some(providerEnabled);
+}
+function applyProviderAvailability() {
+  document.querySelectorAll("[data-oauth-provider]").forEach((button) => button.classList.toggle("hidden", !providerEnabled(button.dataset.oauthProvider)));
+  document.querySelectorAll("[data-provider-row]").forEach((row) => row.classList.toggle("hidden", !providerEnabled(row.dataset.providerRow)));
+  const entry = authState.panel === "login" || authState.panel === "register";
+  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable());
+}
+// 公開的 /auth/v1/settings 會列出後台開了哪些登入方式；還沒開的就不顯示按鈕，免得按了跳到錯誤頁
+async function loadAuthProviderSettings() {
+  try {
+    const response = await fetch(`${supabaseConfig.url.replace(/\/+$/, "")}/auth/v1/settings`, { headers: { apikey: supabaseConfig.anonKey } });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (data?.external && typeof data.external === "object") authProviderSettings = data.external;
+  } catch (error) {
+    console.warn("無法讀取登入方式設定：", error);
+    return;
+  }
+  applyProviderAvailability();
+}
+
+function showAuthPanel(name, { subtitle } = {}) {
+  const [eyebrow, title, defaultSubtitle] = authPanelText[name] || authPanelText.login;
+  const changed = authState.panel !== name;
+  authState.panel = name;
+  document.getElementById("auth-eyebrow").textContent = eyebrow;
+  document.getElementById("auth-title").textContent = title;
+  document.getElementById("auth-subtitle").textContent = subtitle ?? defaultSubtitle;
+  let shown = null;
+  document.querySelectorAll("[data-auth-panel]").forEach((panel) => {
+    const active = panel.dataset.authPanel === name;
+    panel.classList.toggle("hidden", !active);
+    if (active) shown = panel;
+  });
+  const entry = name === "login" || name === "register";
+  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable());
+  document.getElementById("auth-footer").classList.toggle("hidden", !entry);
+  document.getElementById("toggle-auth").textContent = name === "register" ? "已經有帳號？登入" : "還沒有帳號？註冊";
+  if (!changed) return;
+  document.querySelectorAll(".auth-error").forEach((node) => { node.textContent = ""; });
+  if (name === "loading") return;
+  slideIn(shown, { dy: 8, duration: 240 });
+  if (entry && !document.getElementById("oauth-block").classList.contains("hidden")) slideIn(document.getElementById("oauth-block"), { dy: 8, duration: 240 });
+  if (canAutoFocus()) shown?.querySelector("input:not([type='hidden']), select")?.focus({ preventScroll: true });
+}
+// 表單錯誤顯示在按鈕上方，有指定欄位時輕晃並把游標移過去
+function setAuthError(id, message, field) {
   document.getElementById(id).textContent = message;
+  if (!message) return;
+  if (field) {
+    shakeElement(field.closest(".handle-input") || field);
+    field.focus({ preventScroll: true });
+  } else {
+    shakeElement(document.getElementById(id));
+  }
+}
+function setBusy(button, busy) {
+  if (!button) return;
+  button.disabled = busy;
+  button.classList.toggle("is-busy", busy);
+  button.setAttribute("aria-busy", busy ? "true" : "false");
+}
+// 重新寄信要等 60 秒（Supabase 本來就有限制），按鈕上倒數給使用者看
+const cooldownTimers = new WeakMap();
+function startCooldown(button, seconds = 60) {
+  const label = button.dataset.label || button.textContent;
+  button.dataset.label = label;
+  const until = Date.now() + seconds * 1000;
+  clearInterval(cooldownTimers.get(button));
+  const tick = () => {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    if (left <= 0) {
+      clearInterval(cooldownTimers.get(button));
+      button.disabled = false;
+      button.textContent = label;
+      return;
+    }
+    button.disabled = true;
+    button.textContent = `${label}（${left} 秒）`;
+  };
+  tick();
+  cooldownTimers.set(button, setInterval(tick, 1000));
+}
+// 本機舊帳號搬到雲端：登入時密碼對得上，就帶著資料去註冊；只有用同一個 Email 註冊成功才會匯入
+function readLocalImport(user) {
+  try {
+    const pending = JSON.parse(localStorage.getItem("habitly-local-import") || "null");
+    const account = pending?.handle ? authAccounts[pending.handle] : null;
+    if (!account?.data) return null;
+    if (user && String(pending.email || "") !== String(user.email || "").toLowerCase()) return null;
+    return { handle: pending.handle, email: pending.email || "", data: account.data };
+  } catch {
+    localStorage.removeItem("habitly-local-import");
+    return null;
+  }
+}
+function offerLocalImport(handle, account) {
+  safeSetItem("habitly-local-import", JSON.stringify({ handle }));
+  document.getElementById("register-name").value = account.data?.user?.name || "";
+  document.getElementById("register-handle").value = handle;
+  document.getElementById("register-email").value = "";
+  document.getElementById("register-password").value = "";
+  showAuthPanel("register", { subtitle: "這台裝置上有這個 ID 的本機資料。用 Email 建立雲端帳號後，習慣和紀錄會一起帶過去。" });
+  document.getElementById("register-email").focus({ preventScroll: true });
+}
+
+if (supabaseEnabled) {
+  const loginHandle = document.getElementById("login-handle");
+  loginHandle.placeholder = "you@example.com 或 anlin";
+  loginHandle.setAttribute("inputmode", "email");
 }
 document.getElementById("toggle-auth").addEventListener("click", () => {
-  const login = document.getElementById("login-form");
-  const register = document.getElementById("register-form");
-  const registering = register.classList.contains("hidden");
-  register.classList.toggle("hidden");
-  login.classList.toggle("hidden", registering);
-  document.getElementById("auth-title").textContent = registering ? "建立 Habitly 帳號" : "登入 Habitly";
-  document.getElementById("auth-subtitle").textContent = registering ? "建立帳號後開始養成你的第一個習慣。" : "登入後繼續管理你的習慣與日程。";
-  document.getElementById("toggle-auth").textContent = registering ? "已經有帳號？登入" : "還沒有帳號？註冊";
+  // 自己切換到註冊時，就不是在搬本機資料了
+  localStorage.removeItem("habitly-local-import");
+  showAuthPanel(authState.panel === "register" ? "login" : "register");
 });
-document.getElementById("register-handle").addEventListener("input", (event) => {
-  event.target.value = event.target.value.replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9._-]/g, "");
+document.querySelectorAll("[data-auth-go]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const target = button.dataset.authGo;
+    if (target === "forgot") {
+      const typed = document.getElementById("login-handle").value.trim();
+      if (EMAIL_PATTERN.test(typed)) document.getElementById("forgot-email").value = typed;
+    }
+    showAuthPanel(target);
+  });
 });
-document.getElementById("register-form").addEventListener("submit", (event) => {
+document.querySelectorAll("[data-auth-signout]").forEach((button) => button.addEventListener("click", () => signOutToLogin()));
+["register-handle", "onboarding-handle"].forEach((id) => {
+  document.getElementById(id).addEventListener("input", (event) => {
+    event.target.value = event.target.value.replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9._-]/g, "");
+  });
+});
+// 驗證碼只留數字；登入時輸入滿 6 碼就直接送出
+["mfa-code", "mfa-enroll-code"].forEach((id) => {
+  document.getElementById(id).addEventListener("input", (event) => {
+    event.target.value = event.target.value.replace(/\D/g, "").slice(0, 6);
+    if (id === "mfa-code" && event.target.value.length === 6) {
+      const form = document.getElementById("mfa-form");
+      if (form.requestSubmit) form.requestSubmit();
+      else form.dispatchEvent(new Event("submit", { cancelable: true }));
+    }
+  });
+});
+document.querySelectorAll("[data-oauth-provider]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    const provider = button.dataset.oauthProvider;
+    setBusy(button, true);
+    const options = { redirectTo: appUrl() };
+    if (provider === "google") options.queryParams = { prompt: "select_account" };
+    const { error } = await supabaseClient.auth.signInWithOAuth({ provider, options });
+    // 成功時瀏覽器會直接跳到 Google / Facebook
+    if (error) {
+      setBusy(button, false);
+      showToast(authErrorMessage(error, `沒辦法用 ${OAUTH_PROVIDERS[provider]} 登入，請稍後再試。`), "error");
+    }
+  });
+});
+// 從第三方登入頁按「上一頁」回來時，瀏覽器可能直接還原舊畫面，按鈕要恢復可以按
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) document.querySelectorAll(".oauth-btn.is-busy, [data-link-provider].is-busy").forEach((button) => setBusy(button, false));
+});
+
+document.getElementById("register-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const handle = document.getElementById("register-handle").value.trim();
-  const password = document.getElementById("register-password").value;
+  const button = event.currentTarget.querySelector("[type='submit']");
+  const nameInput = document.getElementById("register-name");
+  const handleInput = document.getElementById("register-handle");
+  const emailInput = document.getElementById("register-email");
+  const passwordInput = document.getElementById("register-password");
+  const name = nameInput.value.trim();
+  const handle = cleanHandle(handleInput.value);
+  const email = emailInput.value.trim().toLowerCase();
+  const password = passwordInput.value;
+  setAuthError("register-error", "");
+  if (!name) return setAuthError("register-error", "請填寫暱稱。", nameInput);
+  if (!HANDLE_PATTERN.test(handle)) return setAuthError("register-error", "使用者 ID 只能用英文小寫、數字、句點、底線或連字號。", handleInput);
   if (supabaseEnabled) {
-    registerWithSupabase(handle, password, document.getElementById("register-name").value.trim());
+    if (!EMAIL_PATTERN.test(email)) return setAuthError("register-error", "請輸入正確的 Email。", emailInput);
+    if (isLegacyEmail(email)) return setAuthError("register-error", "這個 Email 收不到信，請換一個你自己的 Email。", emailInput);
+  }
+  if (password.length < 6) return setAuthError("register-error", "密碼至少需要 6 個字元。", passwordInput);
+  if (supabaseEnabled) {
+    await registerWithSupabase({ name, handle, email, password }, button);
     return;
   }
-  if (authAccounts[handle]) {
-    setAuthError("register-error", "這個使用者 ID 已經被使用。");
-    return;
-  }
+  if (authAccounts[handle]) return setAuthError("register-error", "這個使用者 ID 已經被使用。", handleInput);
   authAccounts[handle] = {
     handle,
     password,
     handleChanges: [],
-    data: { ...JSON.parse(JSON.stringify(initialAppData)), user: { ...initialAppData.user, name: document.getElementById("register-name").value.trim(), handle } }
+    data: { ...JSON.parse(JSON.stringify(initialAppData)), user: { ...initialAppData.user, name, handle } }
   };
   safeSetItem("habitly-accounts", JSON.stringify(authAccounts));
   safeSetItem("habitly-session", handle);
   window.location.reload();
 });
-document.getElementById("login-form").addEventListener("submit", (event) => {
+document.getElementById("login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const handle = document.getElementById("login-handle").value.replace(/^@+/, "").trim().toLowerCase();
+  const button = event.currentTarget.querySelector("[type='submit']");
+  const identifierInput = document.getElementById("login-handle");
+  const passwordInput = document.getElementById("login-password");
+  const identifier = identifierInput.value.trim();
+  const password = passwordInput.value;
+  setAuthError("login-error", "");
+  if (!identifier) return setAuthError("login-error", supabaseEnabled ? "請輸入 Email 或使用者 ID。" : "請輸入使用者 ID。", identifierInput);
+  if (!password) return setAuthError("login-error", "請輸入密碼。", passwordInput);
   if (supabaseEnabled) {
-    signInWithSupabase(handle, document.getElementById("login-password").value);
+    await signInWithSupabase(identifier, password, button);
     return;
   }
+  const handle = cleanHandle(identifier);
   const account = authAccounts[handle];
-  if (!account || account.password !== document.getElementById("login-password").value) {
-    setAuthError("login-error", "使用者 ID 或密碼錯誤。");
-    return;
-  }
+  if (!account || account.password !== password) return setAuthError("login-error", "使用者 ID 或密碼錯誤。", passwordInput);
   safeSetItem("habitly-session", handle);
   window.location.reload();
+});
+document.getElementById("forgot-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("[type='submit']");
+  const input = document.getElementById("forgot-email");
+  const email = input.value.trim().toLowerCase();
+  setAuthError("forgot-error", "");
+  if (!email.includes("@")) return setAuthError("forgot-error", "請輸入註冊時填的 Email（不是使用者 ID）。", input);
+  if (!EMAIL_PATTERN.test(email)) return setAuthError("forgot-error", "請輸入正確的 Email。", input);
+  if (isLegacyEmail(email)) return setAuthError("forgot-error", "這是舊帳號的系統 Email，收不到信，沒辦法用信件找回密碼。", input);
+  const error = await sendPasswordReset(email, button);
+  if (error) return setAuthError("forgot-error", authErrorMessage(error, "寄送失敗，請稍後再試。"), input);
+  authState.lastEmail = email;
+  showAuthPanel("forgot-sent", { subtitle: `如果 ${email} 有註冊 Habitly，重設密碼的連結已經寄過去了。` });
+  startCooldown(document.getElementById("forgot-resend"));
+});
+document.getElementById("forgot-resend").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (!authState.lastEmail) return showAuthPanel("forgot");
+  const error = await sendPasswordReset(authState.lastEmail, button);
+  if (error) return showToast(authErrorMessage(error, "重新寄送失敗，請稍後再試。"), "error");
+  showToast(`已重新寄出重設連結到 ${authState.lastEmail}`, "success");
+  startCooldown(button);
+});
+document.getElementById("signup-resend").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (!authState.lastEmail) return showAuthPanel("register");
+  setBusy(button, true);
+  const { error } = await supabaseClient.auth.resend({ type: "signup", email: authState.lastEmail, options: { emailRedirectTo: appUrl() } });
+  setBusy(button, false);
+  if (error) return showToast(authErrorMessage(error, "重新寄送失敗，請稍後再試。"), "error");
+  showToast(`已重新寄出確認信到 ${authState.lastEmail}`, "success");
+  startCooldown(button);
+});
+document.getElementById("mfa-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("[type='submit']");
+  if (button.disabled) return;
+  const codeInput = document.getElementById("mfa-code");
+  const code = codeInput.value.replace(/\D/g, "");
+  if (code.length !== 6) return setAuthError("mfa-error", "請輸入 6 位數驗證碼。", codeInput);
+  const factorId = document.getElementById("mfa-factor").value || authState.mfaFactors[0]?.id;
+  setAuthError("mfa-error", "");
+  setBusy(button, true);
+  const { error } = await supabaseClient.auth.mfa.challengeAndVerify({ factorId, code });
+  setBusy(button, false);
+  if (error) {
+    codeInput.value = "";
+    setAuthError("mfa-error", authErrorMessage(error, "驗證失敗，請再試一次。"), codeInput);
+    return;
+  }
+  codeInput.value = "";
+  if (authState.recovery) {
+    showAuthPanel("recovery");
+    return;
+  }
+  const { data } = await supabaseClient.auth.getSession();
+  await enterApp(data.session?.user || authState.user);
+});
+document.getElementById("recovery-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("[type='submit']");
+  const passwordInput = document.getElementById("recovery-password");
+  const confirmInput = document.getElementById("recovery-confirm");
+  setAuthError("recovery-error", "");
+  if (passwordInput.value.length < 6) return setAuthError("recovery-error", "新密碼至少需要 6 個字元。", passwordInput);
+  if (passwordInput.value !== confirmInput.value) return setAuthError("recovery-error", "兩次輸入的密碼不一樣。", confirmInput);
+  setBusy(button, true);
+  const { data, error } = await supabaseClient.auth.updateUser({ password: passwordInput.value });
+  setBusy(button, false);
+  if (error) {
+    // 有開兩步驟驗證的帳號，要先輸入驗證碼才能改密碼
+    if (isInsufficientAal(error)) return startMfaChallenge();
+    return setAuthError("recovery-error", authErrorMessage(error, "密碼更新失敗，請再試一次。"), passwordInput);
+  }
+  passwordInput.value = "";
+  confirmInput.value = "";
+  setRecoveryPending(false);
+  showToast("密碼已更新，之後請用新密碼登入。", "success");
+  await enterApp(data.user || authState.user);
+});
+document.getElementById("onboarding-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("[type='submit']");
+  const nameInput = document.getElementById("onboarding-name");
+  const handleInput = document.getElementById("onboarding-handle");
+  const name = nameInput.value.trim();
+  const handle = cleanHandle(handleInput.value);
+  setAuthError("onboarding-error", "");
+  if (!name) return setAuthError("onboarding-error", "請填寫暱稱。", nameInput);
+  if (!HANDLE_PATTERN.test(handle)) return setAuthError("onboarding-error", "使用者 ID 只能用英文小寫、數字、句點、底線或連字號。", handleInput);
+  setBusy(button, true);
+  try {
+    if (!(await handleAvailable(handle, authState.user.id))) {
+      setAuthError("onboarding-error", `@${handle} 已經有人用了，請換一個使用者 ID。`, handleInput);
+      return;
+    }
+    await createRemoteProfile(authState.user, { name, handle });
+  } catch (error) {
+    setAuthError("onboarding-error", error.message || "建立失敗，請再試一次。");
+  } finally {
+    setBusy(button, false);
+  }
 });
 
 function persistNow() {
@@ -558,27 +961,34 @@ setInterval(() => {
   if (!document.hidden) pullRemoteData();
 }, 60000);
 
+// 有個人檔案就載入並回傳 true；新帳號還沒有檔案時回傳 false，交給 prepareNewProfile 建立
+// （不會把這台裝置上前一位使用者的資料上傳成新帳號的檔案）
 async function loadRemoteData(user) {
   const { data, error } = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", user.id).maybeSingle();
   if (error) throw new Error(`無法讀取帳號資料：${error.message}`);
+  // 還沒有個人檔案（新帳號）：回傳 false，交給 prepareNewProfile 建立
+  if (!data?.data) {
+    syncState = { userId: user.id, revision: data?.revision ?? 0, base: null };
+    syncAfterLogin = false;
+    return false;
+  }
   // 這台裝置上次有變更還沒傳上去（例如離線時打的卡）：先和雲端的資料合併，登入後再存回去
   const pending = localStorage.getItem(SYNC_PENDING_KEY) === user.id;
   const saved = readSyncState();
-  syncState = { userId: user.id, revision: data?.revision ?? 0, base: data?.data ? JSON.stringify(data.data) : null };
+  syncState = { userId: user.id, revision: data.revision ?? 0, base: JSON.stringify(data.data) };
   syncAfterLogin = pending;
-  if (data?.data) {
-    if (pending) {
-      mergeSyncData(saved?.userId === user.id ? saved.baseData : undefined, appData, data.data);
-    } else {
-      Object.keys(appData).forEach((key) => delete appData[key]);
-      Object.assign(appData, data.data);
-    }
+  if (pending) {
+    mergeSyncData(saved?.userId === user.id ? saved.baseData : undefined, appData, data.data);
+  } else {
+    Object.keys(appData).forEach((key) => delete appData[key]);
+    Object.assign(appData, data.data);
   }
   writeSyncState();
   appData.user = { ...initialAppData.user, ...appData.user };
   appData.settings = { ...initialAppData.settings, ...appData.settings };
   safeSetItem("habitly-app-data", JSON.stringify(appData));
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
+  return true;
 }
 
 function finishRemoteLogin(user) {
@@ -607,58 +1017,257 @@ function finishRemoteLogin(user) {
   }
 }
 
-async function registerWithSupabase(handle, password, displayName) {
-  if (!handle || !displayName || password.length < 6) {
-    setAuthError("register-error", "請填寫暱稱、使用者 ID，並使用至少 6 個字元的密碼。");
-    return;
-  }
-  const { data, error } = await supabaseClient.auth.signUp({ email: remoteEmail(handle), password });
+// ───────────── 雲端帳號：註冊、登入、開機流程 ─────────────
+async function registerWithSupabase({ name, handle, email, password }, button) {
+  // 從本機帳號搬過來時記下 Email，只有用這個 Email 註冊成功的帳號才會匯入那份資料
+  const pendingImport = readLocalImport(null);
+  if (pendingImport) safeSetItem("habitly-local-import", JSON.stringify({ handle: pendingImport.handle, email }));
+  setBusy(button, true);
+  const { data, error } = await supabaseClient.auth.signUp({
+    email,
+    password,
+    // 暱稱和 ID 先放在帳號資料裡：在別的裝置點確認信，也能接著建立個人檔案
+    options: { emailRedirectTo: appUrl(), data: { handle, name } }
+  });
+  setBusy(button, false);
   if (error) {
-    setAuthError("register-error", error.message);
+    const exists = ["user_already_exists", "email_exists"].includes(error.code) || /already (been )?registered/i.test(error.message || "");
+    const message = exists ? "這個 Email 已經註冊過了，請直接登入；忘記密碼可以按「忘記密碼？」重設。" : authErrorMessage(error, "註冊失敗，請稍後再試。");
+    setAuthError("register-error", message, document.getElementById(exists ? "register-email" : "register-password"));
     return;
   }
-  if (!data.user) {
-    setAuthError("register-error", "註冊失敗，請稍後再試。");
+  // 開著「確認 Email」時，用已註冊的 Email 再註冊不會回錯誤，而是回一個沒有任何登入方式的帳號
+  if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    document.getElementById("login-handle").value = email;
+    showAuthPanel("login");
+    showToast("這個 Email 已經註冊過了，請直接登入；忘記密碼可以按「忘記密碼？」重設。", "error");
     return;
   }
-  // 換新帳號時從乾淨的資料開始，避免把這台裝置上前一位使用者的習慣一起上傳
-  Object.keys(appData).forEach((key) => delete appData[key]);
-  Object.assign(appData, JSON.parse(JSON.stringify(initialAppData)));
-  appData.user = { ...initialAppData.user, name: displayName, handle, id: data.user.id };
-  supabaseUser = data.user;
-  await saveRemoteData();
   if (data.session) {
-    finishRemoteLogin(data.user);
-  } else {
-    setAuthError("register-error", "註冊成功，請依郵件完成驗證後登入。");
+    await continueWithSession(data.session);
+    return;
+  }
+  authState.lastEmail = email;
+  showAuthPanel("signup-sent", { subtitle: `確認信已寄到 ${email}。` });
+  startCooldown(document.getElementById("signup-resend"));
+}
+
+async function signInWithSupabase(identifier, password, button) {
+  // 中間有 @ 就是 Email；沒有的話是舊帳號的使用者 ID（可以打成 @anlin，雲端帳號用 ID@habitly.app 登入）
+  const trimmed = identifier.replace(/^@+/, "");
+  const usingEmail = trimmed.includes("@");
+  const handle = cleanHandle(trimmed);
+  const email = usingEmail ? trimmed.toLowerCase() : remoteEmail(handle);
+  setBusy(button, true);
+  const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  setBusy(button, false);
+  if (error || !data.session) {
+    const legacyAccount = usingEmail ? null : authAccounts[handle];
+    if (legacyAccount?.password === password && legacyAccount.data) {
+      offerLocalImport(handle, legacyAccount);
+      return;
+    }
+    if (error?.code === "email_not_confirmed" || /email not confirmed/i.test(error?.message || "")) {
+      authState.lastEmail = email;
+      showAuthPanel("signup-sent", { subtitle: `${email} 還沒完成驗證，請到信箱點確認連結。` });
+      return;
+    }
+    const wrongPassword = error?.code === "invalid_credentials" || /invalid login credentials/i.test(error?.message || "");
+    const message = wrongPassword && !usingEmail
+      ? "使用者 ID 或密碼錯誤。用 Email 註冊的帳號，請輸入 Email 登入。"
+      : authErrorMessage(error, "登入失敗，請稍後再試。");
+    setAuthError("login-error", message, document.getElementById("login-password"));
+    return;
+  }
+  document.getElementById("login-password").value = "";
+  await continueWithSession(data.session);
+}
+
+// 重設密碼的信：Email 沒註冊時 Supabase 也回成功，不會透露哪些 Email 有帳號
+async function sendPasswordReset(email, button) {
+  setBusy(button, true);
+  const { error } = await supabaseClient.auth.resetPasswordForEmail(email, { redirectTo: appUrl() });
+  setBusy(button, false);
+  return error;
+}
+
+function setRecoveryPending(pending) {
+  authState.recovery = pending;
+  if (pending) sessionStorage.setItem("habitly-recovery", "1");
+  else sessionStorage.removeItem("habitly-recovery");
+}
+
+// 開機：處理信件或第三方登入帶回來的結果，再決定顯示哪個畫面
+async function bootSupabaseAuth() {
+  showAuthPanel("loading");
+  const providerSettingsReady = loadAuthProviderSettings();
+  let linkProblem = "";
+  // 自訂信件範本用 token_hash 連結時，要自己拿去換登入
+  if (authRedirect.tokenHash && EMAIL_OTP_TYPES.includes(authRedirect.type)) {
+    const { error } = await supabaseClient.auth.verifyOtp({ token_hash: authRedirect.tokenHash, type: authRedirect.type });
+    if (error) linkProblem = authErrorMessage(error, "這個信件連結沒辦法使用，請重新寄一次。");
+  }
+  const { data, error } = await supabaseClient.auth.getSession();
+  clearAuthRedirectFromUrl();
+  const redirectProblem = linkProblem || describeRedirectError(authRedirect);
+  if (redirectProblem) showToast(redirectProblem, "error");
+  else if (/confirmation link accepted/i.test(authRedirect.message)) showToast("已確認這個信箱，請再到另一個信箱點確認連結，Email 才會更新。");
+  if (error || !data.session) {
+    // 第三方登入按鈕要等知道後台開了哪些，才不會出現又消失
+    await Promise.race([providerSettingsReady, new Promise((resolve) => setTimeout(resolve, 1500))]);
+    if (authState.recovery) {
+      setRecoveryPending(false);
+      showAuthPanel("forgot");
+      if (!redirectProblem) showToast("重設密碼的連結已經失效，請重新寄一次。", "error");
+      return;
+    }
+    showAuthPanel("login");
+    if (error) showToast(authErrorMessage(error, "無法取得登入狀態，請重新登入。"), "error");
+    return;
+  }
+  await continueWithSession(data.session);
+}
+
+// 拿到登入後：需要時先做兩步驟驗證，從重設密碼的信回來就先設新密碼，最後才進 App
+async function continueWithSession(session) {
+  // 從重設密碼的信回來時，PASSWORD_RECOVERY 事件會晚一步才發出，先等它
+  await nextTask();
+  authState.user = session.user;
+  const { data: aal, error } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (error) {
+    await signOutToLogin(authErrorMessage(error, "無法確認登入狀態，請重新登入。"));
+    return;
+  }
+  if (aal.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
+    await startMfaChallenge();
+    return;
+  }
+  if (authState.recovery) {
+    showAuthPanel("recovery");
+    return;
+  }
+  await enterApp(session.user);
+}
+
+async function startMfaChallenge() {
+  showAuthPanel("loading");
+  const { data, error } = await supabaseClient.auth.mfa.listFactors();
+  const factors = data?.totp || [];
+  if (error || !factors.length) {
+    await signOutToLogin(authErrorMessage(error, "找不到這個帳號的驗證器，請重新登入。"));
+    return;
+  }
+  authState.mfaFactors = factors;
+  document.getElementById("mfa-factor").innerHTML = factors.map((factor) => `<option value="${escapeHtml(factor.id)}">${escapeHtml(factor.friendly_name || "驗證器")}</option>`).join("");
+  document.getElementById("mfa-factor-field").classList.toggle("hidden", factors.length < 2);
+  document.getElementById("mfa-code").value = "";
+  showAuthPanel("mfa", {
+    subtitle: authState.recovery ? "這個帳號開啟了兩步驟驗證。設定新密碼前，請先輸入驗證器 App 的 6 位數驗證碼。" : undefined
+  });
+}
+
+async function enterApp(user) {
+  showAuthPanel("loading");
+  try {
+    if (!(await loadRemoteData(user))) {
+      await prepareNewProfile(user);
+      return;
+    }
+    localStorage.removeItem("habitly-local-import");
+    finishRemoteLogin(user);
+    showLoginNotices(user);
+  } catch (error) {
+    showAuthPanel("login");
+    setAuthError("login-error", error.message || "無法讀取帳號資料，請再試一次。");
   }
 }
 
-async function signInWithSupabase(handle, password) {
-  const { data, error } = await supabaseClient.auth.signInWithPassword({ email: remoteEmail(handle), password });
-  if (error || !data.user) {
-    const legacyAccount = authAccounts[handle];
-    if (legacyAccount?.password === password && legacyAccount.data) {
-      const migration = await supabaseClient.auth.signUp({ email: remoteEmail(handle), password });
-      if (!migration.error && migration.data.user) {
-        Object.keys(appData).forEach((key) => delete appData[key]);
-        Object.assign(appData, JSON.parse(JSON.stringify(legacyAccount.data)));
-        appData.user = { ...appData.user, handle, id: migration.data.user.id };
-        supabaseUser = migration.data.user;
-        await saveRemoteData();
-        finishRemoteLogin(migration.data.user);
-        return;
+// 新帳號（剛註冊、第一次用 Google / Facebook 登入）：還沒有個人檔案
+async function prepareNewProfile(user) {
+  authState.user = user;
+  const meta = user.user_metadata || {};
+  const localImport = readLocalImport(user);
+  const name = String(meta.name || meta.full_name || localImport?.data?.user?.name || "").trim().slice(0, 20);
+  const chosenHandle = cleanHandle(meta.handle || localImport?.handle || "");
+  // 註冊時已經填好暱稱和 ID：ID 沒被別人搶走就直接建立
+  if (name && HANDLE_PATTERN.test(chosenHandle)) {
+    if (await handleAvailable(chosenHandle, user.id)) {
+      try {
+        await createRemoteProfile(user, { name, handle: chosenHandle });
+      } catch (error) {
+        showOnboarding(user, { name, handle: chosenHandle, error: error.message });
       }
+      return;
     }
-    setAuthError("login-error", error?.message || "使用者 ID 或密碼錯誤。");
+    showOnboarding(user, { name, handle: chosenHandle, error: `@${chosenHandle} 已經有人用了，請換一個使用者 ID。` });
     return;
   }
-  try {
-    await loadRemoteData(data.user);
-    finishRemoteLogin(data.user);
-  } catch (loadError) {
-    setAuthError("login-error", loadError.message);
+  showOnboarding(user, { name, handle: chosenHandle || suggestHandle(user.email) });
+}
+function suggestHandle(email) {
+  return String(email || "").split("@")[0].toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 30);
+}
+function showOnboarding(user, { name = "", handle = "", error = "" } = {}) {
+  authState.user = user;
+  document.getElementById("onboarding-name").value = name;
+  document.getElementById("onboarding-handle").value = handle;
+  showAuthPanel("onboarding");
+  if (error) setAuthError("onboarding-error", error, document.getElementById("onboarding-handle"));
+}
+// 使用者 ID 不能和別人重複（查不到時先放行，交給之後的好友功能處理）
+async function handleAvailable(handle, userId) {
+  const { data, error } = await supabaseClient.rpc("find_habitly_user", { target_handle: handle });
+  if (error) {
+    console.warn("無法檢查使用者 ID 是否重複：", error.message);
+    return true;
   }
+  return !data || data === userId;
+}
+async function createRemoteProfile(user, { name, handle }) {
+  const localImport = readLocalImport(user);
+  const source = localImport?.data || initialAppData;
+  Object.keys(appData).forEach((key) => delete appData[key]);
+  Object.assign(appData, JSON.parse(JSON.stringify(source)));
+  appData.user = { ...initialAppData.user, ...(source.user || {}), name, handle, id: user.id };
+  appData.settings = { ...initialAppData.settings, ...(appData.settings || {}) };
+  supabaseUser = user;
+  await saveRemoteData();
+  // 存檔失敗時不會丟出錯誤，只會留著「還沒同步」的標記：這時不要進 App，留在建立個人檔案的畫面重試
+  if (syncPending) {
+    setSyncPending(false);
+    showSyncProblem(false);
+    supabaseUser = null;
+    throw new Error("無法建立帳號資料，請檢查網路後再試一次。");
+  }
+  localStorage.removeItem("habitly-local-import");
+  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  safeSetItem("habitly-profile", JSON.stringify(appData.user));
+  finishRemoteLogin(user);
+  showToast(localImport ? "已把這台裝置上的習慣和紀錄帶進雲端帳號" : `歡迎加入 Habitly，${name}！`, "success");
+  showLoginNotices(user);
+}
+
+// 進 App 後的提示：Email 改好了、第三方帳號連結成功…
+function showLoginNotices(user) {
+  if (authRedirect.type === "email_change" && !describeRedirectError(authRedirect)) showToast(`Email 已更新為 ${user.email}，之後請用它登入。`, "success");
+  const pendingLink = sessionStorage.getItem("habitly-pending-link");
+  if (!pendingLink) return;
+  sessionStorage.removeItem("habitly-pending-link");
+  const linked = (user.identities || []).some((identity) => identity.provider === pendingLink);
+  if (linked && !describeRedirectError(authRedirect)) showToast(`已連結 ${OAUTH_PROVIDERS[pendingLink] || pendingLink} 帳號，之後也可以用它登入。`, "success");
+}
+
+// 還沒進 App 時登出（兩步驟驗證、設定新密碼、建立個人檔案時按取消）：只登出這台裝置
+async function signOutToLogin(message) {
+  if (supabaseEnabled) {
+    const { error } = await supabaseClient.auth.signOut({ scope: "local" });
+    if (error) console.warn("登出失敗：", error.message);
+  }
+  setRecoveryPending(false);
+  authState.user = null;
+  localStorage.removeItem("habitly-local-import");
+  showAuthPanel("login");
+  if (message) showToast(message, "error");
 }
 
 let supabaseUser = null;
@@ -666,19 +1275,13 @@ let supabaseUser = null;
 const groupState = { byId: new Map(), loaded: false, error: "" };
 const groupSyncTimers = new Map();
 if (supabaseEnabled) {
-  supabaseClient.auth.getSession().then(async ({ data, error }) => {
-    if (error) {
-      setAuthError("login-error", `無法取得登入狀態：${error.message}`);
-      return;
-    }
-    if (!data.session) return;
-    try {
-      await loadRemoteData(data.session.user);
-      finishRemoteLogin(data.session.user);
-    } catch (loadError) {
-      setAuthError("login-error", loadError.message);
-    }
+  supabaseClient.auth.onAuthStateChange((event) => {
+    // 不論信件連結是哪一種格式，從重設密碼的信回來都會收到這個事件（這裡不能再呼叫 Supabase，只記下來）
+    if (event === "PASSWORD_RECOVERY") setRecoveryPending(true);
   });
+  bootSupabaseAuth();
+} else {
+  showAuthPanel("login");
 }
 
 const views = document.querySelectorAll(".view");
@@ -1981,7 +2584,7 @@ document.getElementById("save-profile").addEventListener("click", () => {
         return;
       }
       supabaseClient.auth.updateUser({ password: newPasswordInput.value }).then(({ error }) => {
-        if (error) showToast(`密碼更新失敗：${error.message}`, "error");
+        if (error) showToast(authErrorMessage(error, "密碼更新失敗，請稍後再試。"), "error");
         else showToast("密碼已更新", "success");
       });
     } else if (currentPasswordInput.value !== account.password) {
@@ -2730,6 +3333,7 @@ function openSettings() {
   document.getElementById("setting-private").checked = settings.private;
   document.getElementById("setting-social-alerts").checked = Boolean(settings.socialAlerts) && browserNotificationsAllowed();
   settingsModal.classList.add("open");
+  refreshAccountSecurity();
 }
 document.getElementById("open-settings").addEventListener("click", openSettings);
 document.getElementById("mobile-settings").addEventListener("click", openSettings);
@@ -2778,6 +3382,284 @@ document.getElementById("reset-account").addEventListener("click", () => {
   applyProfile();
   settingsModal.classList.remove("open");
   showToast("已清除習慣與打卡紀錄", "success");
+});
+
+// ───────────── 設定：帳號與安全（雲端帳號才有） ─────────────
+const accountSecurity = { user: null };
+const emailModal = document.getElementById("email-modal");
+const mfaModal = document.getElementById("mfa-modal");
+const mfaEnrollState = { factorId: null, secret: "" };
+function verifiedTotpFactors(user) {
+  return (user?.factors || []).filter((factor) => factor.factor_type === "totp" && factor.status === "verified");
+}
+function accountHasRealEmail(user) {
+  return Boolean(user?.email) && !isLegacyEmail(user.email);
+}
+async function refreshAccountSecurity() {
+  if (!supabaseEnabled || !supabaseUser) return;
+  if (!accountSecurity.user) {
+    ["account-email-status", "account-mfa-status"].forEach((id) => { document.getElementById(id).textContent = "載入中…"; });
+    document.querySelectorAll("[data-provider-status]").forEach((node) => { node.textContent = "載入中…"; });
+  }
+  const { data, error } = await supabaseClient.auth.getUser();
+  if (error || !data?.user) {
+    if (!accountSecurity.user) {
+      ["account-email-status", "account-mfa-status"].forEach((id) => { document.getElementById(id).textContent = "無法載入，請稍後再試"; });
+      document.querySelectorAll("[data-provider-status]").forEach((node) => { node.textContent = "無法載入"; });
+    }
+    return;
+  }
+  accountSecurity.user = data.user;
+  renderAccountSecurity();
+}
+function renderAccountSecurity() {
+  const user = accountSecurity.user;
+  if (!user) return;
+  const hasEmail = accountHasRealEmail(user);
+  const emailStatus = document.getElementById("account-email-status");
+  emailStatus.textContent = hasEmail ? user.email : "還沒設定，找回密碼需要 Email";
+  if (user.new_email) emailStatus.textContent += `（等待確認：${user.new_email}）`;
+  emailStatus.classList.toggle("status-warn", !hasEmail);
+  document.getElementById("open-email-modal").textContent = hasEmail ? "更改" : "設定";
+  const factors = verifiedTotpFactors(user);
+  const mfaStatus = document.getElementById("account-mfa-status");
+  mfaStatus.textContent = factors.length ? `已開啟 · ${factors.length} 個驗證器` : "未開啟";
+  mfaStatus.classList.toggle("status-on", factors.length > 0);
+  document.getElementById("open-mfa-modal").textContent = factors.length ? "管理" : "開啟";
+  Object.keys(OAUTH_PROVIDERS).forEach((provider) => {
+    const identity = (user.identities || []).find((item) => item.provider === provider);
+    const status = document.querySelector(`[data-provider-status="${provider}"]`);
+    const button = document.querySelector(`[data-link-provider="${provider}"]`);
+    const email = identity?.identity_data?.email;
+    status.textContent = identity ? `已連結${email ? ` · ${email}` : ""}` : "未連結";
+    status.classList.toggle("status-on", Boolean(identity));
+    if (!button.classList.contains("is-busy")) button.textContent = identity ? "解除連結" : "連結";
+  });
+}
+
+function openEmailModal() {
+  const user = accountSecurity.user;
+  if (!user) return showToast("帳號資料還在載入，請稍等一下。");
+  const hasEmail = accountHasRealEmail(user);
+  document.getElementById("email-modal-title").textContent = hasEmail ? "更改 Email" : "設定 Email";
+  document.getElementById("email-modal-help").textContent = hasEmail
+    ? "找回密碼的信會寄到新的 Email，之後登入也要改用新的 Email。"
+    : "設定之後，忘記密碼時就能用這個 Email 收重設連結。完成後請改用 Email 登入，原本的使用者 ID 就不能再拿來登入了。";
+  const pending = document.getElementById("email-pending-note");
+  pending.textContent = user.new_email ? `確認信已寄到 ${user.new_email}，點信裡的連結後才會生效。` : "";
+  pending.classList.toggle("hidden", !user.new_email);
+  document.getElementById("account-email-input").value = user.new_email || "";
+  emailModal.classList.add("open");
+  if (canAutoFocus()) document.getElementById("account-email-input").focus({ preventScroll: true });
+}
+document.getElementById("open-email-modal").addEventListener("click", openEmailModal);
+document.getElementById("close-email-modal").addEventListener("click", () => emailModal.classList.remove("open"));
+document.getElementById("account-email-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") document.getElementById("save-account-email").click();
+});
+document.getElementById("save-account-email").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const input = document.getElementById("account-email-input");
+  const email = input.value.trim().toLowerCase();
+  const fail = (message) => {
+    showToast(message, "error");
+    shakeElement(input);
+    input.focus();
+  };
+  if (!EMAIL_PATTERN.test(email)) return fail("請輸入正確的 Email。");
+  if (isLegacyEmail(email)) return fail("這個 Email 收不到信，請換一個你自己的 Email。");
+  if (email === String(accountSecurity.user?.email || "").toLowerCase()) return fail("這就是你目前的 Email。");
+  setBusy(button, true);
+  const { data, error } = await supabaseClient.auth.updateUser({ email }, { emailRedirectTo: appUrl() });
+  setBusy(button, false);
+  if (error) return fail(authErrorMessage(error, "Email 更新失敗，請稍後再試。"));
+  if (data?.user) accountSecurity.user = data.user;
+  renderAccountSecurity();
+  emailModal.classList.remove("open");
+  // 後台關掉「確認 Email」時會直接生效；開著的話要先點信裡的連結
+  if (String(data?.user?.email || "").toLowerCase() === email) showToast(`Email 已更新為 ${email}，之後請用它登入。`, "success");
+  else showToast(`確認信已寄到 ${email}，點信裡的連結後就會生效。`, "success");
+});
+
+function formatFactorDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} 加入`;
+}
+function renderMfaOverview() {
+  const factors = verifiedTotpFactors(accountSecurity.user);
+  document.getElementById("mfa-overview-help").textContent = factors.length
+    ? "登入時輸入下面任何一個驗證器的驗證碼都可以。建議再加一個備用驗證器（例如另一支手機或密碼管理工具），手機不見時才不會被鎖在帳號外面。"
+    : "開啟後，登入時除了密碼，還要輸入驗證器 App 產生的 6 位數驗證碼。就算密碼外洩，別人也登不進你的帳號。";
+  document.getElementById("mfa-factor-list").innerHTML = factors.map((factor) => `
+    <div class="factor-item">
+      <div><strong>${escapeHtml(factor.friendly_name || "驗證器")}</strong><span>${escapeHtml(formatFactorDate(factor.created_at))}</span></div>
+      <button class="text-danger-btn" type="button" data-remove-factor="${escapeHtml(factor.id)}">移除</button>
+    </div>`).join("");
+  const startButton = document.getElementById("start-mfa-enroll");
+  startButton.textContent = factors.length ? "新增備用驗證器" : "開始設定";
+  startButton.classList.toggle("hidden", factors.length >= 10);
+  document.getElementById("mfa-overview").classList.remove("hidden");
+  document.getElementById("mfa-enroll").classList.add("hidden");
+}
+// Supabase 給的 QR code 是沒編碼的 SVG，裡面的 # 之類的字元要編碼後才能放進 <img>
+function totpQrSrc(qrCode) {
+  const raw = String(qrCode || "");
+  const svg = raw.replace(/^data:image\/svg\+xml;[^,]*,/, "");
+  return /^\s*(<\?xml|<svg)/i.test(svg) ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : raw;
+}
+function showMfaEnroll(factor) {
+  mfaEnrollState.factorId = factor.id;
+  mfaEnrollState.secret = factor.totp?.secret || "";
+  document.getElementById("mfa-qr").src = totpQrSrc(factor.totp?.qr_code);
+  document.getElementById("mfa-secret").textContent = mfaEnrollState.secret.replace(/(.{4})/g, "$1 ").trim();
+  const openApp = document.getElementById("mfa-open-app");
+  openApp.href = factor.totp?.uri || "#";
+  // 手機上可以直接用 otpauth 連結打開驗證器，不用掃自己的螢幕
+  openApp.classList.toggle("hidden", !factor.totp?.uri || !coarsePointer());
+  document.querySelector(".mfa-manual").open = false;
+  document.getElementById("mfa-enroll-code").value = "";
+  document.getElementById("mfa-overview").classList.add("hidden");
+  const enroll = document.getElementById("mfa-enroll");
+  enroll.classList.remove("hidden");
+  slideIn(enroll, { dy: 8 });
+  if (canAutoFocus()) document.getElementById("mfa-enroll-code").focus({ preventScroll: true });
+}
+// 設定到一半就取消或關掉視窗：把還沒驗證的驗證器刪掉，不留在帳號裡
+async function discardPendingEnrollment() {
+  const factorId = mfaEnrollState.factorId;
+  mfaEnrollState.factorId = null;
+  mfaEnrollState.secret = "";
+  if (!factorId) return;
+  const { error } = await supabaseClient.auth.mfa.unenroll({ factorId });
+  if (error) console.warn("無法刪除沒有完成設定的驗證器：", error.message);
+}
+document.getElementById("open-mfa-modal").addEventListener("click", () => {
+  if (!accountSecurity.user) return showToast("帳號資料還在載入，請稍等一下。");
+  renderMfaOverview();
+  mfaModal.classList.add("open");
+});
+document.getElementById("close-mfa-modal").addEventListener("click", () => {
+  discardPendingEnrollment();
+  mfaModal.classList.remove("open");
+});
+document.getElementById("cancel-mfa-enroll").addEventListener("click", () => {
+  discardPendingEnrollment();
+  renderMfaOverview();
+});
+document.getElementById("start-mfa-enroll").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  setBusy(button, true);
+  try {
+    // 上次沒完成的設定先清掉，免得一直累積
+    const { data: list } = await supabaseClient.auth.mfa.listFactors();
+    for (const factor of (list?.all || []).filter((item) => item.factor_type === "totp" && item.status !== "verified")) {
+      await supabaseClient.auth.mfa.unenroll({ factorId: factor.id });
+    }
+    const enroll = (friendlyName) => supabaseClient.auth.mfa.enroll({ factorType: "totp", issuer: "Habitly", friendlyName });
+    let result = await enroll(`驗證器 ${verifiedTotpFactors(accountSecurity.user).length + 1}`);
+    if (result.error?.code === "mfa_factor_name_conflict") result = await enroll(`驗證器 ${Date.now().toString(36).slice(-4).toUpperCase()}`);
+    if (result.error) throw result.error;
+    showMfaEnroll(result.data);
+  } catch (error) {
+    showToast(authErrorMessage(error, "沒辦法開始設定兩步驟驗證，請稍後再試。"), "error");
+  } finally {
+    setBusy(button, false);
+  }
+});
+document.getElementById("copy-mfa-secret").addEventListener("click", () => {
+  if (!mfaEnrollState.secret) return;
+  if (!navigator.clipboard?.writeText) return showToast("這個瀏覽器不能自動複製，請手動選取金鑰。", "error");
+  navigator.clipboard.writeText(mfaEnrollState.secret)
+    .then(() => showToast("已複製金鑰", "success"))
+    .catch(() => showToast("沒辦法複製，請手動選取金鑰。", "error"));
+});
+document.getElementById("mfa-enroll-code").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") document.getElementById("confirm-mfa-enroll").click();
+});
+document.getElementById("confirm-mfa-enroll").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const input = document.getElementById("mfa-enroll-code");
+  const code = input.value.replace(/\D/g, "");
+  if (code.length !== 6) {
+    showToast("請輸入驗證器顯示的 6 位數驗證碼。", "error");
+    shakeElement(input);
+    input.focus();
+    return;
+  }
+  setBusy(button, true);
+  const { error } = await supabaseClient.auth.mfa.challengeAndVerify({ factorId: mfaEnrollState.factorId, code });
+  if (error) {
+    setBusy(button, false);
+    input.value = "";
+    showToast(authErrorMessage(error, "驗證失敗，請再試一次。"), "error");
+    shakeElement(input);
+    input.focus();
+    return;
+  }
+  mfaEnrollState.factorId = null;
+  mfaEnrollState.secret = "";
+  await refreshAccountSecurity();
+  setBusy(button, false);
+  renderMfaOverview();
+  showToast("已開啟兩步驟驗證，下次登入時要輸入驗證碼。", "success");
+});
+document.getElementById("mfa-factor-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-remove-factor]");
+  if (!button) return;
+  const factors = verifiedTotpFactors(accountSecurity.user);
+  const factor = factors.find((item) => item.id === button.dataset.removeFactor);
+  if (!factor) return;
+  const name = factor.friendly_name || "驗證器";
+  const last = factors.length === 1;
+  const question = last
+    ? `確定要移除「${name}」嗎？這是最後一個驗證器，移除後就會關閉兩步驟驗證。`
+    : `確定要移除「${name}」嗎？之後就不能再用它的驗證碼登入。`;
+  if (!window.confirm(question)) return;
+  setBusy(button, true);
+  const { error } = await supabaseClient.auth.mfa.unenroll({ factorId: factor.id });
+  if (error) {
+    setBusy(button, false);
+    return showToast(authErrorMessage(error, "移除失敗，請稍後再試。"), "error");
+  }
+  await refreshAccountSecurity();
+  renderMfaOverview();
+  showToast(last ? "已關閉兩步驟驗證" : `已移除「${name}」`, "success");
+});
+
+// Google、Facebook：連結後可以用它登入同一個帳號；解除前至少要留一種登入方式
+document.querySelectorAll("[data-link-provider]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    const provider = button.dataset.linkProvider;
+    const label = OAUTH_PROVIDERS[provider];
+    const user = accountSecurity.user;
+    if (!user) return showToast("帳號資料還在載入，請稍等一下。");
+    const identity = (user.identities || []).find((item) => item.provider === provider);
+    if (identity) {
+      if ((user.identities || []).length < 2) return showToast(`${label} 是你目前唯一的登入方式，不能解除連結。`, "error");
+      if (!window.confirm(`確定要解除 ${label} 連結嗎？之後就不能用 ${label} 登入這個帳號。`)) return;
+      setBusy(button, true);
+      const { error } = await supabaseClient.auth.unlinkIdentity(identity);
+      setBusy(button, false);
+      if (error) return showToast(authErrorMessage(error, "解除連結失敗，請稍後再試。"), "error");
+      await refreshAccountSecurity();
+      showToast(`已解除 ${label} 連結`, "success");
+      return;
+    }
+    setBusy(button, true);
+    // 等一下會跳到 Google / Facebook，還沒存的變更先寫完
+    try {
+      await flushPersist();
+    } catch (error) {
+      console.error("連結前存檔失敗：", error);
+    }
+    sessionStorage.setItem("habitly-pending-link", provider);
+    const { error } = await supabaseClient.auth.linkIdentity({ provider, options: { redirectTo: appUrl() } });
+    if (error) {
+      sessionStorage.removeItem("habitly-pending-link");
+      setBusy(button, false);
+      showToast(authErrorMessage(error, `沒辦法連結 ${label}，請稍後再試。`), "error");
+    }
+  });
 });
 
 const friendModal = document.getElementById("friend-modal");
@@ -4000,6 +4882,10 @@ document.getElementById("logout").addEventListener("click", async () => {
   } catch (error) {
     console.error("登出前存檔失敗：", error);
   }
+  // 搬本機資料、連結第三方帳號、重設密碼到一半的紀錄也一起清掉
+  localStorage.removeItem("habitly-local-import");
+  sessionStorage.removeItem("habitly-pending-link");
+  sessionStorage.removeItem("habitly-recovery");
   if (supabaseEnabled) {
     // 還有變更沒傳上雲端（例如離線）：再試一次，還是不行就先問過再登出
     if (syncPending && supabaseUser) {
@@ -4008,7 +4894,7 @@ document.getElementById("logout").addEventListener("click", async () => {
     }
     supabaseClient.auth.signOut().then(({ error }) => {
       if (error) {
-        showToast(`登出失敗：${error.message}`, "error");
+        showToast(authErrorMessage(error, "登出失敗，請稍後再試。"), "error");
         return;
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
