@@ -74,8 +74,6 @@ if (appData.schemaVersion !== initialAppData.schemaVersion) {
 }
 appData.user = readObject("habitly-profile", { ...initialAppData.user, ...appData.user });
 appData.settings = readObject("habitly-settings", initialAppData.settings);
-if (!localStorage.getItem("habitly-schedule")) safeSetItem("habitly-schedule", "{}");
-if (!localStorage.getItem("habitly-schedule-times")) safeSetItem("habitly-schedule-times", "{}");
 safeSetItem("habitly-app-data", JSON.stringify(appData));
 
 const authScreen = document.getElementById("auth-screen");
@@ -100,8 +98,6 @@ if (!supabaseEnabled && sessionHandle && authAccounts[sessionHandle]?.data) {
     safeSetItem("habitly-accounts", JSON.stringify(authAccounts));
   }
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
-  safeSetItem("habitly-schedule", JSON.stringify(Object.fromEntries(Object.entries(appData.schedule).map(([key, items]) => [key, (Array.isArray(items) ? items : [items]).map((item) => item.title)]))));
-  safeSetItem("habitly-schedule-times", JSON.stringify(Object.fromEntries(Object.entries(appData.schedule).map(([key, items]) => [key, (Array.isArray(items) ? items : [items]).map((item) => item.time)]))));
   safeSetItem("habitly-app-data", JSON.stringify(appData));
 }
 document.body.classList.toggle("authenticated", Boolean(sessionHandle && authAccounts[sessionHandle]));
@@ -162,8 +158,6 @@ document.getElementById("login-form").addEventListener("submit", (event) => {
 function persistCurrentData() {
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   safeSetItem("habitly-settings", JSON.stringify(appData.settings));
-  safeSetItem("habitly-schedule", JSON.stringify(Object.fromEntries(Object.entries(appData.schedule).map(([key, items]) => [key, (Array.isArray(items) ? items : [items]).map((item) => item.title)]))));
-  safeSetItem("habitly-schedule-times", JSON.stringify(Object.fromEntries(Object.entries(appData.schedule).map(([key, items]) => [key, (Array.isArray(items) ? items : [items]).map((item) => item.time)]))));
   safeSetItem("habitly-app-data", JSON.stringify(appData));
   if (sessionHandle && authAccounts[sessionHandle]) {
     authAccounts[sessionHandle].data = JSON.parse(JSON.stringify(appData));
@@ -205,19 +199,12 @@ function finishRemoteLogin(user) {
   supabaseUser = user;
   sessionHandle = appData.user.handle;
   Object.assign(profile, appData.user);
-  Object.keys(events).forEach((key) => delete events[key]);
-  Object.keys(scheduleTimes).forEach((key) => delete scheduleTimes[key]);
-  Object.entries(appData.schedule || {}).forEach(([key, schedules]) => {
-    const items = Array.isArray(schedules) ? schedules : [schedules];
-    events[key] = items.map((schedule) => schedule.title);
-    scheduleTimes[key] = items.map((schedule) => schedule.time);
-  });
+  normalizeHabitData();
   document.body.classList.add("authenticated");
   Object.assign(settings, appData.settings || {});
   safeSetItem("habitly-settings", JSON.stringify(settings));
   applyTheme();
   applyLanguage();
-  markMissedSchedules();
   renderHabitViews();
   renderCalendar();
   applyProfile();
@@ -334,15 +321,17 @@ function openReflection(habit, item, check) {
 function openRecordEditor(record) {
   reflectionHabit = record;
   const log = (record.habit.logs || []).find((item) => item.date === record.date);
-  document.getElementById("reflection-title").textContent = `${record.habit.name} · ${record.date}`;
+  const isToday = record.date === currentDateKey();
+  document.getElementById("reflection-title").textContent = `${record.habit.name} · ${formatDayTitle(record.date)}`;
   document.getElementById("reflection-status").value = log?.status || (record.date === dateKey(new Date()) ? "in-progress" : "missed");
   document.getElementById("reflection-note").value = log?.note || "";
   document.getElementById("reflection-media").value = "";
   reflectionMedia = [...(log?.media || (log?.photo ? [{ type: "image", data: log.photo }] : []))];
   // 已經完成過的紀錄不再重複分享；登入雲端帳號時預設勾選分享
   const shareToggle = document.getElementById("reflection-share");
-  shareToggle.checked = Boolean(supabaseEnabled && supabaseUser) && log?.status !== "completed";
-  shareToggle.closest(".share-toggle").classList.toggle("hidden", !(supabaseEnabled && supabaseUser) || log?.status === "completed");
+  const canShare = Boolean(supabaseEnabled && supabaseUser) && log?.status !== "completed" && isToday;
+  shareToggle.checked = canShare;
+  shareToggle.closest(".share-toggle").classList.toggle("hidden", !canShare);
   const groupHint = document.getElementById("reflection-group-hint");
   const sharedHabit = Boolean(record.habit.groupId && supabaseEnabled && supabaseUser);
   groupHint.classList.toggle("hidden", !sharedHabit);
@@ -437,6 +426,7 @@ document.getElementById("save-reflection").addEventListener("click", () => {
     updateWeeklyCompletionRate();
     renderHabitViews();
     renderHabitDetails();
+    renderCalendar();
     reflectionHabit = null;
     reflectionModal.classList.remove("open");
   };
@@ -514,6 +504,9 @@ document.getElementById("create-habit").addEventListener("click", () => {
   const habit = {
     id: `habit-${Date.now()}`,
     name,
+    symbol: createPickers.symbol(),
+    icon: createPickers.color(),
+    createdAt: currentDateKey(),
     time: timeType === "all-day" ? "整天" : `${startTime}-${endTime}`,
     timeType,
     startTime: timeType === "all-day" ? null : startTime,
@@ -522,12 +515,9 @@ document.getElementById("create-habit").addEventListener("click", () => {
     frequencyType,
     weekdays,
     customFrequency,
-    icon: "purple",
     done: false
   };
   appData.habits.push(habit);
-  if (frequencyType !== "custom") createAutomaticSchedules(habit);
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
   persistCurrentData();
   renderHabitViews();
   renderCalendar();
@@ -536,307 +526,405 @@ document.getElementById("create-habit").addEventListener("click", () => {
   document.getElementById("habit-custom-frequency").value = "";
   document.getElementById("habit-frequency-type").value = "daily";
   habitFrequencyType.dispatchEvent(new Event("change"));
-  habitTimeType.value = "range";
+  habitTimeType.value = "all-day";
+  createPickers.set("✦", "purple");
   habitStartTime.value = "08:00";
   habitEndTime.value = "09:00";
   updateHabitTimeFields();
   habitWeekdayOptions.querySelectorAll("input").forEach((input) => { input.checked = false; });
 });
 
+// ───────────── 日程：依習慣的頻率算出每天要做什麼 ─────────────
+// 不再預先存好幾個月的日程：每天要不要做，直接看習慣的頻率。
+// appData.schedule 只存「這天加做」的紀錄，habit.skips 存「這天跳過」的日期。
 const calendarGrid = document.getElementById("calendar-grid");
-const storedEvents = JSON.parse(localStorage.getItem("habitly-schedule") || "{}");
-const scheduleTimes = JSON.parse(localStorage.getItem("habitly-schedule-times") || "{}");
-const events = Object.keys(storedEvents).some((key) => key.length === 2)
-  ? Object.fromEntries(Object.entries(storedEvents).map(([day, title]) => [`2024-10-${day.padStart(2, "0")}`, title]))
-  : storedEvents;
-Object.keys(appData.schedule).forEach((key) => {
-  appData.schedule[key] = (Array.isArray(appData.schedule[key]) ? appData.schedule[key] : [appData.schedule[key]]).map((schedule, index) => ({
-    ...schedule,
-    id: schedule.id || `schedule-${key}-${index}`
-  }));
-});
-Object.keys(events).forEach((key) => {
-  events[key] = Array.isArray(events[key]) ? events[key] : [events[key]];
-});
-Object.keys(scheduleTimes).forEach((key) => {
-  scheduleTimes[key] = Array.isArray(scheduleTimes[key]) ? scheduleTimes[key] : [scheduleTimes[key]];
-});
-Object.entries(appData.schedule).forEach(([key, schedules]) => {
-  events[key] = schedules.map((schedule) => schedule.title);
-  scheduleTimes[key] = schedules.map((schedule) => schedule.time);
-});
+const dayPanel = document.getElementById("day-panel");
+const scheduleModal = document.getElementById("schedule-modal");
+const dateKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const weekdayNames = ["日", "一", "二", "三", "四", "五", "六"];
+const HABIT_SYMBOLS = ["✦", "🏃", "🚶", "🚴", "🏊", "🧘", "💪", "📖", "✍️", "🧠", "💧", "🥗", "🍎", "😴", "🌙", "☀️", "🧹", "💊", "🎸", "🎨", "💻", "💰", "🌱", "🙏"];
+const HABIT_COLORS = [["purple", "紫色"], ["mint", "綠色"], ["blue", "藍色"], ["orange", "橘色"]];
 let calendarDate = new Date();
 calendarDate.setDate(1);
-let selectedScheduleDate = null;
-let editingScheduleDate = null;
-let editingScheduleId = null;
-const dateKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-function createAutomaticSchedules(habit) {
-  const start = new Date();
-  const isDaily = habit.frequencyType === "daily" || habit.frequency === "每日" || habit.frequency === "每天";
-  const isWeekly = habit.frequencyType === "weekly";
-  for (let offset = 0; offset < 90; offset += 1) {
-    const date = new Date(start);
-    date.setHours(0, 0, 0, 0);
-    date.setDate(start.getDate() + offset);
-    const matches = isDaily || (isWeekly && (habit.weekdays || []).includes(date.getDay()));
-    if (!matches) continue;
-    const key = dateKey(date);
-    if (!Array.isArray(appData.schedule[key])) appData.schedule[key] = [];
-    if (appData.schedule[key].some((schedule) => schedule.habitId === habit.id)) continue;
-    events[key] = events[key] || [];
-    scheduleTimes[key] = scheduleTimes[key] || [];
-    events[key].push(habit.name);
-    scheduleTimes[key].push(habit.time);
-    appData.schedule[key].push({
-      id: `schedule-${habit.id}-${key}`,
-      habitId: habit.id,
-      title: habit.name,
-      time: habit.time,
-      timeType: habit.timeType,
-      startTime: habit.startTime,
-      endTime: habit.endTime,
-      note: ""
-    });
-  }
+let selectedCalendarKey = dateKey(new Date());
+let extraModalKey = null;
+
+function currentDateKey() {
+  return dateKey(new Date());
 }
-appData.habits.filter((habit) => habit.frequencyType === "daily" || habit.frequencyType === "weekly" || habit.frequency === "每日" || habit.frequency === "每天")
-  .forEach((habit) => createAutomaticSchedules(habit));
-persistCurrentData();
-function markMissedSchedules() {
-  const today = dateKey(new Date());
-  let changed = false;
-  Object.entries(appData.schedule).forEach(([key, schedules]) => {
-    schedules.forEach((schedule) => {
-      if (key >= today || schedule.status === "completed" || isHabitCompletedOn(appData.habits.find((habit) => habit.id === schedule.habitId), key)) return;
-      if (schedule.status !== "missed") {
-        schedule.status = "missed";
-        changed = true;
-      }
+function keyToDate(key) {
+  return new Date(`${key}T00:00:00`);
+}
+function shiftKey(key, days) {
+  const date = keyToDate(key);
+  date.setDate(date.getDate() + days);
+  return dateKey(date);
+}
+function habitSymbol(habit) {
+  return HABIT_SYMBOLS.includes(habit?.symbol) ? habit.symbol : "✦";
+}
+function habitColor(habit) {
+  return HABIT_COLORS.some(([value]) => value === habit?.icon) ? habit.icon : "purple";
+}
+function formatDayTitle(key) {
+  const date = keyToDate(key);
+  const today = currentDateKey();
+  const prefix = key === today ? "今天 · " : key === shiftKey(today, -1) ? "昨天 · " : key === shiftKey(today, 1) ? "明天 · " : "";
+  return `${prefix}${date.getMonth() + 1} 月 ${date.getDate()} 日 週${weekdayNames[date.getDay()]}`;
+}
+// 頻率改過的話，舊的規則記在 ruleHistory：過去的日子照當時的頻率算，紀錄不會跟著亂掉
+function habitRuleOn(habit, key) {
+  const past = (habit.ruleHistory || []).filter((rule) => key <= rule.until).sort((a, b) => a.until.localeCompare(b.until))[0];
+  return past || habit;
+}
+function ruleDueOn(habit, key) {
+  const rule = habitRuleOn(habit, key);
+  const type = getFrequencyType(rule);
+  if (type === "daily") return true;
+  if (type === "weekly") return (rule.weekdays || []).map(Number).includes(keyToDate(key).getDay());
+  return false;
+}
+function extraEntry(habit, key) {
+  const list = appData.schedule?.[key];
+  return Array.isArray(list) ? list.find((entry) => entry.habitId === habit.id) || null : null;
+}
+function isSkipped(habit, key) {
+  return Array.isArray(habit?.skips) && habit.skips.includes(key);
+}
+function isHabitDueOn(habit, key) {
+  if (!habit || isSkipped(habit, key)) return false;
+  if (extraEntry(habit, key)) return true;
+  return key >= (habit.createdAt || "0000-00-00") && ruleDueOn(habit, key);
+}
+function isCustomHabit(habit) {
+  return getFrequencyType(habit) === "custom";
+}
+function habitsDueOn(key) {
+  return appData.habits.filter((habit) => isHabitDueOn(habit, key));
+}
+function habitTimeText(habit, key = null) {
+  const entry = key ? extraEntry(habit, key) : null;
+  const source = entry?.startTime && entry?.endTime ? entry : habit;
+  if (source.startTime && source.endTime) return `${source.startTime}–${source.endTime}`;
+  if (habit.timeType === "all-day" || !habit.time || ["整天", "全天"].includes(habit.time)) return "整天";
+  return habit.time;
+}
+function habitStartMinutes(habit) {
+  const match = /^(\d{1,2}):(\d{2})/.exec(habit.startTime || (habit.timeType === "all-day" ? "" : habit.time) || "");
+  return match ? Number(match[1]) * 60 + Number(match[2]) : -1;
+}
+function sortByTime(habits) {
+  return [...habits].sort((a, b) => habitStartMinutes(a) - habitStartMinutes(b));
+}
+function completedKeySet(habit) {
+  return new Set((habit.logs || []).filter((log) => log?.date && (log.status || "completed") === "completed").map((log) => log.date));
+}
+function dayStateFor(habit, key, done = completedKeySet(habit)) {
+  if (done.has(key)) return "done";
+  if (isSkipped(habit, key)) return "skipped";
+  if (!isHabitDueOn(habit, key)) return "off";
+  const today = currentDateKey();
+  return key < today ? "missed" : key === today ? "today" : "upcoming";
+}
+// 連續紀錄照頻率算：該做的日子有完成就 +1、沒完成就中斷（今天還沒做不算），不用做的日子跳過
+function habitStats(habit) {
+  const done = completedKeySet(habit);
+  const today = currentDateKey();
+  const earliestLog = [...done].sort()[0];
+  const start = habit.createdAt || today;
+  const floor = earliestLog && earliestLog < start ? earliestLog : start;
+  let current = 0;
+  for (let key = today, guard = 0; key >= floor && guard < 4000; key = shiftKey(key, -1), guard += 1) {
+    if (done.has(key)) current += 1;
+    else if (key !== today && isHabitDueOn(habit, key)) break;
+  }
+  let best = 0;
+  let run = 0;
+  for (let key = floor, guard = 0; key <= today && guard < 4000; key = shiftKey(key, 1), guard += 1) {
+    if (done.has(key)) {
+      run += 1;
+      best = Math.max(best, run);
+    } else if (key !== today && isHabitDueOn(habit, key)) {
+      run = 0;
+    }
+  }
+  let due30 = 0;
+  let done30 = 0;
+  let count30 = 0;
+  for (let offset = 0; offset < 30; offset += 1) {
+    const key = shiftKey(today, -offset);
+    const isDone = done.has(key);
+    if (isDone) count30 += 1;
+    if (isHabitDueOn(habit, key) && (key !== today || isDone)) {
+      due30 += 1;
+      if (isDone) done30 += 1;
+    }
+  }
+  const weekStart = dateKey(getWeekStart(new Date()));
+  const week = [...done].filter((key) => key >= weekStart && key <= today).length;
+  return { done, current, best: Math.max(best, current), total: done.size, rate30: due30 ? Math.round((done30 / due30) * 100) : null, count30, week };
+}
+function streakUnit(habit) {
+  return getFrequencyType(habit) === "daily" ? "天" : "次";
+}
+function nextDueLabel(habit) {
+  const today = currentDateKey();
+  for (let offset = 1; offset <= 120; offset += 1) {
+    const key = shiftKey(today, offset);
+    if (!isHabitDueOn(habit, key)) continue;
+    const date = keyToDate(key);
+    if (offset === 1) return "下次 明天";
+    if (offset < 7) return `下次 週${weekdayNames[date.getDay()]}`;
+    return `下次 ${date.getMonth() + 1}/${date.getDate()}`;
+  }
+  return "還沒安排";
+}
+// 舊版會把每天的日程預先存起來：載入時整理掉照頻率本來就會出現的那些，只留下加做的日子
+function normalizeHabitData() {
+  if (!appData.schedule || typeof appData.schedule !== "object" || Array.isArray(appData.schedule)) appData.schedule = {};
+  if (!Array.isArray(appData.habits)) appData.habits = [];
+  const byId = new Map(appData.habits.map((habit) => [habit.id, habit]));
+  const scheduleKeys = Object.keys(appData.schedule).filter((key) => /^\d{4}-\d{2}-\d{2}$/.test(key)).sort();
+  appData.habits.forEach((habit) => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(habit.createdAt || "")) return;
+    const candidates = [];
+    const stamp = /^habit-(\d{13})$/.exec(habit.id || "");
+    if (stamp) candidates.push(dateKey(new Date(Number(stamp[1]))));
+    (habit.logs || []).forEach((log) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(log?.date || "")) candidates.push(log.date);
     });
+    const firstScheduled = scheduleKeys.find((key) => [].concat(appData.schedule[key]).some((entry) => entry?.habitId === habit.id));
+    if (firstScheduled) candidates.push(firstScheduled);
+    habit.createdAt = candidates.length ? candidates.sort()[0] : currentDateKey();
   });
-  if (changed) persistCurrentData();
+  Object.keys(appData.schedule).forEach((key) => {
+    const seen = new Set();
+    const kept = (/^\d{4}-\d{2}-\d{2}$/.test(key) ? [].concat(appData.schedule[key]) : []).filter((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const habit = byId.get(entry.habitId) || appData.habits.find((item) => item.name === entry.title);
+      if (!habit || seen.has(habit.id)) return false;
+      seen.add(habit.id);
+      entry.habitId = habit.id;
+      const automatic = entry.id === `schedule-${habit.id}-${key}`;
+      return !(automatic && !entry.note && ruleDueOn(habit, key));
+    });
+    if (kept.length) appData.schedule[key] = kept;
+    else delete appData.schedule[key];
+  });
+}
+function setSkipped(habit, key, skipped) {
+  const skips = new Set(habit.skips || []);
+  if (skipped) skips.add(key);
+  else skips.delete(key);
+  if (skips.size) habit.skips = [...skips].sort();
+  else delete habit.skips;
+}
+function removeExtra(habit, key) {
+  const remaining = (appData.schedule[key] || []).filter((entry) => entry.habitId !== habit.id);
+  if (remaining.length) appData.schedule[key] = remaining;
+  else delete appData.schedule[key];
+}
+function addExtra(habit, key) {
+  if (isSkipped(habit, key)) setSkipped(habit, key, false);
+  if (isHabitDueOn(habit, key)) return;
+  const list = appData.schedule[key] || [];
+  list.push({
+    id: `extra-${habit.id}-${key}`,
+    habitId: habit.id,
+    title: habit.name,
+    time: habit.time || "",
+    timeType: habit.timeType || "all-day",
+    startTime: habit.startTime || null,
+    endTime: habit.endTime || null,
+    note: ""
+  });
+  appData.schedule[key] = list;
+}
+function afterScheduleChange() {
+  persistCurrentData();
+  renderHabitViews();
+  renderCalendar();
+  renderHabitDetails();
+}
+
+// 月曆：每個習慣一個小圓點，實心是完成、空心是沒做到
+function calendarItems(key) {
+  const today = currentDateKey();
+  return sortByTime(appData.habits).flatMap((habit) => {
+    const done = isHabitCompletedOn(habit, key);
+    const due = isHabitDueOn(habit, key);
+    if (!done && !due) return [];
+    return [{ habit, due, state: done ? "done" : key < today ? "missed" : key === today ? "today" : "upcoming" }];
+  });
 }
 function renderCalendar() {
-  calendarGrid.innerHTML = "";
+  if (!calendarGrid) return;
   const year = calendarDate.getFullYear();
   const month = calendarDate.getMonth();
   document.getElementById("calendar-title").textContent = `${year} 年 ${month + 1} 月`;
   const firstDay = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const daysInPreviousMonth = new Date(year, month, 0).getDate();
-  const todayKey = dateKey(new Date());
-  for (let index = 0; index < 42; index += 1) {
-    const cell = document.createElement("div");
-    const dayNumber = index - firstDay + 1;
-    let cellDate;
-    if (dayNumber < 1) {
-      cellDate = new Date(year, month - 1, daysInPreviousMonth + dayNumber);
-      cell.className = "calendar-cell muted";
-    } else if (dayNumber > daysInMonth) {
-      cellDate = new Date(year, month + 1, dayNumber - daysInMonth);
-      cell.className = "calendar-cell muted";
-    } else {
-      cellDate = new Date(year, month, dayNumber);
-      cell.className = "calendar-cell";
-    }
-    const key = dateKey(cellDate);
-    cell.dataset.date = key;
-    cell.textContent = cellDate.getDate();
-    if (key === todayKey) cell.classList.add("today");
-    if (!cell.classList.contains("muted")) {
-      if (events[key]?.length) {
-        const event = document.createElement("div");
-        event.className = "calendar-event";
-        event.textContent = `${events[key].length} 個習慣`;
-        cell.appendChild(event);
-      }
-      cell.addEventListener("click", () => openDayScheduleModal(key));
-    }
-    calendarGrid.appendChild(cell);
+  const weeks = Math.ceil((firstDay + daysInMonth) / 7);
+  const today = currentDateKey();
+  const cells = [];
+  for (let index = 0; index < weeks * 7; index += 1) {
+    const date = new Date(year, month, index - firstDay + 1);
+    const key = dateKey(date);
+    const items = calendarItems(key);
+    const due = items.filter((item) => item.due);
+    const allDone = key <= today && due.length > 0 && due.every((item) => item.state === "done");
+    const dots = items.slice(0, 6).map(({ habit, state }) => `<i class="cal-dot hc-${habitColor(habit)} ${state}"></i>`).join("")
+      + (items.length > 6 ? `<em>+${items.length - 6}</em>` : "");
+    const classes = ["calendar-cell", date.getMonth() === month ? "" : "muted", key === today ? "today" : "", key === selectedCalendarKey ? "selected" : "", allDone ? "all-done" : ""].filter(Boolean).join(" ");
+    const label = `${formatDayTitle(key)}${items.length ? `，${items.length} 個習慣` : ""}`;
+    cells.push(`<button class="${classes}" type="button" data-date="${key}" aria-label="${label}" aria-pressed="${key === selectedCalendarKey}"><span class="cell-day">${date.getDate()}</span><span class="cell-dots">${dots}</span></button>`);
   }
+  calendarGrid.innerHTML = cells.join("");
+  renderDayPanel();
 }
-const dayScheduleModal = document.getElementById("day-schedule-modal");
-let selectedDayScheduleDate = null;
-function updateScheduleTimeOptions(habit, selectedTime = "") {
-  const startInput = document.getElementById("schedule-start");
-  const endInput = document.getElementById("schedule-end");
-  if (!habit) {
-    startInput.value = "";
-    endInput.value = "";
+// 月曆旁邊（手機在下方）的當天清單：直接打卡、補打卡、跳過或加做
+function renderDayPanel() {
+  if (!dayPanel) return;
+  const key = selectedCalendarKey;
+  const today = currentDateKey();
+  if (!appData.habits.length) {
+    dayPanel.innerHTML = '<div class="day-panel-head"><div><strong>還沒有習慣</strong><span>建立第一個習慣後，就會出現在日程表上。</span></div></div><button class="primary-btn full" type="button" data-action="create">＋ 新增習慣</button>';
     return;
   }
-  const [selectedStart, selectedEnd] = selectedTime.includes("-") ? selectedTime.split("-") : [];
-  startInput.value = selectedStart || habit.startTime || "";
-  endInput.value = selectedEnd || habit.endTime || "";
-  updateScheduleTimePreview(habit);
+  const listed = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, key) || isHabitCompletedOn(habit, key) || isSkipped(habit, key)));
+  const counted = listed.filter((habit) => !isSkipped(habit, key) || isHabitCompletedOn(habit, key));
+  const doneCount = counted.filter((habit) => isHabitCompletedOn(habit, key)).length;
+  const summary = !counted.length ? "這天沒有安排習慣"
+    : key > today ? `${counted.length} 個習慣` : `已完成 ${doneCount}/${counted.length}`;
+  const rows = listed.map((habit) => {
+    const done = isHabitCompletedOn(habit, key);
+    const skipped = !done && isSkipped(habit, key);
+    const extraOnly = Boolean(extraEntry(habit, key)) && !ruleDueOn(habit, key);
+    let status;
+    if (done) status = '<button class="day-check done" type="button" data-action="record">✓ 完成</button>';
+    else if (skipped) status = '<span class="day-row-note">已跳過</span>';
+    else if (key > today) status = '<span class="day-row-note">還沒到</span>';
+    else status = `<button class="day-check" type="button" data-action="record">${key === today ? "打卡" : "補打卡"}</button>`;
+    let secondary = "";
+    if (skipped) secondary = '<button class="text-btn day-row-more" type="button" data-action="unskip">復原</button>';
+    else if (!done && extraOnly) secondary = '<button class="text-btn day-row-more" type="button" data-action="remove-extra">取消加做</button>';
+    else if (!done) secondary = '<button class="text-btn day-row-more" type="button" data-action="skip">跳過</button>';
+    const state = done ? "done" : skipped ? "skipped" : key < today ? "missed" : key === today ? "today" : "upcoming";
+    const sub = `${habitTimeText(habit, key)}${extraOnly ? " · 加做" : ""}`;
+    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${status}${secondary}</div></div>`;
+  }).join("");
+  dayPanel.innerHTML = `<div class="day-panel-head"><div><strong>${escapeHtml(formatDayTitle(key))}</strong><span>${summary}</span></div></div>`
+    + (rows ? `<div class="day-rows">${rows}</div>` : '<p class="day-panel-empty">這天可以休息，或加做一個習慣。</p>')
+    + '<button class="secondary-btn full day-add" type="button" data-action="add-extra">＋ 這天加做其他習慣</button>';
 }
-function updateScheduleTimePreview() {
-  const minutes = getDurationMinutes(document.getElementById("schedule-start").value, document.getElementById("schedule-end").value);
-  document.getElementById("schedule-time-preview").textContent = minutes > 0 ? `時長：${formatDuration(minutes)}` : "請設定有效的開始與結束時間";
-}
-function removeScheduleItem(key, scheduleId) {
-  const schedules = (appData.schedule[key] || []).filter((schedule) => schedule.id !== scheduleId);
-  if (schedules.length) {
-    appData.schedule[key] = schedules;
-    events[key] = schedules.map((schedule) => schedule.title);
-    scheduleTimes[key] = schedules.map((schedule) => schedule.time);
-  } else {
-    delete appData.schedule[key];
-    delete events[key];
-    delete scheduleTimes[key];
+function selectCalendarDay(key) {
+  selectedCalendarKey = key;
+  const date = keyToDate(key);
+  if (date.getFullYear() !== calendarDate.getFullYear() || date.getMonth() !== calendarDate.getMonth()) {
+    calendarDate = new Date(date.getFullYear(), date.getMonth(), 1);
   }
-  persistCurrentData();
   renderCalendar();
-  renderHabitViews();
-}
-function openDayScheduleModal(key) {
-  selectedDayScheduleDate = key;
-  const date = new Date(`${key}T00:00:00`);
-  document.getElementById("day-schedule-title").textContent = `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
-  const list = document.getElementById("day-schedule-list");
-  list.innerHTML = "";
-  const schedules = appData.schedule[key] || [];
-  if (!schedules.length) {
-    list.innerHTML = "<p class=\"modal-help\">這天目前沒有安排。</p>";
-  } else {
-    schedules.forEach((schedule) => {
-      const item = document.createElement("div");
-      item.className = "day-schedule-item";
-      const status = isHabitCompletedOn(appData.habits.find((habit) => habit.id === schedule.habitId), key)
-        ? "completed"
-        : schedule.status || "in-progress";
-      item.innerHTML = `<div><strong></strong><span></span><em></em></div><div class="day-schedule-actions"><button class="text-btn edit-schedule-item" type="button">編輯</button><button class="text-btn delete-schedule-item" type="button">刪除</button></div>`;
-      item.querySelector("strong").textContent = schedule.title;
-      const scheduleTime = schedule.startTime && schedule.endTime ? `${schedule.startTime} - ${schedule.endTime}` : schedule.time || "整天";
-      item.querySelector("span").textContent = scheduleTime;
-      item.querySelector("em").textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
-      item.querySelector(".edit-schedule-item").addEventListener("click", () => {
-        dayScheduleModal.classList.remove("open");
-        openScheduleModal(key, schedule.id);
-      });
-      item.querySelector(".delete-schedule-item").addEventListener("click", () => {
-        removeScheduleItem(key, schedule.id);
-        openDayScheduleModal(key);
-      });
-      list.appendChild(item);
-    });
+  // 手機版的清單在月曆下方：清單不在畫面裡時捲過去
+  if (dayPanel && window.matchMedia("(max-width: 1100px)").matches) {
+    const top = dayPanel.getBoundingClientRect().top;
+    if (top > window.innerHeight - 260) window.scrollTo({ top: window.scrollY + top - 90, behavior: "smooth" });
   }
-  dayScheduleModal.classList.add("open");
 }
-function openScheduleModal(key, scheduleId = null) {
-  selectedScheduleDate = key;
-  editingScheduleDate = key;
-  editingScheduleId = scheduleId;
-  const dateInput = document.getElementById("schedule-date");
-  const habitSelect = document.getElementById("schedule-habit");
-  habitSelect.innerHTML = '<option value="">請選擇習慣</option>';
-  appData.habits.forEach((habit) => {
-    const option = document.createElement("option");
-    option.value = habit.id;
-    option.textContent = habit.name;
-    habitSelect.appendChild(option);
-  });
-  const date = key ? new Date(`${key}T00:00:00`) : null;
-  document.getElementById("schedule-date-title").textContent = date ? `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日` : "新增日程";
-  dateInput.value = key || "";
-  const existing = (appData.schedule[key] || []).find((schedule) => schedule.id === scheduleId);
-  habitSelect.value = existing?.habitId || "";
-  updateScheduleTimeOptions(appData.habits.find((habit) => habit.id === habitSelect.value), existing?.time || "");
-  document.getElementById("schedule-note").value = existing?.note || "";
-  document.getElementById("delete-schedule").classList.toggle("hidden", !existing);
+function moveCalendarMonth(step) {
+  calendarDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + step, 1);
+  const now = new Date();
+  const thisMonth = calendarDate.getFullYear() === now.getFullYear() && calendarDate.getMonth() === now.getMonth();
+  selectedCalendarKey = thisMonth ? currentDateKey() : dateKey(calendarDate);
+  renderCalendar();
+}
+calendarGrid?.addEventListener("click", (event) => {
+  const cell = event.target.closest(".calendar-cell[data-date]");
+  if (cell) selectCalendarDay(cell.dataset.date);
+});
+dayPanel?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const key = selectedCalendarKey;
+  const habit = appData.habits.find((item) => item.id === button.closest("[data-habit-id]")?.dataset.habitId);
+  const action = button.dataset.action;
+  if (action === "create") modal.classList.add("open");
+  else if (action === "add-extra") openExtraModal(key);
+  else if (!habit) return;
+  else if (action === "open") openHabitDetails(habit);
+  else if (action === "record") openRecordEditor({ habit, date: key });
+  else if (action === "skip" || action === "unskip") {
+    setSkipped(habit, key, action === "skip");
+    afterScheduleChange();
+  } else if (action === "remove-extra") {
+    removeExtra(habit, key);
+    afterScheduleChange();
+  }
+});
+function openExtraModal(key) {
+  extraModalKey = key;
+  document.getElementById("schedule-date-title").textContent = formatDayTitle(key);
+  const options = sortByTime(appData.habits.filter((habit) => !isHabitDueOn(habit, key) && !isHabitCompletedOn(habit, key)));
+  document.getElementById("extra-habit-options").innerHTML = options.length
+    ? options.map((habit) => `<button class="extra-habit-option" type="button" data-habit-id="${escapeHtml(habit.id)}"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="extra-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")} · ${escapeHtml(habitTimeText(habit))}</span></span><span class="extra-habit-add" aria-hidden="true">＋</span></button>`).join("")
+    : '<p class="modal-help">這天所有習慣都已經安排好了。</p>';
   scheduleModal.classList.add("open");
 }
-document.getElementById("calendar-prev").addEventListener("click", () => { calendarDate.setMonth(calendarDate.getMonth() - 1); renderCalendar(); });
-document.getElementById("calendar-next").addEventListener("click", () => { calendarDate.setMonth(calendarDate.getMonth() + 1); renderCalendar(); });
-document.getElementById("calendar-today").addEventListener("click", () => { calendarDate = new Date(); calendarDate.setDate(1); renderCalendar(); });
-document.getElementById("open-add-calendar").addEventListener("click", () => openScheduleModal(null));
-const scheduleModal = document.getElementById("schedule-modal");
-document.getElementById("close-day-schedule-modal").addEventListener("click", () => dayScheduleModal.classList.remove("open"));
-document.getElementById("close-day-schedule").addEventListener("click", () => dayScheduleModal.classList.remove("open"));
-document.getElementById("add-day-schedule").addEventListener("click", () => {
-  dayScheduleModal.classList.remove("open");
-  openScheduleModal(selectedDayScheduleDate);
+document.getElementById("extra-habit-options").addEventListener("click", (event) => {
+  const option = event.target.closest(".extra-habit-option[data-habit-id]");
+  const habit = option && appData.habits.find((item) => item.id === option.dataset.habitId);
+  if (!habit || !extraModalKey) return;
+  addExtra(habit, extraModalKey);
+  scheduleModal.classList.remove("open");
+  afterScheduleChange();
 });
 document.getElementById("close-schedule-modal").addEventListener("click", () => scheduleModal.classList.remove("open"));
-document.getElementById("schedule-habit").addEventListener("change", (event) => {
-  updateScheduleTimeOptions(appData.habits.find((habit) => habit.id === event.target.value));
-});
-document.getElementById("schedule-start").addEventListener("input", () => updateScheduleTimePreview());
-document.getElementById("schedule-end").addEventListener("input", () => updateScheduleTimePreview());
-document.getElementById("save-schedule").addEventListener("click", () => {
-  const dateValue = document.getElementById("schedule-date").value;
-  const habitId = document.getElementById("schedule-habit").value;
-  const habit = appData.habits.find((item) => item.id === habitId);
-  if (!dateValue || !habit) {
-    window.alert(!dateValue ? "請選擇日期。" : "請選擇要安排的習慣。");
-    return;
-  }
-  selectedScheduleDate = dateValue;
-  const title = habit.name;
-  const startTime = document.getElementById("schedule-start").value;
-  const endTime = document.getElementById("schedule-end").value;
-  if (getDurationMinutes(startTime, endTime) <= 0) {
-    window.alert("結束時間必須晚於開始時間。");
-    return;
-  }
-  const existingSchedule = editingScheduleId
-    ? (appData.schedule[editingScheduleDate] || []).find((item) => item.id === editingScheduleId)
-    : null;
-  // 先檢查目標日期有沒有重複，再搬移；否則重複時原本那天的日程已經被刪掉了
-  if ((appData.schedule[dateValue] || []).some((schedule) => schedule.habitId === habitId && schedule.id !== editingScheduleId)) {
-    window.alert("這個習慣已經安排在當天。");
-    return;
-  }
-  if (editingScheduleId && editingScheduleDate !== dateValue) {
-    const previousSchedules = (appData.schedule[editingScheduleDate] || []).filter((item) => item.id !== editingScheduleId);
-    if (previousSchedules.length) {
-      appData.schedule[editingScheduleDate] = previousSchedules;
-      events[editingScheduleDate] = previousSchedules.map((item) => item.title);
-      scheduleTimes[editingScheduleDate] = previousSchedules.map((item) => item.time);
-    } else {
-      delete appData.schedule[editingScheduleDate];
-      delete events[editingScheduleDate];
-      delete scheduleTimes[editingScheduleDate];
-    }
-  }
-  const schedules = appData.schedule[selectedScheduleDate] || [];
-  const schedule = {
-    ...existingSchedule,
-    id: editingScheduleId || `schedule-${Date.now()}`,
-    habitId,
-    title,
-    time: `${startTime}-${endTime}`,
-    timeType: "range",
-    startTime,
-    endTime,
-    note: document.getElementById("schedule-note").value.trim()
-  };
-  if (editingScheduleId) {
-    const index = schedules.findIndex((item) => item.id === editingScheduleId);
-    if (index >= 0) schedules[index] = schedule;
-    else schedules.push(schedule);
-  } else {
-    schedules.push(schedule);
-  }
-  appData.schedule[selectedScheduleDate] = schedules;
-  events[selectedScheduleDate] = schedules.map((item) => item.title);
-  scheduleTimes[selectedScheduleDate] = schedules.map((item) => item.time);
-  safeSetItem("habitly-schedule", JSON.stringify(events));
-  safeSetItem("habitly-schedule-times", JSON.stringify(scheduleTimes));
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
-  persistCurrentData();
+document.getElementById("calendar-prev").addEventListener("click", () => moveCalendarMonth(-1));
+document.getElementById("calendar-next").addEventListener("click", () => moveCalendarMonth(1));
+document.getElementById("calendar-today").addEventListener("click", () => {
+  calendarDate = new Date();
+  calendarDate.setDate(1);
+  selectedCalendarKey = currentDateKey();
   renderCalendar();
-  renderHabitViews();
-  scheduleModal.classList.remove("open");
 });
-document.getElementById("delete-schedule").addEventListener("click", () => {
-  // 只刪除正在編輯的這一筆，不要把當天其他日程一起刪掉
-  if (!editingScheduleId || !editingScheduleDate) return;
-  if (!window.confirm("確定要刪除這筆日程嗎？")) return;
-  removeScheduleItem(editingScheduleDate, editingScheduleId);
-  scheduleModal.classList.remove("open");
-});
+
+// 圖示與顏色選擇（新增、編輯習慣共用）
+function setupHabitPickers(symbolPicker, colorPicker) {
+  symbolPicker.innerHTML = HABIT_SYMBOLS.map((symbol) => `<button type="button" class="symbol-choice" role="radio" aria-checked="false" data-value="${symbol}" aria-label="圖示 ${symbol}">${symbol}</button>`).join("");
+  colorPicker.innerHTML = HABIT_COLORS.map(([value, label]) => `<button type="button" class="color-swatch hc-${value}" role="radio" aria-checked="false" data-value="${value}" aria-label="${label}"></button>`).join("");
+  const choose = (picker, value) => {
+    picker.dataset.value = value;
+    picker.querySelectorAll("[data-value]").forEach((button) => {
+      const selected = button.dataset.value === value;
+      button.classList.toggle("selected", selected);
+      button.setAttribute("aria-checked", String(selected));
+    });
+    // 選中的圖示用目前選的顏色當底色，馬上看得到效果
+    symbolPicker.querySelectorAll(".symbol-choice").forEach((button) => {
+      HABIT_COLORS.forEach(([color]) => button.classList.remove(color));
+      if (button.classList.contains("selected")) button.classList.add(colorPicker.dataset.value || "purple");
+    });
+  };
+  symbolPicker.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-value]");
+    if (button) choose(symbolPicker, button.dataset.value);
+  });
+  colorPicker.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-value]");
+    if (button) choose(colorPicker, button.dataset.value);
+  });
+  return {
+    set(symbol, color) {
+      colorPicker.dataset.value = HABIT_COLORS.some(([value]) => value === color) ? color : "purple";
+      choose(colorPicker, colorPicker.dataset.value);
+      choose(symbolPicker, HABIT_SYMBOLS.includes(symbol) ? symbol : "✦");
+    },
+    symbol: () => (HABIT_SYMBOLS.includes(symbolPicker.dataset.value) ? symbolPicker.dataset.value : "✦"),
+    color: () => colorPicker.dataset.value || "purple"
+  };
+}
+const createPickers = setupHabitPickers(document.getElementById("habit-symbol-picker"), document.getElementById("habit-color-picker"));
+createPickers.set("✦", "purple");
+normalizeHabitData();
 renderCalendar();
 
 const profileModal = document.getElementById("profile-modal");
@@ -1037,65 +1125,242 @@ function formatToday() {
   document.getElementById("today-label").textContent = `${weekday}，${date.getMonth() + 1} 月 ${date.getDate()} 日`;
   document.getElementById("welcome-name").textContent = appData.user.name;
 }
-function createHabitItem(habit, index, schedule = null) {
+function createHabitItem(habit, key = currentDateKey()) {
   const item = document.createElement("article");
-  const status = getHabitStatus(habit);
-  item.className = `habit-item ${status}`;
-  item.innerHTML = `<button class="check" aria-label="習慣狀態"></button><div class="habit-icon ${habit.icon || "purple"}">✦</div><div class="habit-main"><strong></strong><span></span></div>`;
+  const status = getHabitStatus(habit, key);
+  item.className = `habit-item habit-details-trigger ${status}`;
+  item.innerHTML = `<button class="check" aria-label="習慣狀態"></button><div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div>`;
+  item.querySelector(".habit-icon").textContent = habitSymbol(habit);
   item.querySelector("strong").textContent = habit.name;
-  const scheduleTime = schedule?.startTime && schedule?.endTime ? `${schedule.startTime} - ${schedule.endTime}` : schedule?.time || habit.time;
-  item.querySelector("span").textContent = `${scheduleTime} · ${habit.frequency}`;
+  const timeText = isCustomHabit(habit) && !isHabitDueOn(habit, key) ? "隨時可做" : habitTimeText(habit, key);
+  item.querySelector(".habit-main span").textContent = `${timeText} · ${habit.frequency || ""}`;
   bindHabitCheck(item.querySelector(".check"), habit);
   const groupTag = buildGroupTag(habit);
   if (groupTag) item.querySelector(".habit-main").appendChild(groupTag);
-  item.dataset.habitIndex = index;
+  item.addEventListener("click", (event) => {
+    if (!event.target.closest("button")) openHabitDetails(habit);
+  });
   return item;
 }
 const habitDetailsModal = document.getElementById("habit-details-modal");
-const habitDetailsMonth = document.getElementById("habit-details-month");
 let selectedDetailsHabit = null;
-function monthValue(date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+let habitPageMonth = new Date();
+habitPageMonth.setDate(1);
+// 我的習慣：卡片上看得到連續天數、最近 7 天，今天要做的可以直接打卡
+function createHabitCard(habit, mode) {
+  const today = currentDateKey();
+  const stats = habitStats(habit);
+  const doneToday = stats.done.has(today);
+  const card = document.createElement("article");
+  card.className = `habit-card hc-${habitColor(habit)}${doneToday ? " is-done" : ""}`;
+  card.dataset.habitId = habit.id;
+  const symbol = document.createElement("span");
+  symbol.className = `habit-symbol ${habitColor(habit)}`;
+  symbol.textContent = habitSymbol(habit);
+  const main = document.createElement("div");
+  main.className = "habit-card-main";
+  const name = document.createElement("strong");
+  name.textContent = habit.name;
+  const sub = document.createElement("span");
+  sub.className = "habit-card-sub";
+  sub.textContent = `${habitTimeText(habit, today)} · ${habit.frequency || ""}`;
+  const meta = document.createElement("div");
+  meta.className = "habit-card-meta";
+  const streak = document.createElement("span");
+  streak.className = "habit-streak";
+  if (isCustomHabit(habit)) streak.textContent = stats.total ? `累積 ${stats.total} 次` : "還沒有紀錄";
+  else if (stats.current > 0) streak.textContent = `🔥 連續 ${stats.current} ${streakUnit(habit)}`;
+  else streak.textContent = stats.total ? `共完成 ${stats.total} 次` : "還沒有紀錄";
+  if (!isCustomHabit(habit) && stats.current > 0) streak.classList.add("hot");
+  const dots = document.createElement("span");
+  dots.className = "week-dots";
+  dots.setAttribute("aria-label", "最近 7 天");
+  const stateText = { done: "完成", missed: "沒做到", skipped: "跳過", off: "不用做", today: "還沒打卡", upcoming: "還沒到" };
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const key = shiftKey(today, -offset);
+    const state = dayStateFor(habit, key, stats.done);
+    const dot = document.createElement("i");
+    dot.className = `week-dot ${state}`;
+    dot.title = `${formatDayTitle(key)}：${stateText[state]}`;
+    dots.appendChild(dot);
+  }
+  meta.append(streak, dots);
+  main.append(name, sub, meta);
+  const groupTag = buildGroupTag(habit);
+  if (groupTag) main.appendChild(groupTag);
+  const action = document.createElement("div");
+  action.className = "habit-card-action";
+  if (mode === "later") {
+    const next = document.createElement("span");
+    next.className = "next-pill";
+    next.textContent = isSkipped(habit, today) ? "今天跳過" : nextDueLabel(habit);
+    action.appendChild(next);
+  } else {
+    const check = document.createElement("button");
+    check.type = "button";
+    check.className = `habit-check${doneToday ? " done" : ""}`;
+    check.textContent = "✓";
+    check.setAttribute("aria-label", doneToday ? `${habit.name}：今天已完成，查看紀錄` : `${habit.name}：打卡`);
+    check.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openRecordEditor({ habit, date: today });
+    });
+    action.appendChild(check);
+  }
+  card.append(symbol, main, action);
+  card.addEventListener("click", (event) => {
+    if (!event.target.closest("button")) openHabitDetails(habit);
+  });
+  return card;
 }
-function renderHabitDetails() {
-  if (!selectedDetailsHabit) return;
-  const [year, month] = habitDetailsMonth.value.split("-").map(Number);
+function renderHabitLibrary() {
+  const library = document.getElementById("habit-library");
+  if (!library) return;
+  library.innerHTML = "";
+  if (!appData.habits.length) {
+    library.innerHTML = '<div class="empty-state habit-library-empty"><strong>還沒有習慣</strong><span>按「＋ 新增習慣」建立第一個習慣，之後每天在這裡打卡。</span></div>';
+    return;
+  }
+  const today = currentDateKey();
+  const dueToday = [];
+  const anytime = [];
+  const otherDays = [];
+  appData.habits.forEach((habit) => {
+    if (isHabitDueOn(habit, today)) dueToday.push(habit);
+    else if (isCustomHabit(habit) && !isSkipped(habit, today)) anytime.push(habit);
+    else otherDays.push(habit);
+  });
+  const addSection = (title, meta, habits, mode, emptyText = "") => {
+    if (!habits.length && !emptyText) return;
+    const section = document.createElement("section");
+    section.className = "library-section";
+    const heading = document.createElement("h2");
+    heading.className = "library-section-title";
+    heading.textContent = title;
+    if (meta) {
+      const extra = document.createElement("span");
+      extra.textContent = meta;
+      heading.appendChild(extra);
+    }
+    section.appendChild(heading);
+    if (habits.length) {
+      const grid = document.createElement("div");
+      grid.className = "habit-cards";
+      sortByTime(habits).forEach((habit) => grid.appendChild(createHabitCard(habit, mode)));
+      section.appendChild(grid);
+    } else {
+      const empty = document.createElement("p");
+      empty.className = "library-empty";
+      empty.textContent = emptyText;
+      section.appendChild(empty);
+    }
+    library.appendChild(section);
+  };
+  const doneCount = dueToday.filter((habit) => isHabitCompletedOn(habit, today)).length;
+  addSection("今天要做", dueToday.length ? `已完成 ${doneCount}/${dueToday.length}` : "", dueToday, "today", "今天沒有要做的習慣，好好休息吧。");
+  addSection("隨時可做", "沒有固定日子，做了就打卡", anytime, "anytime");
+  addSection("其他日子", "", otherDays, "later");
+}
+// 習慣頁：統計、這個月的打卡月曆、寫過的心得
+function renderHabitJournal(habit, year, month) {
   const list = document.getElementById("habit-details-list");
   list.innerHTML = "";
-  const daysInMonth = new Date(year, month, 0).getDate();
-  document.getElementById("habit-details-title").textContent = `${selectedDetailsHabit.name} · 詳細紀錄`;
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    const key = `${year}-${pad(month)}-${pad(day)}`;
-    const schedule = (appData.schedule[key] || []).find((item) => item.habitId === selectedDetailsHabit.id);
-    const log = (selectedDetailsHabit.logs || []).find((item) => item.date === key);
-    const row = document.createElement("article");
-    row.className = `habit-detail-day ${log?.status === "completed" || (log && !log.status) ? "completed" : log ? "in-progress" : schedule ? "not-completed" : "not-scheduled"}`;
-    const status = log?.status === "completed" ? "已完成" : log?.status === "missed" ? "未完成" : log?.status === "in-progress" ? "進行中" : schedule ? "未完成" : "未安排";
-    row.innerHTML = `<div class="habit-detail-date"><strong></strong><span></span></div><div class="habit-detail-content"><p></p><div class="habit-detail-photo"></div><div class="habit-detail-actions"><button class="text-btn edit-record" type="button">編輯紀錄</button><button class="text-btn share-record" type="button">分享給好友</button></div></div>`;
-    row.querySelector(".habit-detail-date strong").textContent = `${month}/${day}`;
-    row.querySelector(".habit-detail-date span").textContent = status;
-    row.querySelector(".habit-detail-content p").textContent = log?.note ? `筆記：${log.note}` : "沒有筆記";
-    const media = log?.media || (log?.photo ? [{ type: "image", data: log.photo }] : []);
-    if (media.length) {
-      media.forEach((mediaItem) => {
-        const element = document.createElement(mediaItem.type === "video" ? "video" : "img");
-        element.src = mediaItem.data;
-        element.controls = mediaItem.type === "video";
-        element.alt = `${key} 的習慣媒體`;
-        row.querySelector(".habit-detail-photo").appendChild(element);
-      });
-    } else {
-      row.querySelector(".habit-detail-photo").textContent = "沒有照片或影片";
-    }
-    row.querySelector(".edit-record").addEventListener("click", () => {
-      openRecordEditor({ habit: selectedDetailsHabit, date: key });
-    });
-    row.querySelector(".share-record").addEventListener("click", () => {
-      shareHabitRecord(selectedDetailsHabit, key, log, status);
-    });
-    list.appendChild(row);
+  const prefix = `${year}-${pad(month + 1)}-`;
+  const entries = (habit.logs || [])
+    .filter((log) => String(log?.date || "").startsWith(prefix) && (log.note || (log.media || []).length || log.photo))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  if (!entries.length) {
+    const empty = document.createElement("p");
+    empty.className = "habit-journal-empty";
+    empty.textContent = "這個月還沒有心得。打卡時寫幾句話或加張照片，就會出現在這裡。";
+    list.appendChild(empty);
+    return;
   }
+  entries.forEach((log) => {
+    const status = log.status || "completed";
+    const statusText = status === "completed" ? "完成" : status === "missed" ? "沒做到" : "進行中";
+    const entry = document.createElement("article");
+    entry.className = "journal-entry";
+    entry.innerHTML = '<div class="journal-head"><strong></strong><span class="journal-status"></span></div><p class="journal-note"></p><div class="journal-media"></div><div class="journal-actions"><button class="text-btn" type="button" data-journal="edit">編輯</button><button class="text-btn" type="button" data-journal="share">分享</button></div>';
+    entry.querySelector("strong").textContent = formatDayTitle(log.date);
+    const chip = entry.querySelector(".journal-status");
+    chip.textContent = statusText;
+    chip.classList.add(status);
+    const note = entry.querySelector(".journal-note");
+    if (log.note) note.textContent = log.note;
+    else note.remove();
+    const mediaBox = entry.querySelector(".journal-media");
+    const media = log.media || (log.photo ? [{ type: "image", data: log.photo }] : []);
+    media.forEach((item) => {
+      const element = document.createElement(item.type === "video" ? "video" : "img");
+      element.src = item.data;
+      if (item.type === "video") element.controls = true;
+      else element.alt = `${log.date} 的照片`;
+      mediaBox.appendChild(element);
+    });
+    if (!media.length) mediaBox.remove();
+    entry.querySelector('[data-journal="edit"]').addEventListener("click", () => openRecordEditor({ habit, date: log.date }));
+    entry.querySelector('[data-journal="share"]').addEventListener("click", () => shareHabitRecord(habit, log.date, log, statusText));
+    list.appendChild(entry);
+  });
 }
+function renderHabitDetails() {
+  const habit = selectedDetailsHabit;
+  if (!habit) return;
+  if (!appData.habits.includes(habit)) {
+    selectedDetailsHabit = null;
+    habitDetailsModal.classList.remove("open");
+    return;
+  }
+  const stats = habitStats(habit);
+  const color = habitColor(habit);
+  document.getElementById("habit-details-title").textContent = habit.name;
+  const symbol = document.getElementById("habit-page-symbol");
+  symbol.className = `habit-symbol large ${color}`;
+  symbol.textContent = habitSymbol(habit);
+  document.getElementById("habit-page-schedule").textContent = `${habit.frequency || "自訂頻率"} · ${habitTimeText(habit)}`;
+  const start = keyToDate(habit.createdAt || currentDateKey());
+  document.getElementById("habit-page-since").textContent = `${start.getFullYear()} 年 ${start.getMonth() + 1} 月 ${start.getDate()} 日開始 · 共完成 ${stats.total} 次`;
+  const unit = streakUnit(habit);
+  const tiles = isCustomHabit(habit)
+    ? [[stats.total, "總共完成（次）"], [stats.count30, "近 30 天（次）"], [stats.week, "本週（次）"]]
+    : [[stats.current, `目前連續（${unit}）`], [stats.best, `最長連續（${unit}）`], [stats.rate30 === null ? "—" : `${stats.rate30}%`, "完成率（近 30 天）"]];
+  document.getElementById("habit-page-stats").innerHTML = tiles.map(([value, label]) => `<div class="habit-stat"><strong>${escapeHtml(String(value))}</strong><span>${escapeHtml(label)}</span></div>`).join("");
+  const year = habitPageMonth.getFullYear();
+  const month = habitPageMonth.getMonth();
+  document.getElementById("habit-month-title").textContent = `${year} 年 ${month + 1} 月`;
+  const firstDay = new Date(year, month, 1).getDay();
+  const days = new Date(year, month + 1, 0).getDate();
+  const today = currentDateKey();
+  const noted = new Set((habit.logs || []).filter((log) => log?.note || (log?.media || []).length || log?.photo).map((log) => log.date));
+  const stateText = { done: "完成", missed: "沒做到", skipped: "跳過", off: "不用做", today: "今天還沒打卡", upcoming: "還沒到" };
+  let cells = "";
+  for (let blank = 0; blank < firstDay; blank += 1) cells += '<span class="hm-blank"></span>';
+  for (let day = 1; day <= days; day += 1) {
+    const key = dateKey(new Date(year, month, day));
+    const state = dayStateFor(habit, key, stats.done);
+    const classes = ["hm-day", state, key === today ? "is-today" : "", noted.has(key) ? "has-note" : ""].filter(Boolean).join(" ");
+    const label = `${month + 1} 月 ${day} 日：${stateText[state]}${noted.has(key) ? "，有心得" : ""}`;
+    cells += `<button type="button" class="${classes}" data-date="${key}"${key > today ? " disabled" : ""} aria-label="${label}">${day}</button>`;
+  }
+  const grid = document.getElementById("habit-month-grid");
+  grid.className = `habit-month-grid hc-${color}`;
+  grid.innerHTML = cells;
+  renderHabitJournal(habit, year, month);
+}
+document.getElementById("habit-month-grid").addEventListener("click", (event) => {
+  const day = event.target.closest(".hm-day[data-date]");
+  if (!day || day.disabled || !selectedDetailsHabit) return;
+  openRecordEditor({ habit: selectedDetailsHabit, date: day.dataset.date });
+});
+document.getElementById("habit-month-prev").addEventListener("click", () => {
+  habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() - 1, 1);
+  renderHabitDetails();
+});
+document.getElementById("habit-month-next").addEventListener("click", () => {
+  habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() + 1, 1);
+  renderHabitDetails();
+});
 async function shareHabitRecord(habit, date, log, status) {
   const text = `${habit.name} · ${date}\n狀態：${status}${log?.note ? `\n筆記：${log.note}` : ""}`;
   try {
@@ -1126,12 +1391,14 @@ async function shareHabitRecord(habit, date, log, status) {
 }
 function openHabitDetails(habit) {
   selectedDetailsHabit = habit;
+  habitPageMonth = new Date();
+  habitPageMonth.setDate(1);
   const groupButton = document.getElementById("open-habit-group");
   groupButton.classList.toggle("hidden", !(supabaseEnabled && supabaseUser));
   groupButton.textContent = habit.groupId ? "共同習慣" : "邀請朋友";
-  habitDetailsMonth.value = monthValue(new Date());
   renderHabitDetails();
   habitDetailsModal.classList.add("open");
+  habitDetailsModal.querySelector(".modal").scrollTop = 0;
 }
 const habitSettingsModal = document.getElementById("habit-settings-modal");
 const settingsHabitTimeType = document.getElementById("settings-habit-time-type");
@@ -1140,7 +1407,7 @@ const settingsHabitFrequencyType = document.getElementById("settings-habit-frequ
 const settingsHabitWeekdayOptions = document.getElementById("settings-habit-weekday-options");
 const settingsHabitCustomField = document.getElementById("settings-habit-custom-frequency-field");
 const settingsHabitCustomInput = document.getElementById("settings-habit-custom-frequency");
-const weekdayNames = ["日", "一", "二", "三", "四", "五", "六"];
+const settingsPickers = setupHabitPickers(document.getElementById("settings-symbol-picker"), document.getElementById("settings-color-picker"));
 // 舊資料沒有 frequencyType，從文字推回來
 function getFrequencyType(habit) {
   if (["daily", "weekly", "custom"].includes(habit.frequencyType)) return habit.frequencyType;
@@ -1151,43 +1418,32 @@ function updateSettingsFrequencyFields() {
   settingsHabitCustomField.classList.toggle("hidden", settingsHabitFrequencyType.value !== "custom");
 }
 settingsHabitFrequencyType.addEventListener("change", updateSettingsFrequencyFields);
-// 頻率改了：今天以後、還沒完成的自動日程先移除，再依新頻率重新排；手動加的日程和過去紀錄都保留
-function rescheduleHabit(habit) {
-  const todayKey = dateKey(new Date());
-  Object.keys(appData.schedule).forEach((key) => {
-    if (key < todayKey) return;
-    const remaining = appData.schedule[key].filter((schedule) => !(
-      schedule.habitId === habit.id
-      && schedule.id === `schedule-${habit.id}-${key}`
-      && !isHabitCompletedOn(habit, key)
-    ));
-    if (remaining.length) appData.schedule[key] = remaining;
-    else delete appData.schedule[key];
-  });
-  if (habit.frequencyType !== "custom") createAutomaticSchedules(habit);
-  Object.keys(events).forEach((key) => delete events[key]);
-  Object.keys(scheduleTimes).forEach((key) => delete scheduleTimes[key]);
-  Object.entries(appData.schedule).forEach(([key, schedules]) => {
-    events[key] = schedules.map((schedule) => schedule.title);
-    scheduleTimes[key] = schedules.map((schedule) => schedule.time);
-  });
+// 頻率改了：把昨天以前用的規則記下來，過去的打卡紀錄和連續天數照舊計算
+function recordRuleChange(habit, previousRule) {
+  const today = currentDateKey();
+  if ((habit.createdAt || today) >= today) return;
+  const yesterday = shiftKey(today, -1);
+  const history = habit.ruleHistory || [];
+  if (history.some((rule) => rule.until === yesterday)) return;
+  habit.ruleHistory = [...history, { until: yesterday, ...previousRule }];
 }
 function openHabitSettings() {
   if (!selectedDetailsHabit) return;
-  document.getElementById("settings-habit-name").value = selectedDetailsHabit.name;
-  settingsHabitTimeType.value = selectedDetailsHabit.timeType || "range";
-  document.getElementById("settings-habit-start").value = selectedDetailsHabit.startTime || "08:00";
-  document.getElementById("settings-habit-end").value = selectedDetailsHabit.endTime || "09:00";
-  document.getElementById("settings-habit-icon").value = selectedDetailsHabit.icon || "purple";
+  const habit = selectedDetailsHabit;
+  document.getElementById("settings-habit-name").value = habit.name;
+  settingsHabitTimeType.value = habit.timeType === "range" && habit.startTime ? "range" : "all-day";
+  document.getElementById("settings-habit-start").value = habit.startTime || "08:00";
+  document.getElementById("settings-habit-end").value = habit.endTime || "09:00";
   settingsHabitTimeRange.classList.toggle("hidden", settingsHabitTimeType.value === "all-day");
-  const frequencyType = getFrequencyType(selectedDetailsHabit);
+  settingsPickers.set(habit.symbol, habit.icon);
+  const frequencyType = getFrequencyType(habit);
   settingsHabitFrequencyType.value = frequencyType;
   settingsHabitWeekdayOptions.querySelectorAll("input").forEach((input) => {
-    input.checked = (selectedDetailsHabit.weekdays || []).includes(Number(input.value));
+    input.checked = (habit.weekdays || []).map(Number).includes(Number(input.value));
   });
-  settingsHabitCustomInput.value = frequencyType === "custom" ? (selectedDetailsHabit.customFrequency || selectedDetailsHabit.frequency || "") : "";
+  settingsHabitCustomInput.value = frequencyType === "custom" ? (habit.customFrequency || habit.frequency || "") : "";
   updateSettingsFrequencyFields();
-  document.getElementById("settings-habit-hint").textContent = "修改後，今天以後的日程會一起更新。";
+  document.getElementById("settings-habit-hint").textContent = "改了頻率之後，以前的打卡紀錄和連續天數都會保留。";
   habitSettingsModal.classList.add("open");
 }
 document.getElementById("open-habit-settings").addEventListener("click", openHabitSettings);
@@ -1196,7 +1452,8 @@ settingsHabitTimeType.addEventListener("change", () => {
   settingsHabitTimeRange.classList.toggle("hidden", settingsHabitTimeType.value === "all-day");
 });
 document.getElementById("save-habit-settings").addEventListener("click", () => {
-  if (!selectedDetailsHabit) return;
+  const habit = selectedDetailsHabit;
+  if (!habit) return;
   const name = document.getElementById("settings-habit-name").value.trim();
   const timeType = settingsHabitTimeType.value;
   const startTime = document.getElementById("settings-habit-start").value;
@@ -1211,56 +1468,57 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
     settingsHabitCustomInput.focus();
     return;
   }
-  const frequencyChanged = frequencyType !== getFrequencyType(selectedDetailsHabit)
-    || (frequencyType === "weekly" && [...weekdays].sort().join() !== [...(selectedDetailsHabit.weekdays || [])].sort().join());
-  selectedDetailsHabit.name = name;
-  selectedDetailsHabit.timeType = timeType;
-  selectedDetailsHabit.startTime = timeType === "all-day" ? null : startTime;
-  selectedDetailsHabit.endTime = timeType === "all-day" ? null : endTime;
-  selectedDetailsHabit.time = timeType === "all-day" ? "整天" : `${startTime}-${endTime}`;
-  selectedDetailsHabit.icon = document.getElementById("settings-habit-icon").value;
-  selectedDetailsHabit.frequencyType = frequencyType;
-  selectedDetailsHabit.weekdays = frequencyType === "weekly" ? weekdays : [];
-  selectedDetailsHabit.customFrequency = frequencyType === "custom" ? customFrequency : "";
-  selectedDetailsHabit.frequency = frequencyType === "daily" ? "每日" : frequencyType === "weekly"
+  const previousType = getFrequencyType(habit);
+  const frequencyChanged = frequencyType !== previousType
+    || (frequencyType === "weekly" && [...weekdays].sort().join() !== [...(habit.weekdays || [])].map(Number).sort().join());
+  if (frequencyChanged) {
+    recordRuleChange(habit, { frequencyType: previousType, weekdays: (habit.weekdays || []).map(Number), frequency: habit.frequency || "" });
+  }
+  habit.name = name;
+  habit.symbol = settingsPickers.symbol();
+  habit.icon = settingsPickers.color();
+  habit.timeType = timeType;
+  habit.startTime = timeType === "all-day" ? null : startTime;
+  habit.endTime = timeType === "all-day" ? null : endTime;
+  habit.time = timeType === "all-day" ? "整天" : `${startTime}-${endTime}`;
+  habit.frequencyType = frequencyType;
+  habit.weekdays = frequencyType === "weekly" ? weekdays : [];
+  habit.customFrequency = frequencyType === "custom" ? customFrequency : "";
+  habit.frequency = frequencyType === "daily" ? "每日" : frequencyType === "weekly"
     ? `每週${[...weekdays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((day) => weekdayNames[day]).join("、")}`
     : customFrequency;
-  if (frequencyChanged) rescheduleHabit(selectedDetailsHabit);
-  Object.values(appData.schedule).forEach((schedules) => schedules.forEach((schedule) => {
-    if (schedule.habitId === selectedDetailsHabit.id) schedule.title = name;
+  Object.values(appData.schedule).forEach((entries) => entries.forEach((entry) => {
+    if (entry.habitId === habit.id) entry.title = name;
   }));
-  // 今天以後的自動日程跟著新的時間更新；過去的紀錄保留當時的設定
-  const todayKey = dateKey(new Date());
-  Object.entries(appData.schedule).forEach(([key, schedules]) => {
-    if (key < todayKey) return;
-    schedules.forEach((schedule) => {
-      if (schedule.habitId !== selectedDetailsHabit.id || schedule.id !== `schedule-${selectedDetailsHabit.id}-${key}`) return;
-      Object.assign(schedule, {
-        time: selectedDetailsHabit.time,
-        timeType,
-        startTime: selectedDetailsHabit.startTime,
-        endTime: selectedDetailsHabit.endTime
-      });
-    });
-  });
-  Object.entries(appData.schedule).forEach(([key, schedules]) => {
-    events[key] = schedules.map((schedule) => schedule.title);
-    scheduleTimes[key] = schedules.map((schedule) => schedule.time);
-  });
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
-  safeSetItem("habitly-schedule", JSON.stringify(events));
-  safeSetItem("habitly-schedule-times", JSON.stringify(scheduleTimes));
   persistCurrentData();
   renderHabitViews();
   renderCalendar();
   renderHabitDetails();
   habitSettingsModal.classList.remove("open");
 });
+document.getElementById("delete-habit").addEventListener("click", () => {
+  const habit = selectedDetailsHabit;
+  if (!habit) return;
+  const sharedHabit = Boolean(habit.groupId && supabaseEnabled && supabaseUser);
+  const question = sharedHabit
+    ? `確定要刪除「${habit.name}」嗎？\n所有打卡紀錄會一起刪除，也會離開這個共同習慣（其他成員不受影響）。`
+    : `確定要刪除「${habit.name}」嗎？\n所有打卡紀錄會一起刪除，刪除後無法復原。`;
+  if (!window.confirm(question)) return;
+  if (sharedHabit) leaveGroupRemote(habit.groupId);
+  appData.habits = appData.habits.filter((item) => item.id !== habit.id);
+  Object.keys(appData.schedule).forEach((key) => removeExtra(habit, key));
+  persistCurrentData();
+  habitSettingsModal.classList.remove("open");
+  habitDetailsModal.classList.remove("open");
+  selectedDetailsHabit = null;
+  renderHabitViews();
+  renderCalendar();
+  applyProfile();
+});
 document.getElementById("close-habit-details-modal").addEventListener("click", () => {
   selectedDetailsHabit = null;
   habitDetailsModal.classList.remove("open");
 });
-habitDetailsMonth.addEventListener("change", renderHabitDetails);
 function getWeekStart(date) {
   const start = new Date(date);
   start.setHours(0, 0, 0, 0);
@@ -1271,44 +1529,39 @@ function renderWeeklyProgress() {
   const bars = document.getElementById("weekly-progress-bars");
   if (!bars) return;
   const weekStart = getWeekStart(new Date());
-  const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+  const todayKey = currentDateKey();
   bars.innerHTML = "";
   for (let offset = 0; offset < 7; offset += 1) {
     const date = new Date(weekStart);
     date.setDate(weekStart.getDate() + offset);
     const key = dateKey(date);
-    const schedules = appData.schedule[key] || [];
-    const completed = schedules.filter((schedule) => {
-      const habit = appData.habits.find((item) => item.id === schedule.habitId || item.name === schedule.title);
-      return habit && isHabitCompletedOn(habit, key);
-    }).length;
-    const percentage = schedules.length ? Math.round((completed / schedules.length) * 100) : 0;
+    const due = habitsDueOn(key);
+    const completed = due.filter((habit) => isHabitCompletedOn(habit, key)).length;
+    const percentage = due.length ? Math.round((completed / due.length) * 100) : 0;
     const day = document.createElement("div");
     const bar = document.createElement("b");
     const label = document.createElement("span");
     bar.style.height = `${percentage}%`;
-    bar.classList.toggle("today", key === dateKey(new Date()));
-    bar.title = `${completed} / ${schedules.length} 個習慣已完成`;
-    label.textContent = weekdays[date.getDay()];
+    bar.classList.toggle("today", key === todayKey);
+    bar.title = `${completed} / ${due.length} 個習慣已完成`;
+    label.textContent = weekdayNames[date.getDay()];
     day.append(bar, label);
     bars.appendChild(day);
   }
 }
 function updateWeeklyCompletionRate() {
   const start = getWeekStart(new Date());
-  const end = new Date(start);
-  end.setDate(start.getDate() + 7);
   let total = 0;
   let completed = 0;
-  Object.entries(appData.schedule).forEach(([key, schedules]) => {
-    const date = new Date(`${key}T00:00:00`);
-    if (date < start || date >= end) return;
-    schedules.forEach((schedule) => {
+  for (let offset = 0; offset < 7; offset += 1) {
+    const date = new Date(start);
+    date.setDate(start.getDate() + offset);
+    const key = dateKey(date);
+    habitsDueOn(key).forEach((habit) => {
       total += 1;
-      const habit = appData.habits.find((item) => item.id === schedule.habitId || item.name === schedule.title);
-      if (habit && isHabitCompletedOn(habit, key)) completed += 1;
+      if (isHabitCompletedOn(habit, key)) completed += 1;
     });
-  });
+  }
   const rate = total ? Math.round((completed / total) * 100) : 0;
   document.getElementById("weekly-completion-rate").firstChild.textContent = rate;
   const progress = document.getElementById("weekly-completion-progress");
@@ -1319,61 +1572,17 @@ function updateWeeklyCompletionRate() {
 }
 function renderHabitViews() {
   const todayList = document.querySelector(".habit-list");
-  const library = document.getElementById("habit-library");
+  const today = currentDateKey();
+  const todayHabits = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, today) || (isCustomHabit(habit) && !isSkipped(habit, today))));
   todayList.innerHTML = "";
-  library.innerHTML = "";
-  const todayKey = dateKey(new Date());
-  const todaySchedules = appData.schedule[todayKey] || [];
-  const todayHabitIds = new Set(todaySchedules
-    .map((schedule) => schedule.habitId)
-    .filter(Boolean));
-  appData.habits.forEach((habit, index) => {
-    const isToday = todayHabitIds.has(habit.id)
-      || (events[todayKey] || []).includes(habit.name);
-    if (isToday) todayList.appendChild(createHabitItem(habit, index, todaySchedules.find((schedule) => schedule.habitId === habit.id)));
-    const row = createHabitItem(habit, index);
-    row.classList.add("habit-details-trigger");
-    row.addEventListener("click", (event) => {
-      if (event.target.closest("button")) return;
-      openHabitDetails(habit);
-    });
-    const deleteButton = document.createElement("button");
-    deleteButton.className = "text-btn";
-    deleteButton.textContent = "刪除";
-    row.appendChild(deleteButton);
-    deleteButton.addEventListener("click", () => {
-      const sharedHabit = Boolean(habit.groupId && supabaseEnabled && supabaseUser);
-      const question = sharedHabit
-        ? `確定要刪除「${habit.name}」嗎？\n也會離開這個共同習慣，其他成員不受影響。`
-        : `確定要刪除「${habit.name}」嗎？`;
-      if (!window.confirm(question)) return;
-      if (sharedHabit) leaveGroupRemote(habit.groupId);
-      appData.habits = appData.habits.filter((item) => item.id !== habit.id);
-      Object.entries(appData.schedule).forEach(([key, schedules]) => {
-        const remaining = schedules.filter((schedule) => schedule.habitId !== habit.id);
-        if (remaining.length === schedules.length) return;
-        if (remaining.length) {
-          appData.schedule[key] = remaining;
-          events[key] = remaining.map((schedule) => schedule.title);
-          scheduleTimes[key] = remaining.map((schedule) => schedule.time);
-        } else {
-          delete appData.schedule[key];
-          delete events[key];
-          delete scheduleTimes[key];
-        }
-      });
-      safeSetItem("habitly-app-data", JSON.stringify(appData));
-      persistCurrentData();
-      renderHabitViews();
-      renderCalendar();
-      applyProfile();
-    });
-    library.appendChild(row);
-  });
-  document.getElementById("today-habit-count").textContent = todayList.children.length;
+  todayHabits.forEach((habit) => todayList.appendChild(createHabitItem(habit, today)));
+  if (!todayHabits.length) {
+    todayList.innerHTML = `<div class="empty-state compact today-empty"><span>${appData.habits.length ? "今天沒有要做的習慣，好好休息吧。" : "還沒有習慣，到「我的習慣」新增第一個吧。"}</span></div>`;
+  }
+  document.getElementById("today-habit-count").textContent = todayHabits.length;
+  renderHabitLibrary();
   updateWeeklyCompletionRate();
 }
-markMissedSchedules();
 formatToday();
 renderHabitViews();
 
@@ -1401,14 +1610,11 @@ function applyLanguage() {
     ".nav-item[data-view='community']": ["社群", "Community"],
     "#open-settings": ["設定", "Settings"],
     "#open-add": ["＋ 新增習慣", "＋ Add habit"],
-    "#open-add-calendar": ["＋ 新增日程", "＋ Add schedule"],
     "#share-post": ["✦ 分享進度", "✦ Share progress"],
     "#open-friend": ["＋ 加入好友", "＋ Add friend"],
     "#logout": ["登出", "Log out"],
     ".today-btn": ["回到今天", "Today"],
     "#save-profile": ["儲存變更", "Save changes"],
-    "#save-schedule": ["儲存行程", "Save schedule"],
-    "#delete-schedule": ["刪除行程", "Delete schedule"],
     "#save-settings": ["儲存設定", "Save settings"],
     "#send-friend-request": ["送出好友邀請", "Send request"]
   };
@@ -1476,10 +1682,6 @@ document.getElementById("reset-account").addEventListener("click", () => {
   appData.schedule = {};
   appData.user.bestStreak = 0;
   appData.user.currentStreak = 0;
-  Object.keys(events).forEach((key) => delete events[key]);
-  Object.keys(scheduleTimes).forEach((key) => delete scheduleTimes[key]);
-  safeSetItem("habitly-schedule", "{}");
-  safeSetItem("habitly-schedule-times", "{}");
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   safeSetItem("habitly-app-data", JSON.stringify(appData));
   persistCurrentData();
@@ -1497,9 +1699,11 @@ const notificationsList = document.getElementById("notifications-list");
 const notificationCount = document.getElementById("notification-count");
 const friendsList = document.getElementById("friends-list");
 const socialState = { incoming: [], friends: [] };
-const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
-}[character]));
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+  }[character]));
+}
 // ── 通知：好友邀請（可接受／拒絕）＋ 按讚、留言、一起養成、好友接受 ──
 const activityList = document.getElementById("activity-list");
 const notificationState = { items: [], unread: 0, seen: new Set(), loaded: false, error: "" };
@@ -1872,6 +2076,10 @@ function isGroupId(value) {
 function safeAvatarColor(color) {
   return ["avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple", "avatar-blue", "avatar-yellow"].includes(color) ? color : "avatar-indigo";
 }
+// 共同習慣的圖示：自己有連結的習慣就用自己的，否則用小組範本的
+function groupSymbol(group) {
+  return habitSymbol(appData.habits.find((habit) => habit.groupId === group?.id) || group?.habit);
+}
 function safeHabitIcon(icon) {
   return ["mint", "blue", "orange", "purple"].includes(icon) ? icon : "purple";
 }
@@ -2027,7 +2235,7 @@ function renderGroupSide() {
       const avatars = (group.members || []).filter((member) => !member.is_me).slice(0, 3)
         .map((member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${escapeHtml((member.name || member.handle || "?").slice(0, 1))}</span>`)
         .join("");
-      return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">✦</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
+      return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">${escapeHtml(groupSymbol(group))}</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
     }).join("")}</div>`;
   }
   container.innerHTML = `<h2>我的共同習慣</h2>${body}`;
@@ -2101,7 +2309,7 @@ function renderGroupModal() {
   const total = Number(data.member_count) || 1;
   const timeText = template.timeType === "range" && template.startTime && template.endTime ? `${template.startTime} - ${template.endTime}` : template.time;
   const scheduleText = [template.frequency, timeText].filter(Boolean).join(" · ");
-  const summary = `<div class="group-summary"><span class="habit-icon ${safeHabitIcon(template.icon)}">✦</span><div><strong>${escapeHtml(scheduleText || "共同習慣")}</strong><span>${total} 人一起養成</span></div></div>`;
+  const summary = `<div class="group-summary"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(groupSymbol(data))}</span><div><strong>${escapeHtml(scheduleText || "共同習慣")}</strong><span>${total} 人一起養成</span></div></div>`;
   if (!data.is_member) {
     groupBody.innerHTML = `${summary}<p class="modal-help">你目前不在這個共同習慣裡，可以在動態的貼文上按「＋ 一起養成」加入。</p>`;
     return;
@@ -2221,7 +2429,7 @@ function renderPostHtml(post) {
     const groupCount = groupId && memberCount
       ? (inGroup ? `<button class="group-count open-group" type="button" data-group-id="${escapeHtml(groupId)}">${countLabel} ›</button>` : `<span class="group-count">${countLabel}</span>`)
       : "";
-    habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">✦</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span>${groupCount}</div>${joinButton}</div>`;
+    habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">${escapeHtml(habitSymbol(habit))}</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span>${groupCount}</div>${joinButton}</div>`;
   }
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
@@ -2287,6 +2495,7 @@ function habitPayload(habit) {
   return {
       name: habit.name,
       icon: habit.icon || "purple",
+      symbol: habitSymbol(habit),
       frequency: habit.frequency || "",
       frequencyType: habit.frequencyType || (habit.frequency === "每日" ? "daily" : "custom"),
       weekdays: habit.weekdays || [],
@@ -2332,11 +2541,12 @@ function createHabitFromTemplate(source, extra = {}) {
     weekdays: Array.isArray(source.weekdays) ? source.weekdays.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6) : [],
     customFrequency: source.customFrequency || "",
     icon: ["mint", "blue", "orange", "purple"].includes(source.icon) ? source.icon : "purple",
+    symbol: habitSymbol(source),
+    createdAt: currentDateKey(),
     done: false,
     ...extra
   };
   appData.habits.push(habit);
-  if (frequencyType !== "custom") createAutomaticSchedules(habit);
   persistCurrentData();
   renderHabitViews();
   renderCalendar();

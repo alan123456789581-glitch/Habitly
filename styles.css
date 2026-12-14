@@ -340,3 +340,200 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .post-habit-main button.group-count{border:0;background:transparent;padding:0;color:var(--accent);font:600 12px inherit;cursor:pointer;text-align:left}
 .group-hint{margin:8px 0 0;font-size:12px}
 .heading-buttons{display:inline-flex;gap:14px;align-items:center}
+
+/* ==========================================================================
+   我的習慣與日程表改版（2026-12）
+   ========================================================================== */
+.hc-purple{--habit-c:#8b78db}.hc-mint{--habit-c:#2fb383}.hc-blue{--habit-c:#3d8ee8}.hc-orange{--habit-c:#f29b38}
+.habit-symbol{display:inline-grid;place-items:center;width:42px;height:42px;border-radius:12px;font-size:20px;line-height:1;flex:none}
+.habit-symbol.small{width:32px;height:32px;font-size:16px;border-radius:9px}
+.habit-symbol.large{width:52px;height:52px;font-size:26px;border-radius:14px}
+.dark-theme :is(.habit-icon,.habit-symbol,.symbol-choice.selected).purple{background:#2a2545;color:#b3a6f5}
+.dark-theme :is(.habit-icon,.habit-symbol,.symbol-choice.selected).mint{background:#15352a;color:#5fd3a8}
+.dark-theme :is(.habit-icon,.habit-symbol,.symbol-choice.selected).blue{background:#152a45;color:#7fb4f5}
+.dark-theme :is(.habit-icon,.habit-symbol,.symbol-choice.selected).orange{background:#3d2a12;color:#f7b866}
+
+/* 我的習慣 */
+.habit-library{display:block;margin-bottom:32px}
+.library-section{margin-bottom:26px}
+.library-section-title{display:flex;align-items:baseline;gap:8px;font-size:16px;margin:0 0 10px;letter-spacing:-.2px}
+.library-section-title span{font-size:13px;font-weight:500;color:var(--muted)}
+.library-empty{margin:0;color:var(--muted);font-size:13px}
+.habit-library-empty{min-height:160px}
+.habit-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.habit-card{display:flex;align-items:center;gap:12px;min-width:0;padding:14px 14px 14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);cursor:pointer;transition:border-color .15s}
+.habit-card:hover{border-color:#d4d4d8}
+.dark-theme .habit-card:hover{border-color:#3a3a40}
+.habit-card-main{flex:1;min-width:0}
+.habit-card-main>strong{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.habit-card-sub{display:block;margin-top:2px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.habit-card-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
+.habit-streak{font-size:12px;font-weight:600;color:var(--muted)}
+.habit-streak.hot{color:var(--ink)}
+.week-dots{display:inline-flex;align-items:center;gap:4px}
+.week-dot{display:block;width:9px;height:9px;border-radius:50%;box-sizing:border-box}
+.week-dot.done{background:var(--habit-c)}
+.week-dot.missed{border:1.5px solid #cfcfd4}
+.week-dot.today{border:1.5px solid var(--habit-c)}
+.week-dot.off,.week-dot.skipped,.week-dot.upcoming{width:5px;height:5px;margin:0 2px;background:var(--line)}
+.dark-theme .week-dot.missed{border-color:#4a4a50}
+.dark-theme .week-dot.off,.dark-theme .week-dot.skipped{background:#34343a}
+.habit-card-main .habit-group-tag{display:inline-flex;align-items:center;gap:6px;margin-top:8px;padding:3px 10px 3px 5px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:500 12px inherit;cursor:pointer;max-width:100%}
+.habit-card-main .habit-group-tag:hover{border-color:var(--accent);color:var(--accent)}
+.habit-card-main .habit-group-tag .habit-group-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.habit-card-action{flex:none;display:flex;align-items:center}
+.habit-check{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;border:2px solid var(--line);background:var(--surface);color:transparent;font:700 18px inherit;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+.habit-check:hover{border-color:var(--done);color:var(--done)}
+.habit-check.done{background:var(--done);border-color:var(--done);color:#fff}
+.next-pill{font-size:12px;color:var(--muted);background:var(--surface-2);padding:5px 10px;border-radius:999px;white-space:nowrap}
+.today-empty{min-height:0;padding:14px 4px;align-items:flex-start}
+
+/* 習慣頁 */
+.habit-details-modal{width:480px;max-width:100%}
+.habit-page-head{display:flex;align-items:center;gap:14px;margin:4px 0 14px}
+.habit-page-info{min-width:0}
+.habit-page-info strong,.habit-page-info span{display:block}
+.habit-page-info strong{font-size:14px}
+.habit-page-info span{font-size:12px;color:var(--muted);margin-top:3px}
+.habit-page-actions{display:flex;gap:8px;margin-bottom:16px}
+.habit-page-actions .secondary-btn{padding:8px 14px;font:600 13px inherit}
+.habit-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:16px}
+.habit-stat{background:var(--surface-2);border-radius:12px;padding:12px}
+.habit-stat strong,.habit-stat span{display:block}
+.habit-stat strong{font-size:22px;font-weight:800;letter-spacing:-.5px}
+.habit-stat span{font-size:11px;color:var(--muted);margin-top:2px}
+.habit-month{border:1px solid var(--line);border-radius:14px;padding:12px 12px 6px}
+.habit-month-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.habit-month-nav strong{font-size:14px}
+.habit-month-nav button{width:30px;height:30px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);cursor:pointer;font-size:16px}
+.habit-month-nav button:hover{background:var(--surface-2)}
+.habit-month-days,.habit-month-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+.habit-month-days span{font-size:11px;color:var(--muted);padding:2px 0 4px}
+.hm-day{position:relative;aspect-ratio:1;min-width:0;border:0;border-radius:10px;background:transparent;color:var(--ink);font:600 13px inherit;cursor:pointer;padding:0}
+.hm-day:not(:disabled):hover{background:var(--surface-2)}
+.hm-day.done,.hm-day.done:hover{background:var(--habit-c);color:#fff}
+.hm-day.missed{box-shadow:inset 0 0 0 1.5px rgba(217,83,79,.45)}
+.hm-day.today{box-shadow:inset 0 0 0 2px var(--habit-c)}
+.hm-day.off,.hm-day.upcoming{color:var(--muted);font-weight:500}
+.hm-day.skipped{color:var(--muted);text-decoration:line-through}
+.hm-day.is-today:not(.done){color:var(--accent);font-weight:800}
+.hm-day:disabled{opacity:.4;cursor:default}
+.hm-day.has-note::after{content:"";position:absolute;left:50%;bottom:4px;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor;opacity:.75}
+.habit-month-help{margin:8px 2px 4px!important;font-size:12px}
+.habit-section-title{font-size:14px;margin:20px 0 10px}
+.habit-journal{display:grid;gap:10px}
+.habit-journal-empty{margin:0;color:var(--muted);font-size:13px}
+.journal-entry{border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.journal-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.journal-head strong{font-size:13px}
+.journal-status{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:var(--surface-2);color:var(--muted)}
+.journal-status.completed{background:var(--done-soft);color:var(--done)}
+.journal-status.missed{background:var(--miss-soft);color:var(--miss)}
+.journal-note{margin:8px 0 0;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.journal-media{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.journal-media img,.journal-media video{width:76px;height:56px;border-radius:8px;object-fit:cover;background:var(--surface-2)}
+.journal-actions{display:flex;gap:14px;margin-top:8px}
+
+/* 圖示與顏色選擇 */
+.picker-field{margin:14px 0}
+.picker-label{display:block;color:var(--ink);font-size:12px;font-weight:600;margin-bottom:8px}
+.symbol-picker{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
+.symbol-choice{display:grid;place-items:center;aspect-ratio:1;min-width:0;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:18px;line-height:1;cursor:pointer}
+.symbol-choice:hover{background:var(--surface-2)}
+.symbol-choice.selected{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.symbol-choice{color:var(--ink)}
+.symbol-choice.selected.purple{background:#efebff;color:#8b78db}
+.symbol-choice.selected.mint{background:#dff8ef;color:#4eb28e}
+.symbol-choice.selected.blue{background:#e7f0ff;color:#648fcb}
+.symbol-choice.selected.orange{background:#fff0dd;color:#eba243}
+.color-picker{display:flex;gap:12px}
+.color-swatch{width:30px;height:30px;border:0;border-radius:50%;background:var(--habit-c);cursor:pointer;box-shadow:0 0 0 2px var(--surface)}
+.color-swatch.selected{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--ink)}
+.delete-habit-btn{display:block;width:100%;margin-top:8px;padding:10px;border:0;border-radius:10px;background:transparent;color:var(--miss);font:600 13px inherit;cursor:pointer}
+.delete-habit-btn:hover{background:var(--miss-soft)}
+
+/* 日程表 */
+.calendar-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:18px;align-items:start}
+.calendar-layout .calendar-card{padding:16px 16px 12px}
+.calendar-layout .calendar-toolbar{gap:10px;margin-bottom:8px}
+.calendar-layout .calendar-toolbar strong{font-size:16px}
+.calendar-layout .calendar-days span{padding:6px 0}
+.calendar-layout .calendar-grid{border-top:0;gap:4px}
+.calendar-grid .calendar-cell{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0;min-height:84px;padding:8px;border:0;border-radius:12px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.calendar-grid .calendar-cell:hover,.dark-theme .calendar-grid .calendar-cell:not(.muted):hover{background:transparent;box-shadow:none}
+@media(hover:hover){.calendar-grid .calendar-cell:hover,.dark-theme .calendar-grid .calendar-cell:not(.muted):hover{background:var(--surface-2)}}
+.calendar-grid .calendar-cell.all-done,.dark-theme .calendar-grid .calendar-cell.all-done:not(.muted):hover{background:var(--done-soft)}
+.calendar-grid .calendar-cell.selected,.dark-theme .calendar-grid .calendar-cell.selected,.dark-theme .calendar-grid .calendar-cell.selected:not(.muted):hover{box-shadow:inset 0 0 0 2px var(--accent)}
+.calendar-grid .calendar-cell.today,.dark-theme .calendar-grid .calendar-cell.today{color:var(--ink);font-weight:400}
+.calendar-grid .calendar-cell.today:not(.all-done),.dark-theme .calendar-grid .calendar-cell.today:not(.all-done){background:transparent}
+.calendar-grid .calendar-cell.muted{color:#c4c4c4}
+.dark-theme .calendar-grid .calendar-cell.muted{color:#4a4a50}
+.calendar-grid .calendar-cell.muted .cell-dots{opacity:.45}
+.cell-day{display:inline-grid;place-items:center;min-width:26px;height:26px;padding:0 4px;border-radius:999px;font-size:13px;font-weight:600}
+.calendar-cell.today .cell-day{background:var(--accent);color:#fff}
+.cell-dots{display:flex;flex-wrap:wrap;gap:4px}
+.cell-dots em{font-style:normal;font-size:10px;line-height:8px;color:var(--muted)}
+.cal-dot{display:block;width:8px;height:8px;border-radius:50%;box-sizing:border-box}
+.cal-dot.done{background:var(--habit-c)}
+.cal-dot.missed{border:1.5px solid #cfcfd4}
+.cal-dot.today{border:1.5px solid var(--habit-c)}
+.cal-dot.upcoming{background:var(--habit-c);opacity:.3}
+.dark-theme .cal-dot.missed{border-color:#4a4a50}
+.calendar-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 4px 0;font-size:12px;color:var(--muted)}
+.legend-dot{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;vertical-align:0;box-sizing:border-box}
+.legend-dot.done{background:var(--ink)}
+.legend-dot.missed{border:1.5px solid #cfcfd4}
+.legend-dot.upcoming{background:var(--ink);opacity:.3}
+.dark-theme .legend-dot.missed{border-color:#4a4a50}
+.day-panel{position:sticky;top:96px;padding:18px}
+.day-panel-head strong{display:block;font-size:16px}
+.day-panel-head span{display:block;margin-top:2px;font-size:13px;color:var(--muted)}
+.day-rows{display:grid;margin:12px 0 4px}
+.day-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.day-row-open{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.day-row-main{min-width:0}
+.day-row-main strong,.day-row-main span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.day-row-main strong{font-size:14px}
+.day-row-main span{font-size:12px;color:var(--muted)}
+.day-row-actions{display:flex;align-items:center;gap:8px;flex:none}
+.day-check{border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);padding:6px 12px;font:700 12px inherit;white-space:nowrap;cursor:pointer}
+.day-check:hover{border-color:var(--done);color:var(--done)}
+.day-check.done,.day-check.done:hover{background:var(--done);border-color:var(--done);color:#fff}
+.day-row.missed .day-check{color:var(--miss);border-color:rgba(217,83,79,.35)}
+.day-row-note{font-size:12px;color:var(--muted);white-space:nowrap}
+.day-row-more{color:var(--muted);font-size:12px;white-space:nowrap}
+.day-row-more:hover{color:var(--ink)}
+.day-row.skipped .day-row-main strong{color:var(--muted);text-decoration:line-through}
+.day-panel-empty{margin:14px 0 4px;color:var(--muted);font-size:13px}
+.day-panel .day-add{margin-top:10px;padding:10px 14px;font:600 13px inherit}
+.extra-habit-options{display:grid;gap:6px;margin-top:12px}
+.extra-habit-option{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:inherit;font:inherit;text-align:left;cursor:pointer}
+.extra-habit-option:hover{background:var(--surface-2)}
+.extra-habit-main{flex:1;min-width:0}
+.extra-habit-main strong,.extra-habit-main span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.extra-habit-main strong{font-size:14px}
+.extra-habit-main span{font-size:12px;color:var(--muted)}
+.extra-habit-add{font-size:18px;color:var(--accent);flex:none}
+
+@media(max-width:1100px){
+  .calendar-layout{grid-template-columns:minmax(0,1fr)}
+  .day-panel{position:static}
+}
+@media(max-width:900px){
+  .habit-cards{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:620px){
+  .habit-card{padding:12px}
+  .habit-symbol{width:38px;height:38px;font-size:18px}
+  .habit-check{width:36px;height:36px;font-size:16px}
+  .calendar-layout .calendar-card{padding:10px 8px 10px}
+  .calendar-layout .calendar-grid{gap:2px}
+  .calendar-grid .calendar-cell{align-items:center;gap:4px;min-height:54px;padding:4px 2px;border-radius:10px}
+  .cell-day{min-width:24px;height:24px;font-size:12px;padding:0 3px}
+  .cell-dots{justify-content:center;gap:2px}
+  .cal-dot{width:6px;height:6px}
+  .cal-dot.missed,.cal-dot.today{border-width:1px}
+  .cell-dots em{font-size:9px;line-height:6px}
+  .day-panel{padding:14px}
+  .symbol-picker{grid-template-columns:repeat(6,minmax(0,1fr))}
+}
