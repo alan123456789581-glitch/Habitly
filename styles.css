@@ -537,3 +537,98 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
   .day-panel{padding:14px}
   .symbol-picker{grid-template-columns:repeat(6,minmax(0,1fr))}
 }
+
+/* ==========================================================================
+   互動與動畫（2026-12）：切換分頁、彈出視窗、按壓回饋、提示訊息都集中在這裡
+   系統開啟「減少動態效果」時，上面的 prefers-reduced-motion 規則會全部關掉
+   ========================================================================== */
+:root{--ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.4,0,1,1);--dur-fast:.14s;--dur:.22s;--dur-slow:.32s}
+html{-webkit-tap-highlight-color:transparent}
+button,a,label,select,.habit-card,.habit-item,.calendar-cell{touch-action:manipulation}
+
+/* 顏色、邊框、陰影的變化都用同一組節奏淡入淡出，不再瞬間跳色 */
+button,input,select,textarea,.handle-input,.search,.nav-item,.habit-check,.habit-card,.habit-item,.calendar-cell,.profile-avatar,.topbar{
+  transition:background-color var(--dur) var(--ease-out),border-color var(--dur) var(--ease-out),color var(--dur) var(--ease-out),box-shadow var(--dur) var(--ease-out),opacity var(--dur) var(--ease-out),transform var(--dur-fast) var(--ease-out)
+}
+.switch i,.switch i:before{transition-duration:.25s;transition-timing-function:var(--ease-out)}
+.progress i,.highlight .completion-progress #weekly-completion-progress{transition:width .6s var(--ease-out)}
+.topbar.scrolled{border-bottom-color:var(--line)}
+
+/* 按下去稍微縮一下、放開彈回：手機上也看得出有點到 */
+.primary-btn:active:not(:disabled),.secondary-btn:active:not(:disabled),.danger-btn:active,.join-habit:active:not(:disabled),.day-check:active,.check:active,.rest-btn:active,.delete-habit-btn:active,.habit-group-tag:active{transform:scale(.97)}
+.habit-check:active{transform:scale(.88)}
+.icon-btn:active,.close-modal:active,.calendar-toolbar button:active,.habit-month-nav button:active,.post-photo-preview button:active,.avatar-small:active{transform:scale(.9)}
+.calendar-grid .calendar-cell:active,.hm-day:active:not(:disabled){transform:scale(.93)}
+.nav-item:active{transform:scale(.97)}
+.symbol-choice:active,.color-swatch:active,.color-choice:active{transform:scale(.9)}
+.habit-card:active:not(:has(button:active)),.habit-item:active:not(:has(button:active)){transform:scale(.985)}
+.overview-post:active,.activity-item:active,.group-side-item:active,.group-post:active,.extra-habit-option:active,.day-row-open:active,.profile-card:active{transform:scale(.98)}
+.like-btn:active,.comment-toggle:active{transform:scale(.9)}
+.text-btn:active,.feed-tabs button:active,.logout-btn:active,.auth-switch:active,.delete-post:active,.delete-comment:active,.remove-media:active{opacity:.55}
+.mobile-nav-item svg{transition:transform var(--dur-fast) var(--ease-out)}
+.mobile-nav-item:active svg{transform:scale(.86)}
+.mobile-nav-item.active svg{animation:nav-pop .42s var(--ease-out)}
+@keyframes nav-pop{0%{transform:scale(.8)}55%{transform:scale(1.1)}100%{transform:scale(1)}}
+.like-icon{display:inline-block}
+@media(hover:hover){
+  .habit-card:hover{transform:translateY(-1px);box-shadow:0 8px 20px rgba(17,20,24,.07)}
+  .dark-theme .habit-card:hover{box-shadow:0 8px 20px rgba(0,0,0,.4)}
+}
+
+/* 切換分頁：新頁面淡入並微微上浮 */
+.view.active{animation:view-in var(--dur-slow) var(--ease-out)}
+@keyframes view-in{from{opacity:0;transform:translateY(6px)}}
+
+/* 彈出視窗：背景淡入、視窗浮上；關閉時反向收起（不支援的舊瀏覽器維持直接開關） */
+.modal-backdrop{opacity:0;transition:opacity var(--dur) var(--ease-out),display var(--dur) allow-discrete}
+.modal-backdrop.open{opacity:1}
+.modal-backdrop:not(.open){pointer-events:none}
+.modal-backdrop .modal{transition:transform var(--dur-slow) var(--ease-out)}
+.modal-backdrop:not(.open) .modal{transform:translateY(10px) scale(.97);transition-duration:var(--dur);transition-timing-function:var(--ease-in)}
+@starting-style{
+  .modal-backdrop.open{opacity:0}
+  .modal-backdrop.open .modal{transform:translateY(16px) scale(.96)}
+}
+@media(max-width:620px){
+  .modal-backdrop:not(.open) .modal{transform:translateY(28px)}
+  @starting-style{.modal-backdrop.open .modal{transform:translateY(36px)}}
+}
+/* 視窗開著時鎖住後面的頁面，捲軸消失的寬度用 padding 補回來，畫面不會左右跳 */
+html.modal-locked{overflow:hidden}
+html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
+
+/* 本週進度長條：第一次出現時長上來，之後數字變了就平滑伸縮 */
+.bars b{transform-origin:bottom;transition:height .5s var(--ease-out);animation:bar-grow .6s var(--ease-out) backwards}
+.bars div:nth-child(2) b{animation-delay:.03s}.bars div:nth-child(3) b{animation-delay:.06s}.bars div:nth-child(4) b{animation-delay:.09s}
+.bars div:nth-child(5) b{animation-delay:.12s}.bars div:nth-child(6) b{animation-delay:.15s}.bars div:nth-child(7) b{animation-delay:.18s}
+@keyframes bar-grow{from{transform:scaleY(0)}}
+
+/* 載入中的骨架：先排好版面，資料來了直接換上，不會整塊跳動 */
+.sk{display:block;position:relative;overflow:hidden;border-radius:8px;background:var(--surface-2)}
+.sk::after{content:"";position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,255,255,.65),transparent);animation:sk-shimmer 1.4s ease-in-out infinite}
+.dark-theme .sk::after{background:linear-gradient(90deg,transparent,rgba(255,255,255,.07),transparent)}
+@keyframes sk-shimmer{to{transform:translateX(100%)}}
+.sk-avatar{width:34px;height:34px;border-radius:50%;flex:none}
+.sk-line{height:10px;border-radius:999px}
+.sk-line+.sk-line{margin-top:8px}
+.post-head .sk-avatar{margin-top:0}
+.skeleton-post .sk-body{margin-top:18px}
+.skeleton-post,.skeleton-row{pointer-events:none}
+.skeleton-row{display:flex;align-items:center;gap:10px;padding:10px 6px}
+.skeleton-row>div{flex:1;min-width:0}
+.comment-list{display:grid;gap:12px}
+
+/* 提示訊息：取代會擋住畫面的 alert，幾秒後自己收起，點一下也能關 */
+.toast-region{position:fixed;z-index:30;left:0;right:0;bottom:calc(24px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:8px;padding:0 16px;pointer-events:none}
+.toast{display:flex;align-items:flex-start;gap:10px;max-width:440px;padding:11px 16px;border-radius:14px;background:var(--ink);color:var(--surface);font-size:14px;font-weight:500;line-height:1.45;box-shadow:0 12px 32px rgba(0,0,0,.2);pointer-events:auto;cursor:pointer;animation:toast-in var(--dur-slow) var(--ease-out)}
+.toast-text{white-space:pre-line;word-break:break-word}
+.toast-icon{flex:none;display:grid;place-items:center;width:20px;height:20px;margin-top:1px;border-radius:50%;font-size:12px;font-weight:800;color:#fff}
+.toast.success .toast-icon{background:var(--done)}
+.toast.error .toast-icon{background:var(--miss)}
+.toast.leaving{animation:toast-out .2s var(--ease-in) forwards}
+@keyframes toast-in{from{opacity:0;transform:translateY(14px) scale(.96)}}
+@keyframes toast-out{to{opacity:0;transform:translateY(8px) scale(.96)}}
+@media(max-width:620px){.toast-region{bottom:calc(80px + env(safe-area-inset-bottom))}}
+
+/* 切換深淺色：整頁一起淡過去（視窗本身的進出場不受影響） */
+.theme-switching body,.theme-switching body :not(.modal-backdrop,.modal),.theme-switching body :not(.modal-backdrop,.modal)::before,.theme-switching body :not(.modal-backdrop,.modal)::after{transition:background-color .35s ease,border-color .35s ease,color .35s ease,box-shadow .35s ease,fill .35s ease,stroke .35s ease!important}

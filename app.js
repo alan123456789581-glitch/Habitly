@@ -1,4 +1,98 @@
 const pad = (value) => String(value).padStart(2, "0");
+
+// ───────────── 動畫與提示訊息 ─────────────
+// 系統開啟「減少動態效果」時，JS 觸發的動畫一律略過（CSS 的部分在 styles.css 處理）
+const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+const EASE_OUT = "cubic-bezier(.22, 1, .36, 1)";
+function animateOnce(element, keyframes, options = {}) {
+  if (!element || typeof element.animate !== "function" || reducedMotion.matches) return null;
+  return element.animate(keyframes, { duration: 240, easing: EASE_OUT, ...options });
+}
+// 選取、按讚、打卡的小彈跳
+function popElement(element, scale = 1.16) {
+  return animateOnce(element, [{ transform: "scale(1)" }, { transform: `scale(${scale})`, offset: 0.4 }, { transform: "scale(1)" }], { duration: 360 });
+}
+// 欄位沒填好：左右輕輕晃一下，提示要改哪裡
+function shakeElement(element) {
+  return animateOnce(element, [{ transform: "translateX(0)" }, { transform: "translateX(-6px)" }, { transform: "translateX(5px)" }, { transform: "translateX(-3px)" }, { transform: "translateX(0)" }], { duration: 320, easing: "ease-out" });
+}
+// 新出現或換掉的內容：淡入並從 (dx, dy) 滑回原位
+function slideIn(element, { dx = 0, dy = 6, duration = 260, delay = 0 } = {}) {
+  return animateOnce(element, [{ opacity: 0, transform: `translate(${dx}px, ${dy}px)` }, { opacity: 1, transform: "none" }], { duration, delay, fill: delay ? "backwards" : "auto" });
+}
+// 依選項出現的欄位（星期、時段…）：顯示時從上方淡入，不是突然冒出來
+function revealToggle(element, show) {
+  const wasHidden = element.classList.contains("hidden");
+  element.classList.toggle("hidden", !show);
+  if (show && wasHidden) slideIn(element, { dy: -6, duration: 220 });
+}
+// 刪除的項目：淡出並把高度收起來，下面的內容順順地補上
+function collapseElement(element) {
+  const style = getComputedStyle(element);
+  return animateOnce(element, [
+    { opacity: 1, height: `${element.offsetHeight}px`, paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, marginBottom: style.marginBottom, overflow: "hidden" },
+    { opacity: 0, height: "0px", paddingTop: "0px", paddingBottom: "0px", marginBottom: "0px", overflow: "hidden" }
+  ], { duration: 260, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" });
+}
+// 數字變動時從舊值滾到新值（看不到的時候直接換）
+const countFrames = new WeakMap();
+function setCount(node, value) {
+  if (!node) return;
+  const target = Number(value) || 0;
+  const from = Number(String(node.textContent).replace(/[^\d.-]/g, "")) || 0;
+  cancelAnimationFrame(countFrames.get(node));
+  if (from === target || reducedMotion.matches || !node.parentElement?.offsetParent) {
+    node.textContent = target.toLocaleString();
+    return;
+  }
+  const start = performance.now();
+  const step = (now) => {
+    const progress = Math.min(1, (now - start) / 600);
+    node.textContent = Math.round(from + (target - from) * (1 - (1 - progress) ** 3)).toLocaleString();
+    if (progress < 1) countFrames.set(node, requestAnimationFrame(step));
+  };
+  countFrames.set(node, requestAnimationFrame(step));
+}
+// iOS Safari 要有 touchstart 監聽，按鈕的 :active 按壓效果才會出現
+document.addEventListener("touchstart", () => {}, { passive: true });
+
+// 提示訊息：取代大部分的 alert，不會擋住操作；tone 是 success / error / info
+const toastRegion = document.createElement("div");
+toastRegion.className = "toast-region";
+toastRegion.setAttribute("role", "status");
+toastRegion.setAttribute("aria-live", "polite");
+document.body.appendChild(toastRegion);
+const toastTimers = new WeakMap();
+function dismissToast(toast) {
+  if (!toast.isConnected || toast.classList.contains("leaving")) return;
+  clearTimeout(toastTimers.get(toast));
+  toast.classList.add("leaving");
+  setTimeout(() => toast.remove(), reducedMotion.matches ? 0 : 200);
+}
+function showToast(message, tone = "info") {
+  const toast = document.createElement("div");
+  toast.className = `toast ${tone}`;
+  if (tone === "success" || tone === "error") {
+    const icon = document.createElement("span");
+    icon.className = "toast-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = tone === "success" ? "✓" : "!";
+    toast.appendChild(icon);
+  }
+  const text = document.createElement("span");
+  text.className = "toast-text";
+  text.textContent = message;
+  toast.appendChild(text);
+  toast.addEventListener("click", () => dismissToast(toast));
+  toastRegion.appendChild(toast);
+  // 同時最多留 3 則，舊的先收起來
+  const active = [...toastRegion.querySelectorAll(".toast:not(.leaving)")];
+  active.slice(0, Math.max(0, active.length - 3)).forEach(dismissToast);
+  const duration = Math.min(7000, (tone === "error" ? 3800 : 2400) + String(message).length * 40);
+  toastTimers.set(toast, setTimeout(() => dismissToast(toast), duration));
+  return toast;
+}
+
 const initialDate = new Date();
 const initialDateKey = (offset) => {
   const date = new Date(initialDate);
@@ -155,7 +249,7 @@ document.getElementById("login-form").addEventListener("submit", (event) => {
   window.location.reload();
 });
 
-function persistCurrentData() {
+function persistNow() {
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   safeSetItem("habitly-settings", JSON.stringify(appData.settings));
   safeSetItem("habitly-app-data", JSON.stringify(appData));
@@ -165,6 +259,29 @@ function persistCurrentData() {
   }
   return saveRemoteData();
 }
+// 存檔延後一下下：先讓畫面更新、視窗收起來再寫入（資料多、或沒登入時照片存在紀錄裡，同步寫會讓點擊卡住）
+// 同一次操作裡呼叫好幾次也只會寫一次；離開頁面或切到背景前一定會寫完
+let persistTimer = null;
+let persistStopped = false;
+function persistCurrentData() {
+  if (!persistTimer && !persistStopped) persistTimer = setTimeout(flushPersist, 250);
+}
+function flushPersist() {
+  if (!persistTimer) return Promise.resolve();
+  clearTimeout(persistTimer);
+  persistTimer = null;
+  return persistNow();
+}
+// 登出清掉這台裝置的資料後呼叫：之後不再存檔，離開頁面時也不會把資料寫回去
+function stopPersisting() {
+  persistStopped = true;
+  clearTimeout(persistTimer);
+  persistTimer = null;
+}
+window.addEventListener("pagehide", flushPersist);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) flushPersist();
+});
 
 function remoteEmail(handle) {
   return `${handle.replace(/[^a-z0-9._-]/g, "")}@habitly.app`;
@@ -293,7 +410,10 @@ if (supabaseEnabled) {
 const views = document.querySelectorAll(".view");
 const navItems = document.querySelectorAll(".nav-item[data-view], .mobile-nav-item[data-view]");
 
+let currentViewId = document.querySelector(".view.active")?.id || "overview";
 function showView(viewId) {
+  if (viewId === currentViewId) return;
+  currentViewId = viewId;
   views.forEach((view) => view.classList.toggle("active", view.id === viewId));
   navItems.forEach((item) => {
     const active = item.dataset.view === viewId;
@@ -303,7 +423,16 @@ function showView(viewId) {
   window.scrollTo({ top: 0 });
 }
 
-navItems.forEach((item) => item.addEventListener("click", () => showView(item.dataset.view)));
+// 再點一次目前所在的分頁：平滑捲回最上面（和手機 App 的分頁列一樣）
+navItems.forEach((item) => item.addEventListener("click", () => {
+  if (item.dataset.view === currentViewId) window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
+  else showView(item.dataset.view);
+}));
+// 頁面往下捲時，頂列下方出現分隔線
+const topbar = document.querySelector(".topbar");
+const syncTopbar = () => topbar?.classList.toggle("scrolled", window.scrollY > 4);
+window.addEventListener("scroll", syncTopbar, { passive: true });
+syncTopbar();
 document.querySelectorAll(".nav-item[data-view='community'], .mobile-nav-item[data-view='community']").forEach((item) => item.addEventListener("click", () => loadFeed()));
 document.querySelectorAll("[data-view-link]").forEach((item) => item.addEventListener("click", () => showView(item.dataset.viewLink)));
 
@@ -458,7 +587,9 @@ async function migrateInlineMedia() {
         log.media = next;
         delete log.photo;
         moved += uploaded.length;
-        await persistCurrentData();
+        // 每搬完一筆就馬上存好（不等延後存檔），中途關掉也不會重複上傳
+        persistCurrentData();
+        await flushPersist();
       }
     }
   } finally {
@@ -588,9 +719,8 @@ function bindHabitCheck(check, habit) {
   check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
   check.classList.toggle("completed-action", status === "completed");
   check.classList.toggle("in-progress-action", status === "in-progress");
-  check.addEventListener("click", () => {
-    if (status !== "completed") openReflection(habit, check.closest(".habit-item"), check);
-  });
+  // 已完成的也能點開，查看或修改今天的紀錄（以前點了沒有任何反應）
+  check.addEventListener("click", () => openReflection(habit, check.closest(".habit-item"), check));
 }
 document.getElementById("close-reflection-modal").addEventListener("click", () => {
   if (reflectionSaving) return;
@@ -638,7 +768,7 @@ document.getElementById("reflection-media").addEventListener("change", async (ev
   reflectionMedia.push(...added);
   hint.textContent = MEDIA_HINT;
   renderReflectionMedia();
-  if (skipped.length) window.alert(`這些檔案沒有加進來：\n${skipped.join("\n")}`);
+  if (skipped.length) showToast(`這些檔案沒有加進來：\n${skipped.join("\n")}`, "error");
 });
 document.getElementById("save-reflection").addEventListener("click", async () => {
   if (!reflectionHabit || reflectionSaving) return;
@@ -655,7 +785,7 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   try {
     media = await prepareReflectionMedia(hint);
   } catch (error) {
-    window.alert(`${error.message}\n紀錄還沒儲存，可以再按一次儲存。`);
+    showToast(`${error.message}\n紀錄還沒儲存，可以再按一次儲存。`, "error");
     return;
   } finally {
     reflectionSaving = false;
@@ -687,15 +817,35 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
     check.classList.toggle("completed-action", status === "completed");
   }
   Object.assign(profile, appData.user);
+  // 存檔交給 persistCurrentData（會稍微延後），視窗可以馬上收起來
   persistCurrentData();
   applyProfile();
-  updateWeeklyCompletionRate();
   renderHabitViews();
   renderHabitDetails();
   renderCalendar();
   reflectionHabit = null;
   reflectionModal.classList.remove("open");
+  if (status === "completed" && !alreadyCompleted) celebrateCheckin(habit, date);
+  else showToast("已儲存紀錄", "success");
 });
+// 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
+function celebrateCheckin(habit, date) {
+  const id = CSS.escape(habit.id);
+  const targets = [
+    document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`),
+    date === currentDateKey() ? document.querySelector(`.habit-item[data-habit-id="${id}"] .check`) : null,
+    date === selectedCalendarKey ? document.querySelector(`#day-panel .day-row[data-habit-id="${id}"] .day-check.done`) : null,
+    selectedDetailsHabit === habit ? document.querySelector(`#habit-month-grid .hm-day[data-date="${date}"]`) : null
+  ];
+  targets.forEach((element) => {
+    animateOnce(element, [{ transform: "scale(.6)" }, { transform: "scale(1.18)", offset: 0.55 }, { transform: "scale(1)" }], { duration: 520 });
+    animateOnce(element, [{ boxShadow: "0 0 0 0 rgba(34, 160, 107, .5)" }, { boxShadow: "0 0 0 12px rgba(34, 160, 107, 0)" }], { duration: 700, easing: "ease-out" });
+  });
+  const stats = habitStats(habit);
+  const streak = !isCustomHabit(habit) && stats.current > 1 ? ` · 🔥 連續 ${stats.current} ${streakUnit(habit)}` : "";
+  const label = date === currentDateKey() ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
+  showToast(`${label}「${habit.name}」${streak}`, "success");
+}
 document.getElementById("complete-reflection").addEventListener("click", () => {
   document.getElementById("reflection-status").value = "completed";
   document.getElementById("save-reflection").click();
@@ -725,15 +875,13 @@ function formatDuration(minutes) {
 }
 function updateHabitTimeFields() {
   const allDay = habitTimeType.value === "all-day";
-  habitTimeRange.classList.toggle("hidden", allDay);
+  revealToggle(habitTimeRange, !allDay);
   const minutes = getDurationMinutes(habitStartTime.value, habitEndTime.value);
   habitTimePreview.textContent = allDay ? "全天都可以完成" : minutes > 0 ? `時長：${formatDuration(minutes)}` : "結束時間必須晚於開始時間";
 }
 habitFrequencyType.addEventListener("change", () => {
-  const weekly = habitFrequencyType.value === "weekly";
-  const custom = habitFrequencyType.value === "custom";
-  habitWeekdayOptions.classList.toggle("hidden", !weekly);
-  habitCustomFrequencyField.classList.toggle("hidden", !custom);
+  revealToggle(habitWeekdayOptions, habitFrequencyType.value === "weekly");
+  revealToggle(habitCustomFrequencyField, habitFrequencyType.value === "custom");
 });
 habitTimeType.addEventListener("change", updateHabitTimeFields);
 habitStartTime.addEventListener("input", updateHabitTimeFields);
@@ -744,24 +892,27 @@ document.getElementById("create-habit").addEventListener("click", () => {
   const name = document.getElementById("habit-name").value.trim();
   if (!name) {
     document.getElementById("habit-name").focus();
+    shakeElement(document.getElementById("habit-name"));
     return;
   }
   const frequencyType = habitFrequencyType.value;
   const weekdays = [...habitWeekdayOptions.querySelectorAll("input:checked")].map((input) => Number(input.value));
   if (frequencyType === "weekly" && weekdays.length === 0) {
-    window.alert("請至少選擇一個星期。");
+    showToast("請至少選擇一個星期。", "error");
+    shakeElement(habitWeekdayOptions);
     return;
   }
   const customFrequency = document.getElementById("habit-custom-frequency").value.trim();
   if (frequencyType === "custom" && !customFrequency) {
     document.getElementById("habit-custom-frequency").focus();
+    shakeElement(document.getElementById("habit-custom-frequency"));
     return;
   }
   const timeType = habitTimeType.value;
   const startTime = habitStartTime.value;
   const endTime = habitEndTime.value;
   if (timeType === "range" && getDurationMinutes(startTime, endTime) <= 0) {
-    window.alert("結束時間必須晚於開始時間。");
+    showToast("結束時間必須晚於開始時間。", "error");
     habitEndTime.focus();
     return;
   }
@@ -796,6 +947,11 @@ document.getElementById("create-habit").addEventListener("click", () => {
   habitEndTime.value = "09:00";
   updateHabitTimeFields();
   habitWeekdayOptions.querySelectorAll("input").forEach((input) => { input.checked = false; });
+  // 新卡片浮上來並亮一下框，一眼就看到剛加的是哪個
+  const card = document.querySelector(`.habit-card[data-habit-id="${CSS.escape(habit.id)}"]`);
+  slideIn(card, { dy: 10, duration: 380 });
+  animateOnce(card, [{ boxShadow: "0 0 0 2px rgba(0, 149, 246, .55)" }, { boxShadow: "0 0 0 2px rgba(0, 149, 246, 0)" }], { duration: 1600, easing: "ease-in" });
+  showToast(`已新增「${habit.name}」`, "success");
 });
 
 // ───────────── 日程：依習慣的頻率算出每天要做什麼 ─────────────
@@ -1082,17 +1238,42 @@ function renderDayPanel() {
     + (rows ? `<div class="day-rows">${rows}</div>` : '<p class="day-panel-empty">這天可以休息，或加做一個習慣。</p>')
     + '<button class="secondary-btn full day-add" type="button" data-action="add-extra">＋ 這天加做其他習慣</button>';
 }
+// 換月份時，月曆往前／往後滑進來（direction：1 是下個月、-1 是上個月）
+function monthIndex(date) {
+  return date.getFullYear() * 12 + date.getMonth();
+}
+function animateCalendarSwap(direction) {
+  if (direction) {
+    slideIn(calendarGrid, { dx: direction * 20, dy: 0, duration: 280 });
+    slideIn(document.getElementById("calendar-title"), { dx: direction * 8, dy: 0, duration: 280 });
+  }
+  slideIn(dayPanel, { dy: 4, duration: 220 });
+}
 function selectCalendarDay(key) {
+  const previousKey = selectedCalendarKey;
   selectedCalendarKey = key;
   const date = keyToDate(key);
-  if (date.getFullYear() !== calendarDate.getFullYear() || date.getMonth() !== calendarDate.getMonth()) {
+  const direction = Math.sign(monthIndex(date) - monthIndex(calendarDate));
+  const cell = calendarGrid.querySelector(`.calendar-cell[data-date="${key}"]`);
+  if (direction || !cell) {
     calendarDate = new Date(date.getFullYear(), date.getMonth(), 1);
+    renderCalendar();
+    animateCalendarSwap(direction);
+  } else {
+    // 同一個月：只把選取框移過去，不用整個月曆重畫（框線會平滑地淡入淡出）
+    calendarGrid.querySelectorAll(".calendar-cell.selected").forEach((item) => {
+      item.classList.remove("selected");
+      item.setAttribute("aria-pressed", "false");
+    });
+    cell.classList.add("selected");
+    cell.setAttribute("aria-pressed", "true");
+    renderDayPanel();
+    if (key !== previousKey) slideIn(dayPanel, { dy: 4, duration: 220 });
   }
-  renderCalendar();
   // 手機版的清單在月曆下方：清單不在畫面裡時捲過去
   if (dayPanel && window.matchMedia("(max-width: 1100px)").matches) {
     const top = dayPanel.getBoundingClientRect().top;
-    if (top > window.innerHeight - 260) window.scrollTo({ top: window.scrollY + top - 90, behavior: "smooth" });
+    if (top > window.innerHeight - 260) window.scrollTo({ top: window.scrollY + top - 90, behavior: reducedMotion.matches ? "auto" : "smooth" });
   }
 }
 function moveCalendarMonth(step) {
@@ -1101,6 +1282,7 @@ function moveCalendarMonth(step) {
   const thisMonth = calendarDate.getFullYear() === now.getFullYear() && calendarDate.getMonth() === now.getMonth();
   selectedCalendarKey = thisMonth ? currentDateKey() : dateKey(calendarDate);
   renderCalendar();
+  animateCalendarSwap(Math.sign(step));
 }
 calendarGrid?.addEventListener("click", (event) => {
   const cell = event.target.closest(".calendar-cell[data-date]");
@@ -1141,15 +1323,21 @@ document.getElementById("extra-habit-options").addEventListener("click", (event)
   addExtra(habit, extraModalKey);
   scheduleModal.classList.remove("open");
   afterScheduleChange();
+  // 剛加做的那一列滑進來
+  if (extraModalKey === selectedCalendarKey) slideIn(dayPanel.querySelector(`.day-row[data-habit-id="${CSS.escape(habit.id)}"]`), { dy: 8, duration: 320 });
+  showToast(`${formatDayTitle(extraModalKey)} 加做「${habit.name}」`, "success");
 });
 document.getElementById("close-schedule-modal").addEventListener("click", () => scheduleModal.classList.remove("open"));
 document.getElementById("calendar-prev").addEventListener("click", () => moveCalendarMonth(-1));
 document.getElementById("calendar-next").addEventListener("click", () => moveCalendarMonth(1));
 document.getElementById("calendar-today").addEventListener("click", () => {
+  const direction = Math.sign(monthIndex(new Date()) - monthIndex(calendarDate));
+  const changed = direction !== 0 || selectedCalendarKey !== currentDateKey();
   calendarDate = new Date();
   calendarDate.setDate(1);
   selectedCalendarKey = currentDateKey();
   renderCalendar();
+  if (changed) animateCalendarSwap(direction);
 });
 
 // 圖示與顏色選擇（新增、編輯習慣共用）
@@ -1171,11 +1359,16 @@ function setupHabitPickers(symbolPicker, colorPicker) {
   };
   symbolPicker.addEventListener("click", (event) => {
     const button = event.target.closest("[data-value]");
-    if (button) choose(symbolPicker, button.dataset.value);
+    if (!button) return;
+    choose(symbolPicker, button.dataset.value);
+    popElement(button, 1.14);
   });
   colorPicker.addEventListener("click", (event) => {
     const button = event.target.closest("[data-value]");
-    if (button) choose(colorPicker, button.dataset.value);
+    if (!button) return;
+    choose(colorPicker, button.dataset.value);
+    popElement(button, 1.18);
+    popElement(symbolPicker.querySelector(".symbol-choice.selected"), 1.08);
   });
   return {
     set(symbol, color) {
@@ -1234,7 +1427,7 @@ function applyProfile() {
 }
 function updateCheckinCount() {
   const total = appData.habits.reduce((sum, habit) => sum + (habit.logs || []).filter((log) => (log.status || "completed") === "completed").length, 0);
-  document.getElementById("total-checkins").firstChild.textContent = total.toLocaleString();
+  setCount(document.getElementById("total-checkins").firstChild, total);
   document.getElementById("total-checkins-foot").textContent = total ? `共 ${appData.habits.length} 個習慣在進行中` : "每一次完成都會留在你的紀錄裡";
 }
 
@@ -1270,7 +1463,7 @@ function updateStreaks() {
   appData.user.bestStreak = best;
   profile.currentStreak = current;
   profile.bestStreak = best;
-  document.getElementById("user-best-streak").firstChild.textContent = best;
+  setCount(document.getElementById("user-best-streak").firstChild, best);
   const bestFoot = document.querySelector("#user-best-streak + .stat-foot");
   if (bestFoot) bestFoot.lastChild.textContent = best ? ` 目前連續 ${current} 天` : " 開始你的第一個紀錄";
   const streakCard = document.querySelector(".streak-card");
@@ -1301,12 +1494,18 @@ document.querySelectorAll(".color-choice").forEach((choice) => {
   choice.addEventListener("click", () => {
     profile.color = choice.dataset.color;
     document.querySelectorAll(".color-choice").forEach((item) => item.classList.toggle("selected", item === choice));
+    // 上方的預覽頭像跟著換色，選了馬上看得到
+    const preview = document.getElementById("profile-preview-avatar");
+    preview.classList.remove("avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple");
+    preview.classList.add(profile.color);
+    popElement(choice, 1.15);
   });
 });
 document.getElementById("save-profile").addEventListener("click", () => {
   const name = profileNameInput.value.trim();
   if (!name) {
     profileNameInput.focus();
+    shakeElement(profileNameInput);
     return;
   }
   const nextHandle = profileHandleInput.value.replace(/^@+/, "").trim().toLowerCase();
@@ -1314,13 +1513,13 @@ document.getElementById("save-profile").addEventListener("click", () => {
   if (!account && !supabaseEnabled) return;
   const handleChanged = nextHandle !== profile.handle;
   if (!/^[a-z0-9._-]{1,30}$/.test(nextHandle)) {
-    window.alert("使用者 ID 只能使用英文字母、數字、句點、底線或連字號。");
+    showToast("使用者 ID 只能使用英文字母、數字、句點、底線或連字號。", "error");
     profileHandleInput.focus();
     return;
   }
   if (handleChanged && supabaseEnabled) {
     // 雲端帳號用使用者 ID 組成登入帳號，改了之後會無法用新 ID 登入，所以先不開放
-    window.alert("雲端帳號目前無法更改使用者 ID，因為登入時會用到它。");
+    showToast("雲端帳號目前無法更改使用者 ID，因為登入時會用到它。", "error");
     profileHandleInput.value = profile.handle;
     profileHandleInput.focus();
     return;
@@ -1329,12 +1528,12 @@ document.getElementById("save-profile").addEventListener("click", () => {
     if (account) {
       const changes = recentHandleChanges(account);
       if (changes.length >= 2) {
-        window.alert("使用者 ID 在 30 天內最多只能更改 2 次。");
+        showToast("使用者 ID 在 30 天內最多只能更改 2 次。", "error");
         profileHandleInput.focus();
         return;
       }
       if (authAccounts[nextHandle] && nextHandle !== sessionHandle) {
-        window.alert("這個使用者 ID 已經被使用。");
+        showToast("這個使用者 ID 已經被使用。", "error");
         profileHandleInput.focus();
         return;
       }
@@ -1344,19 +1543,20 @@ document.getElementById("save-profile").addEventListener("click", () => {
   if (wantsPasswordChange) {
     if (supabaseEnabled) {
       if (!newPasswordInput.value || newPasswordInput.value.length < 6 || newPasswordInput.value !== confirmPasswordInput.value) {
-        window.alert("新密碼至少需要 6 個字元，且兩次輸入必須相同。");
+        showToast("新密碼至少需要 6 個字元，且兩次輸入必須相同。", "error");
         newPasswordInput.focus();
         return;
       }
       supabaseClient.auth.updateUser({ password: newPasswordInput.value }).then(({ error }) => {
-        if (error) window.alert(`密碼更新失敗：${error.message}`);
+        if (error) showToast(`密碼更新失敗：${error.message}`, "error");
+        else showToast("密碼已更新", "success");
       });
     } else if (currentPasswordInput.value !== account.password) {
-      window.alert("目前密碼不正確。");
+      showToast("目前密碼不正確。", "error");
       currentPasswordInput.focus();
       return;
     } else if (newPasswordInput.value.length < 6 || newPasswordInput.value !== confirmPasswordInput.value) {
-      window.alert("新密碼至少需要 6 個字元，且兩次輸入必須相同。");
+      showToast("新密碼至少需要 6 個字元，且兩次輸入必須相同。", "error");
       newPasswordInput.focus();
       return;
     } else {
@@ -1377,10 +1577,12 @@ document.getElementById("save-profile").addEventListener("click", () => {
     safeSetItem("habitly-session", sessionHandle);
   }
   safeSetItem("habitly-profile", JSON.stringify(profile));
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
   persistCurrentData();
+  // 換了使用者 ID 時帳號清單要馬上寫好，避免重新整理後對不上
+  if (handleChanged) flushPersist();
   applyProfile();
   profileModal.classList.remove("open");
+  showToast("已儲存個人檔案", "success");
 });
 applyProfile();
 
@@ -1394,6 +1596,7 @@ function createHabitItem(habit, key = currentDateKey()) {
   const item = document.createElement("article");
   const status = getHabitStatus(habit, key);
   item.className = `habit-item habit-details-trigger ${status}`;
+  item.dataset.habitId = habit.id;
   item.innerHTML = `<button class="check" aria-label="習慣狀態"></button><div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div>`;
   item.querySelector(".habit-icon").textContent = habitSymbol(habit);
   item.querySelector("strong").textContent = habit.name;
@@ -1619,14 +1822,16 @@ document.getElementById("habit-month-grid").addEventListener("click", (event) =>
   if (!day || day.disabled || !selectedDetailsHabit) return;
   openRecordEditor({ habit: selectedDetailsHabit, date: day.dataset.date });
 });
-document.getElementById("habit-month-prev").addEventListener("click", () => {
-  habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() - 1, 1);
+// 習慣頁換月份：月曆和心得往同一個方向滑進來
+function moveHabitMonth(step) {
+  habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() + step, 1);
   renderHabitDetails();
-});
-document.getElementById("habit-month-next").addEventListener("click", () => {
-  habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() + 1, 1);
-  renderHabitDetails();
-});
+  slideIn(document.getElementById("habit-month-grid"), { dx: step * 20, dy: 0, duration: 280 });
+  slideIn(document.getElementById("habit-month-title"), { dx: step * 8, dy: 0, duration: 280 });
+  slideIn(document.getElementById("habit-details-list"), { dy: 6, duration: 260 });
+}
+document.getElementById("habit-month-prev").addEventListener("click", () => moveHabitMonth(-1));
+document.getElementById("habit-month-next").addEventListener("click", () => moveHabitMonth(1));
 // 分享紀錄時附上照片影片：雲端的檔案要先下載，超過 4 秒（例如大影片）就只分享文字
 async function collectShareFiles(habit, date, media) {
   const gather = (async () => {
@@ -1657,12 +1862,12 @@ async function shareHabitRecord(habit, date, log, status) {
     }
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(text);
-      window.alert("分享內容已複製，可貼給好友。");
+      showToast("分享內容已複製，可貼給好友。", "success");
     } else {
       window.alert(text);
     }
   } catch (error) {
-    if (error?.name !== "AbortError") window.alert("分享失敗，請稍後再試。");
+    if (error?.name !== "AbortError") showToast("分享失敗，請稍後再試。", "error");
   }
 }
 function openHabitDetails(habit) {
@@ -1689,11 +1894,13 @@ function getFrequencyType(habit) {
   if (["daily", "weekly", "custom"].includes(habit.frequencyType)) return habit.frequencyType;
   return habit.frequency === "每日" || habit.frequency === "每天" ? "daily" : "custom";
 }
-function updateSettingsFrequencyFields() {
-  settingsHabitWeekdayOptions.classList.toggle("hidden", settingsHabitFrequencyType.value !== "weekly");
-  settingsHabitCustomField.classList.toggle("hidden", settingsHabitFrequencyType.value !== "custom");
+// animate：使用者自己切換時才播淡入；打開視窗時直接擺好
+function updateSettingsFrequencyFields(animate = false) {
+  const toggle = animate ? revealToggle : (element, show) => element.classList.toggle("hidden", !show);
+  toggle(settingsHabitWeekdayOptions, settingsHabitFrequencyType.value === "weekly");
+  toggle(settingsHabitCustomField, settingsHabitFrequencyType.value === "custom");
 }
-settingsHabitFrequencyType.addEventListener("change", updateSettingsFrequencyFields);
+settingsHabitFrequencyType.addEventListener("change", () => updateSettingsFrequencyFields(true));
 // 頻率改了：把昨天以前用的規則記下來，過去的打卡紀錄和連續天數照舊計算
 function recordRuleChange(habit, previousRule) {
   const today = currentDateKey();
@@ -1725,7 +1932,7 @@ function openHabitSettings() {
 document.getElementById("open-habit-settings").addEventListener("click", openHabitSettings);
 document.getElementById("close-habit-settings").addEventListener("click", () => habitSettingsModal.classList.remove("open"));
 settingsHabitTimeType.addEventListener("change", () => {
-  settingsHabitTimeRange.classList.toggle("hidden", settingsHabitTimeType.value === "all-day");
+  revealToggle(settingsHabitTimeRange, settingsHabitTimeType.value !== "all-day");
 });
 document.getElementById("save-habit-settings").addEventListener("click", () => {
   const habit = selectedDetailsHabit;
@@ -1734,14 +1941,27 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
   const timeType = settingsHabitTimeType.value;
   const startTime = document.getElementById("settings-habit-start").value;
   const endTime = document.getElementById("settings-habit-end").value;
-  if (!name) return window.alert("請輸入習慣名稱。");
-  if (timeType === "range" && getDurationMinutes(startTime, endTime) <= 0) return window.alert("結束時間必須晚於開始時間。");
+  if (!name) {
+    showToast("請輸入習慣名稱。", "error");
+    shakeElement(document.getElementById("settings-habit-name"));
+    return;
+  }
+  if (timeType === "range" && getDurationMinutes(startTime, endTime) <= 0) {
+    showToast("結束時間必須晚於開始時間。", "error");
+    shakeElement(settingsHabitTimeRange);
+    return;
+  }
   const frequencyType = settingsHabitFrequencyType.value;
   const weekdays = [...settingsHabitWeekdayOptions.querySelectorAll("input:checked")].map((input) => Number(input.value));
   const customFrequency = settingsHabitCustomInput.value.trim();
-  if (frequencyType === "weekly" && weekdays.length === 0) return window.alert("請至少選擇一個星期。");
+  if (frequencyType === "weekly" && weekdays.length === 0) {
+    showToast("請至少選擇一個星期。", "error");
+    shakeElement(settingsHabitWeekdayOptions);
+    return;
+  }
   if (frequencyType === "custom" && !customFrequency) {
     settingsHabitCustomInput.focus();
+    shakeElement(settingsHabitCustomInput);
     return;
   }
   const previousType = getFrequencyType(habit);
@@ -1771,6 +1991,7 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
   renderCalendar();
   renderHabitDetails();
   habitSettingsModal.classList.remove("open");
+  showToast("已更新習慣", "success");
 });
 document.getElementById("delete-habit").addEventListener("click", () => {
   const habit = selectedDetailsHabit;
@@ -1791,6 +2012,7 @@ document.getElementById("delete-habit").addEventListener("click", () => {
   renderHabitViews();
   renderCalendar();
   applyProfile();
+  showToast(`已刪除「${habit.name}」`, "success");
 });
 document.getElementById("close-habit-details-modal").addEventListener("click", () => {
   selectedDetailsHabit = null;
@@ -1807,7 +2029,9 @@ function renderWeeklyProgress() {
   if (!bars) return;
   const weekStart = getWeekStart(new Date());
   const todayKey = currentDateKey();
-  bars.innerHTML = "";
+  // 已經有 7 根長條就沿用，只改高度，打卡後長條會平滑地長高
+  const reuse = bars.children.length === 7;
+  if (!reuse) bars.innerHTML = "";
   for (let offset = 0; offset < 7; offset += 1) {
     const date = new Date(weekStart);
     date.setDate(weekStart.getDate() + offset);
@@ -1815,15 +2039,17 @@ function renderWeeklyProgress() {
     const due = habitsDueOn(key);
     const completed = due.filter((habit) => isHabitCompletedOn(habit, key)).length;
     const percentage = due.length ? Math.round((completed / due.length) * 100) : 0;
-    const day = document.createElement("div");
-    const bar = document.createElement("b");
-    const label = document.createElement("span");
+    const day = reuse ? bars.children[offset] : document.createElement("div");
+    const bar = reuse ? day.querySelector("b") : document.createElement("b");
+    const label = reuse ? day.querySelector("span") : document.createElement("span");
     bar.style.height = `${percentage}%`;
     bar.classList.toggle("today", key === todayKey);
     bar.title = `${completed} / ${due.length} 個習慣已完成`;
     label.textContent = weekdayNames[date.getDay()];
-    day.append(bar, label);
-    bars.appendChild(day);
+    if (!reuse) {
+      day.append(bar, label);
+      bars.appendChild(day);
+    }
   }
 }
 function updateWeeklyCompletionRate() {
@@ -1840,7 +2066,7 @@ function updateWeeklyCompletionRate() {
     });
   }
   const rate = total ? Math.round((completed / total) * 100) : 0;
-  document.getElementById("weekly-completion-rate").firstChild.textContent = rate;
+  setCount(document.getElementById("weekly-completion-rate").firstChild, rate);
   const progress = document.getElementById("weekly-completion-progress");
   progress.style.width = `${rate}%`;
   progress.setAttribute("aria-valuenow", String(rate));
@@ -1874,8 +2100,16 @@ const settingsDefaults = { ...initialAppData.settings, ...appData.settings };
 const settings = { ...settingsDefaults, ...(JSON.parse(localStorage.getItem("habitly-settings") || "{}")) };
 if (settings.language === "繁體中文") settings.language = "zh";
 if (settings.language === "English") settings.language = "en";
-function applyTheme() {
-  document.body.classList.toggle("dark-theme", settings.theme === "dark");
+// animate：從設定切換時讓整頁顏色一起淡過去，而不是一閃就換掉
+let themeSwitchTimer = null;
+function applyTheme({ animate = false } = {}) {
+  const dark = settings.theme === "dark";
+  if (animate && !reducedMotion.matches && dark !== document.body.classList.contains("dark-theme")) {
+    document.documentElement.classList.add("theme-switching");
+    clearTimeout(themeSwitchTimer);
+    themeSwitchTimer = setTimeout(() => document.documentElement.classList.remove("theme-switching"), 450);
+  }
+  document.body.classList.toggle("dark-theme", dark);
 }
 function applyLanguage() {
   const english = settings.language === "en";
@@ -1940,18 +2174,18 @@ document.getElementById("save-settings").addEventListener("click", () => {
   settings.socialAlerts = document.getElementById("setting-social-alerts").checked;
   if (settings.socialAlerts && "Notification" in window && Notification.permission === "default") {
     Notification.requestPermission().then((permission) => {
-      if (permission !== "granted") window.alert("瀏覽器沒有允許通知，App 內的通知列表仍然可以使用。");
+      if (permission !== "granted") showToast("瀏覽器沒有允許通知，App 內的通知列表仍然可以使用。");
     });
   } else if (settings.socialAlerts && !browserNotificationsAllowed()) {
-    window.alert("這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。App 內的通知列表仍然可以使用。");
+    showToast("這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。App 內的通知列表仍然可以使用。");
   }
   appData.settings = { ...appData.settings, ...settings };
   safeSetItem("habitly-settings", JSON.stringify(settings));
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
   persistCurrentData();
-  applyTheme();
+  applyTheme({ animate: true });
   applyLanguage();
   settingsModal.classList.remove("open");
+  showToast(settings.language === "en" ? "Settings saved" : "已儲存設定", "success");
 });
 document.getElementById("reset-account").addEventListener("click", () => {
   if (!window.confirm("確定要清除所有習慣、日程與打卡紀錄（包含照片和影片）嗎？好友不會被刪除。")) return;
@@ -1968,6 +2202,7 @@ document.getElementById("reset-account").addEventListener("click", () => {
   renderCalendar();
   applyProfile();
   settingsModal.classList.remove("open");
+  showToast("已清除習慣與打卡紀錄", "success");
 });
 
 const friendModal = document.getElementById("friend-modal");
@@ -1998,8 +2233,12 @@ function notificationText(item) {
 }
 function updateNotificationBadge() {
   const total = socialState.incoming.length + notificationState.unread;
+  const previous = Number(notificationCount.dataset.total) || 0;
+  notificationCount.dataset.total = String(total);
   notificationCount.textContent = total > 99 ? "99+" : String(total);
   notificationCount.classList.toggle("hidden", total === 0);
+  // 有新通知時紅點跳一下
+  if (total > previous) popElement(notificationCount, 1.35);
 }
 function renderActivity() {
   if (notificationState.items.length) {
@@ -2106,8 +2345,10 @@ document.getElementById("open-friend").addEventListener("click", () => friendMod
 document.getElementById("close-friend-modal").addEventListener("click", () => friendModal.classList.remove("open"));
 document.getElementById("open-notifications").addEventListener("click", async () => {
   notificationsModal.classList.add("open");
-  if (!notificationState.loaded) activityList.innerHTML = '<p class="modal-help">載入中…</p>';
+  const firstLoad = !notificationState.loaded;
+  if (firstLoad) activityList.innerHTML = skeletonRows(3);
   await Promise.all([loadSocialState(), loadNotifications()]);
+  if (firstLoad) slideIn(activityList, { dy: 4, duration: 240 });
   await markNotificationsRead();
 });
 document.getElementById("close-notifications").addEventListener("click", () => notificationsModal.classList.remove("open"));
@@ -2120,7 +2361,7 @@ notificationsList.addEventListener("click", async (event) => {
     decision
   });
   if (error || !data) {
-    window.alert(`好友邀請處理失敗：${error?.message || "邀請已失效"}`);
+    showToast(`好友邀請處理失敗：${error?.message || "邀請已失效"}`, "error");
     return;
   }
   await loadSocialState();
@@ -2134,17 +2375,17 @@ document.getElementById("send-friend-request").addEventListener("click", async (
   if (supabaseEnabled && supabaseUser) {
     const { error } = await supabaseClient.rpc("send_habitly_friend_request", { target_handle: friendId });
     if (error) {
-      window.alert(`好友邀請失敗：${error.message}`);
+      showToast(`好友邀請失敗：${error.message}`, "error");
       return;
     }
-    window.alert("好友邀請已送出，對方登入後即可看到。");
+    showToast("好友邀請已送出，對方登入後即可看到。", "success");
   } else {
     if (!appData.friends.some((friend) => friend.handle === friendId)) {
       appData.friends.push({ id: `request-${Date.now()}`, name: friendId, handle: friendId, status: "pending" });
       safeSetItem("habitly-app-data", JSON.stringify(appData));
       persistCurrentData();
     }
-    window.alert("目前為離線模式，好友邀請只會保存在本機。");
+    showToast("目前為離線模式，好友邀請只會保存在本機。");
   }
   friendIdInput.value = "";
   friendModal.classList.remove("open");
@@ -2210,12 +2451,12 @@ postPhotoInput.addEventListener("change", async () => {
   const file = postPhotoInput.files?.[0];
   if (!file) return;
   if (!file.type.startsWith("image/")) {
-    window.alert("請選擇照片檔案。");
+    showToast("請選擇照片檔案。", "error");
     postPhotoInput.value = "";
     return;
   }
   if (file.size > 20 * 1024 * 1024) {
-    window.alert("照片太大了（超過 20 MB），請換一張。");
+    showToast("照片太大了（超過 20 MB），請換一張。", "error");
     postPhotoInput.value = "";
     return;
   }
@@ -2226,10 +2467,11 @@ postPhotoInput.addEventListener("change", async () => {
     postPhoto = { blob, previewUrl: URL.createObjectURL(blob) };
     postPhotoImg.src = postPhoto.previewUrl;
     postPhotoPreview.classList.remove("hidden");
+    animateOnce(postPhotoPreview, [{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 280 });
     postPhotoHint.textContent = `已壓縮為 ${Math.max(1, Math.round(blob.size / 1024))} KB`;
   } catch (error) {
     clearPostPhoto();
-    window.alert(error.message);
+    showToast(error.message, "error");
   }
   updatePostComposer();
 });
@@ -2245,7 +2487,7 @@ function postImageUrl(path) {
 }
 function openPostModal(habitId = "") {
   if (!supabaseEnabled || !supabaseUser) {
-    window.alert("請先登入雲端帳號後再分享。");
+    showToast("請先登入雲端帳號後再分享。");
     return;
   }
   const postAvatar = document.getElementById("post-avatar");
@@ -2278,7 +2520,7 @@ submitPost.addEventListener("click", async () => {
     if (upload.error) {
       submitPost.textContent = "發佈";
       updatePostComposer();
-      window.alert(`照片上傳失敗：${upload.error.message}\n（如果是第一次使用照片功能，請確認已在 Supabase 執行最新的 SQL。）`);
+      showToast(`照片上傳失敗：${upload.error.message}\n（如果是第一次使用照片功能，請確認已在 Supabase 執行最新的 SQL。）`, "error");
       return;
     }
     imagePath = upload.path;
@@ -2288,16 +2530,19 @@ submitPost.addEventListener("click", async () => {
   if (error) {
     if (imagePath) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([imagePath]);
     updatePostComposer();
-    window.alert(`分享失敗：${error.message}`);
+    showToast(`分享失敗：${error.message}`, "error");
     return;
   }
   clearPostPhoto();
   postModal.classList.remove("open");
+  showToast("已發佈到社群動態", "success");
   await loadFeed();
+  highlightNewestOwnPost();
 });
 
 const feedList = document.getElementById("feed-list");
-const feedState = { scope: "all", posts: [], loading: false, error: "" };
+// lastHtml：上次整串畫出來的內容；內容一樣就不重畫，照片才不會一直重新載入而閃爍
+const feedState = { scope: "all", posts: [], loading: false, error: "", lastHtml: null, lastKind: "" };
 const avatarColors = ["avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple", "avatar-blue", "avatar-yellow"];
 function formatRelativeTime(value) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
@@ -2311,27 +2556,84 @@ function formatRelativeTime(value) {
 function feedEmptyState(title, detail) {
   return `<div class="empty-state"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span></div>`;
 }
+// 載入中的骨架：先排出貼文的形狀，資料到了直接換上
+function feedSkeleton() {
+  return '<div class="post skeleton-post" aria-hidden="true"><div class="post-head"><span class="sk sk-avatar"></span><div><span class="sk sk-line" style="width:34%"></span><span class="sk sk-line" style="width:22%"></span></div></div><div class="sk-body"><span class="sk sk-line" style="width:92%"></span><span class="sk sk-line" style="width:68%"></span></div></div>'.repeat(3);
+}
+function skeletonRows(count) {
+  return '<div class="skeleton-row" aria-hidden="true"><span class="sk sk-avatar"></span><div><span class="sk sk-line" style="width:45%"></span><span class="sk sk-line" style="width:75%"></span></div></div>'.repeat(count);
+}
+// 直接改過 feedList 裡的元素後要呼叫：下次 renderFeed 一定重畫，不會留著改到一半的狀態
+function invalidateFeedHtml() {
+  feedState.lastHtml = null;
+}
+function setFeedHtml(html, kind) {
+  if (feedState.lastHtml === html) return;
+  // 從載入中／空白換成貼文時，貼文一則接一則浮上來
+  const reveal = kind === "posts" && feedState.lastKind !== "posts";
+  const active = document.activeElement;
+  const typing = active?.classList?.contains("comment-input") && feedList.contains(active)
+    ? { postId: active.dataset.postId, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  if (kind === "posts" && feedState.lastKind === "posts") {
+    // 貼文重畫時沿用已經載好的照片元素，照片不用重新載入、也不會閃一下
+    const holder = document.createElement("div");
+    holder.innerHTML = html;
+    holder.querySelectorAll(".post[data-post] .post-image img").forEach((fresh) => {
+      const postId = fresh.closest(".post").dataset.post;
+      const old = feedList.querySelector(`.post[data-post="${CSS.escape(postId)}"] .post-image img`);
+      if (old && old.getAttribute("src") === fresh.getAttribute("src")) fresh.replaceWith(old);
+    });
+    feedList.replaceChildren(...holder.childNodes);
+  } else {
+    feedList.innerHTML = html;
+  }
+  // 正在打留言時動態剛好更新：游標放回原本的留言框，打到一半的字也還在
+  if (typing) {
+    const input = feedList.querySelector(`.comment-input[data-post-id="${CSS.escape(typing.postId)}"]`);
+    if (input) {
+      input.focus({ preventScroll: true });
+      try {
+        input.setSelectionRange(typing.start, typing.end);
+      } catch (error) {
+        // 有些輸入框類型不支援游標位置，略過即可
+      }
+    }
+  }
+  feedState.lastHtml = html;
+  feedState.lastKind = kind;
+  feedList.setAttribute("aria-busy", String(kind === "loading"));
+  if (reveal) [...feedList.children].slice(0, 6).forEach((post, index) => slideIn(post, { dy: 10, duration: 340, delay: index * 50 }));
+}
 function renderFeed() {
   renderOverviewFeed();
   if (!supabaseEnabled || !supabaseUser) {
-    feedList.innerHTML = feedEmptyState("登入雲端帳號後即可查看社群動態", "離線模式不會連線到社群。");
+    setFeedHtml(feedEmptyState("登入雲端帳號後即可查看社群動態", "離線模式不會連線到社群。"), "empty");
     return;
   }
   if (feedState.error) {
-    feedList.innerHTML = feedEmptyState("社群動態暫時無法載入", feedState.error);
+    setFeedHtml(feedEmptyState("社群動態暫時無法載入", feedState.error), "error");
     return;
   }
   if (feedState.loading && feedState.posts.length === 0) {
-    feedList.innerHTML = feedEmptyState("載入中…", "正在取得最新動態。");
+    setFeedHtml(feedSkeleton(), "loading");
     return;
   }
   if (feedState.posts.length === 0) {
-    feedList.innerHTML = feedState.scope === "following"
+    setFeedHtml(feedState.scope === "following"
       ? feedEmptyState("你和好友還沒有分享任何動態", "加入好友，或先分享你自己的進度吧。")
-      : feedEmptyState("目前還沒有社群動態", "完成第一個習慣後，分享你的進步吧。");
+      : feedEmptyState("目前還沒有社群動態", "完成第一個習慣後，分享你的進步吧。"), "empty");
     return;
   }
-  feedList.innerHTML = feedState.posts.map(renderPostHtml).join("");
+  setFeedHtml(feedState.posts.map(renderPostHtml).join(""), "posts");
+}
+// 剛發的貼文：在動態最上面浮上來並亮一下框
+function highlightNewestOwnPost() {
+  const newest = feedState.posts.find((post) => post.is_mine);
+  const element = newest && feedList.querySelector(`.post[data-post="${CSS.escape(newest.id)}"]`);
+  if (!element) return;
+  slideIn(element, { dy: -10, duration: 360 });
+  animateOnce(element, [{ boxShadow: "0 0 0 2px rgba(0, 149, 246, .55)" }, { boxShadow: "0 0 0 2px rgba(0, 149, 246, 0)" }], { duration: 1800, easing: "ease-in" });
 }
 // ───────────── 共同習慣 ─────────────
 // 一起養成的人連在一起：看得到彼此每天有沒有完成（看不到筆記和照片）
@@ -2446,7 +2748,7 @@ function leaveGroupRemote(groupId) {
   });
   renderGroupSide();
   return supabaseClient.rpc("leave_habitly_group", { target_group: groupId }).then(({ error }) => {
-    if (error) window.alert(`離開共同習慣失敗：${error.message}`);
+    if (error) showToast(`離開共同習慣失敗：${error.message}`, "error");
     refreshGroupsSoon();
     return !error;
   });
@@ -2545,6 +2847,7 @@ async function loadGroupDetail() {
   groupModalState.error = error ? `共同習慣暫時無法載入：${friendlyError(error.message)}` : data ? "" : "找不到這個共同習慣。";
   if (data?.habit?.name) groupTitle.textContent = data.habit.name;
   renderGroupModal();
+  slideIn(groupBody, { dy: 4, duration: 240 });
 }
 // 依習慣的頻率算連續次數：今天還沒做不算中斷，休息日跳過
 function memberStats(member, template) {
@@ -2576,7 +2879,7 @@ function dayLabel(key) {
 function renderGroupModal() {
   const { data, loading, error } = groupModalState;
   if (loading && !data) {
-    groupBody.innerHTML = '<p class="modal-help">載入中…</p>';
+    groupBody.innerHTML = skeletonRows(4);
     return;
   }
   if (error || !data) {
@@ -2713,10 +3016,25 @@ function renderPostHtml(post) {
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
   const commentsOpen = commentState.open.has(post.id);
-  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><div class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</div><div><strong>${escapeHtml(name)}${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div>${post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${post.liked}">${post.liked ? "♥" : "♡"} <span>${Number(post.like_count) || 0}</span></button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}">💬 <span>${Number(post.comment_count) || 0}</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><div class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</div><div><strong>${escapeHtml(name)}${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div>${post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}">💬 <span>${Number(post.comment_count) || 0}</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+}
+function likeButtonInner(post) {
+  return `<span class="like-icon">${post.liked ? "♥" : "♡"}</span> <span>${Number(post.like_count) || 0}</span>`;
+}
+// 按讚只更新那一顆按鈕：不用整串重畫，照片不會閃、捲動位置也不會跳
+function updateLikeButton(post, { pop = false } = {}) {
+  const button = feedList.querySelector(`.like-btn[data-post-id="${CSS.escape(post.id)}"]`);
+  if (!button) return;
+  invalidateFeedHtml();
+  button.classList.toggle("liked", Boolean(post.liked));
+  button.setAttribute("aria-pressed", String(Boolean(post.liked)));
+  button.innerHTML = likeButtonInner(post);
+  if (pop) popElement(button.querySelector(".like-icon"), 1.45);
 }
 // 留言：展開哪些貼文、載入好的留言、還沒送出的草稿
 const commentState = { open: new Set(), data: new Map(), drafts: new Map() };
+// 正在送出留言的貼文：動態剛好重畫時，輸入框也維持送出中的狀態，不會重複送
+const commentSending = new Set();
 function renderCommentsHtml(post) {
   const state = commentState.data.get(post.id) || { loading: true, items: [], error: "" };
   let list;
@@ -2730,18 +3048,51 @@ function renderCommentsHtml(post) {
     return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}</small>${remove}</div><p>${escapeHtml(comment.body)}</p></div></div>`;
   }).join("");
   const draft = commentState.drafts.get(post.id) || "";
-  return `<div class="post-comments">${list}<form class="comment-form" data-post-id="${escapeHtml(post.id)}"><input class="comment-input" data-post-id="${escapeHtml(post.id)}" maxlength="300" placeholder="寫下留言…" value="${escapeHtml(draft)}" aria-label="留言" /><button class="primary-btn" type="submit">送出</button></form></div>`;
+  const sending = commentSending.has(post.id);
+  return `<div class="post-comments"><div class="comment-list">${list}</div><form class="comment-form" data-post-id="${escapeHtml(post.id)}"><input class="comment-input" data-post-id="${escapeHtml(post.id)}" maxlength="300" placeholder="寫下留言…" value="${escapeHtml(draft)}" aria-label="留言"${sending ? " readonly" : ""} /><button class="primary-btn" type="submit"${sending ? " disabled" : ""}>送出</button></form></div>`;
+}
+// 只更新這一則貼文的留言區：展開時滑出來；已經展開就只換留言清單，輸入框和正在打的字不動
+function updatePostComments(postId) {
+  const post = feedState.posts.find((item) => item.id === postId);
+  const article = feedList.querySelector(`.post[data-post="${CSS.escape(postId)}"]`);
+  if (!post || !article) return;
+  invalidateFeedHtml();
+  const open = commentState.open.has(postId);
+  const toggle = article.querySelector(".comment-toggle");
+  if (toggle) {
+    toggle.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    const count = toggle.querySelector("span");
+    if (count) count.textContent = String(Number(post.comment_count) || 0);
+  }
+  const block = article.querySelector(".post-comments");
+  if (!open) {
+    block?.remove();
+    return;
+  }
+  const template = document.createElement("template");
+  template.innerHTML = renderCommentsHtml(post);
+  const fresh = template.content.firstElementChild;
+  if (!block) {
+    article.appendChild(fresh);
+    slideIn(fresh, { dy: -6, duration: 240 });
+    return;
+  }
+  const list = block.querySelector(".comment-list");
+  const freshList = fresh.querySelector(".comment-list");
+  if (list && freshList) list.replaceWith(freshList);
+  else block.replaceWith(fresh);
 }
 async function loadComments(postId) {
   const previous = commentState.data.get(postId);
   commentState.data.set(postId, { loading: true, items: previous?.items || [], error: "" });
-  renderFeed();
+  updatePostComments(postId);
   const { data, error } = await supabaseClient.rpc("get_habitly_comments", { target_post: postId });
   const items = Array.isArray(data) ? data : [];
   commentState.data.set(postId, { loading: false, items: error ? previous?.items || [] : items, error: error?.message || "" });
   const post = feedState.posts.find((item) => item.id === postId);
   if (post && !error) post.comment_count = items.length;
-  renderFeed();
+  updatePostComments(postId);
 }
 function openComments(postId, focusInput = false) {
   commentState.open.add(postId);
@@ -2757,6 +3108,10 @@ function renderOverviewFeed() {
   if (!container) return;
   if (!supabaseEnabled || !supabaseUser) {
     container.innerHTML = '<div class="empty-state compact"><span>登入雲端帳號後，就能看到大家的習慣動態。</span></div>';
+    return;
+  }
+  if (feedState.loading && !feedState.posts.length) {
+    container.innerHTML = skeletonRows(3);
     return;
   }
   const posts = feedState.posts.slice(0, 3);
@@ -2801,9 +3156,10 @@ async function shareHabitToFeed(habit, note) {
   if (!supabaseEnabled || !supabaseUser) return;
   const error = await insertPost((note || `今天完成了「${habit.name}」！`).slice(0, 500), habit);
   if (error) {
-    window.alert(`紀錄已儲存，但分享失敗：${error.message}`);
+    showToast(`紀錄已儲存，但分享失敗：${error.message}`, "error");
     return;
   }
+  showToast("已分享到社群動態", "success");
   await loadFeed();
 }
 function createHabitFromTemplate(source, extra = {}) {
@@ -2837,12 +3193,12 @@ async function joinHabitFromPost(post) {
   if (!source?.name) return;
   const groupId = isGroupId(source.group_id) ? source.group_id : null;
   if (groupId && appData.habits.some((habit) => habit.groupId === groupId)) {
-    window.alert("你已經在這個共同習慣裡了。");
+    showToast("你已經在這個共同習慣裡了。");
     return;
   }
   const sameName = appData.habits.find((habit) => habit.name.trim() === String(source.name).trim());
   if (sameName && (!groupId || sameName.groupId)) {
-    window.alert(sameName.groupId ? "你已經有一個同名的共同習慣，先改名或刪除後再加入。" : "你已經有這個習慣了。");
+    showToast(sameName.groupId ? "你已經有一個同名的共同習慣，先改名或刪除後再加入。" : "你已經有這個習慣了。");
     return;
   }
   let template = source;
@@ -2860,7 +3216,7 @@ async function joinHabitFromPost(post) {
   let habit;
   if (sameName) {
     if (!joinedGroup) {
-      window.alert("你已經有這個習慣了。");
+      showToast("你已經有這個習慣了。");
       return;
     }
     // 已經有同名的習慣：直接把它接上共同習慣，過去的打卡也一起算
@@ -2883,9 +3239,9 @@ async function joinHabitFromPost(post) {
       if (error) console.warn("無法通知貼文作者：", error.message);
     });
   }
-  window.alert(sameName
+  showToast(sameName
     ? `已把你的「${habit.name}」接上共同習慣，和大家一起養成！`
-    : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`);
+    : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`, "success");
 }
 async function loadFeed() {
   if (!supabaseEnabled || !supabaseUser) {
@@ -2916,6 +3272,12 @@ document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.addEventList
 feedList.addEventListener("input", (event) => {
   if (event.target.matches(".comment-input")) commentState.drafts.set(event.target.dataset.postId, event.target.value);
 });
+function setCommentFormBusy(postId, busy) {
+  const form = feedList.querySelector(`.comment-form[data-post-id="${CSS.escape(postId)}"]`);
+  if (!form) return;
+  form.querySelector(".comment-input").readOnly = busy;
+  form.querySelector("button").disabled = busy;
+}
 feedList.addEventListener("submit", async (event) => {
   const form = event.target.closest(".comment-form");
   if (!form) return;
@@ -2928,19 +3290,34 @@ feedList.addEventListener("submit", async (event) => {
     input.focus();
     return;
   }
-  const button = form.querySelector("button");
-  button.disabled = true;
-  input.disabled = true;
-  const { error } = await supabaseClient.from("habitly_post_comments").insert({ post_id: postId, user_id: supabaseUser.id, body: body.slice(0, 300) });
+  if (commentSending.has(postId)) return;
+  commentSending.add(postId);
+  invalidateFeedHtml();
+  // 用唯讀而不是停用：送出時輸入框不會失去焦點，手機鍵盤也不會收起來，可以接著留下一則
+  setCommentFormBusy(postId, true);
+  let error = null;
+  try {
+    ({ error } = await supabaseClient.from("habitly_post_comments").insert({ post_id: postId, user_id: supabaseUser.id, body: body.slice(0, 300) }));
+  } catch (requestError) {
+    error = requestError;
+  } finally {
+    commentSending.delete(postId);
+    setCommentFormBusy(postId, false);
+  }
   if (error) {
-    button.disabled = false;
-    input.disabled = false;
-    window.alert(`留言失敗：${error.message}`);
+    showToast(`留言失敗：${error.message}`, "error");
     return;
   }
   commentState.drafts.delete(postId);
+  // 送出期間動態可能重畫過：清空現在畫面上的那個輸入框
+  const currentInput = feedList.querySelector(`.comment-input[data-post-id="${CSS.escape(postId)}"]`);
+  if (currentInput) currentInput.value = "";
   await loadComments(postId);
+  // 剛留的那則（排在最後）滑進來
+  const article = feedList.querySelector(`.post[data-post="${CSS.escape(postId)}"]`);
+  slideIn(article?.querySelector(".comment-list .comment:last-child"), { dy: 6, duration: 280 });
 });
+const likePending = new Set();
 feedList.addEventListener("click", async (event) => {
   if (!supabaseEnabled || !supabaseUser) return;
   const commentToggle = event.target.closest(".comment-toggle[data-post-id]");
@@ -2948,7 +3325,7 @@ feedList.addEventListener("click", async (event) => {
     const postId = commentToggle.dataset.postId;
     if (commentState.open.has(postId)) {
       commentState.open.delete(postId);
-      renderFeed();
+      updatePostComments(postId);
     } else {
       openComments(postId, true);
     }
@@ -2959,7 +3336,7 @@ feedList.addEventListener("click", async (event) => {
     if (!window.confirm("確定要刪除這則留言嗎？")) return;
     const { data, error } = await supabaseClient.from("habitly_post_comments").delete().eq("id", deleteComment.dataset.commentId).select("id");
     if (error || !data?.length) {
-      window.alert(`刪除失敗：${error?.message || "沒有刪除權限"}`);
+      showToast(`刪除失敗：${error?.message || "沒有刪除權限"}`, "error");
       return;
     }
     await loadComments(deleteComment.dataset.postId);
@@ -2968,6 +3345,7 @@ feedList.addEventListener("click", async (event) => {
   const joinButton = event.target.closest(".join-habit[data-post-id]");
   if (joinButton) {
     if (joinButton.disabled) return;
+    invalidateFeedHtml();
     joinButton.disabled = true;
     joinButton.textContent = "加入中…";
     joinHabitFromPost(feedState.posts.find((item) => item.id === joinButton.dataset.postId)).finally(() => renderFeed());
@@ -2981,20 +3359,28 @@ feedList.addEventListener("click", async (event) => {
   const likeButton = event.target.closest(".like-btn[data-post-id]");
   if (likeButton) {
     const post = feedState.posts.find((item) => item.id === likeButton.dataset.postId);
-    if (!post || likeButton.disabled) return;
-    likeButton.disabled = true;
+    if (!post || likePending.has(post.id)) return;
+    // 先在畫面上換好（愛心彈一下），再送到伺服器；送出中再點不會重複送
+    likePending.add(post.id);
     const wasLiked = Boolean(post.liked);
     post.liked = !wasLiked;
     post.like_count = Math.max(0, (Number(post.like_count) || 0) + (wasLiked ? -1 : 1));
-    renderFeed();
-    const { error } = wasLiked
-      ? await supabaseClient.from("habitly_post_likes").delete().eq("post_id", post.id).eq("user_id", supabaseUser.id)
-      : await supabaseClient.from("habitly_post_likes").insert({ post_id: post.id, user_id: supabaseUser.id });
+    updateLikeButton(post, { pop: !wasLiked });
+    let error = null;
+    try {
+      ({ error } = wasLiked
+        ? await supabaseClient.from("habitly_post_likes").delete().eq("post_id", post.id).eq("user_id", supabaseUser.id)
+        : await supabaseClient.from("habitly_post_likes").insert({ post_id: post.id, user_id: supabaseUser.id }));
+    } catch (requestError) {
+      error = requestError;
+    } finally {
+      likePending.delete(post.id);
+    }
     if (error) {
       post.liked = wasLiked;
       post.like_count = Math.max(0, (Number(post.like_count) || 0) + (wasLiked ? 1 : -1));
-      renderFeed();
-      window.alert(`按讚失敗：${error.message}`);
+      updateLikeButton(post);
+      showToast(`按讚失敗：${error.message}`, "error");
     }
     return;
   }
@@ -3003,13 +3389,25 @@ feedList.addEventListener("click", async (event) => {
     if (!window.confirm("確定要刪除這則貼文嗎？")) return;
     const { data, error } = await supabaseClient.from("habitly_posts").delete().eq("id", deleteButton.dataset.postId).eq("user_id", supabaseUser.id).select("id");
     if (error || !data?.length) {
-      window.alert(`刪除失敗：${error?.message || "沒有刪除權限，請確認已在 Supabase 執行最新的 SQL。"}`);
+      showToast(`刪除失敗：${error?.message || "沒有刪除權限，請確認已在 Supabase 執行最新的 SQL。"}`, "error");
       return;
     }
-    const removed = feedState.posts.find((item) => item.id === deleteButton.dataset.postId);
+    const postId = deleteButton.dataset.postId;
+    const removed = feedState.posts.find((item) => item.id === postId);
     if (removed?.image_path) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([removed.image_path]);
-    feedState.posts = feedState.posts.filter((item) => item.id !== deleteButton.dataset.postId);
-    renderFeed();
+    feedState.posts = feedState.posts.filter((item) => item.id !== postId);
+    // 貼文先淡出、高度收起來，下面的貼文順順地往上補；只拿掉這一則，其他貼文和照片不用重畫
+    const article = feedList.querySelector(`.post[data-post="${CSS.escape(postId)}"]`);
+    invalidateFeedHtml();
+    const collapse = article ? collapseElement(article) : null;
+    if (collapse) await collapse.finished.catch(() => {});
+    if (article?.isConnected && feedState.posts.length) {
+      article.remove();
+      renderOverviewFeed();
+    } else {
+      renderFeed();
+    }
+    showToast("已刪除貼文", "success");
   }
 });
 renderFeed();
@@ -3019,14 +3417,21 @@ document.getElementById("overview-feed").addEventListener("click", (event) => {
   loadFeed();
 });
 
-document.getElementById("logout").addEventListener("click", () => {
+document.getElementById("logout").addEventListener("click", async () => {
+  // 還沒寫完的變更先存好，再清掉這台裝置上的資料
+  try {
+    await flushPersist();
+  } catch (error) {
+    console.error("登出前存檔失敗：", error);
+  }
   if (supabaseEnabled) {
     supabaseClient.auth.signOut().then(({ error }) => {
       if (error) {
-        window.alert(`登出失敗：${error.message}`);
+        showToast(`登出失敗：${error.message}`, "error");
         return;
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
+      stopPersisting();
       ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times"].forEach((key) => localStorage.removeItem(key));
       window.location.reload();
     });
@@ -3037,6 +3442,7 @@ document.getElementById("logout").addEventListener("click", () => {
     authAccounts[currentHandle].data = JSON.parse(JSON.stringify(appData));
     safeSetItem("habitly-accounts", JSON.stringify(authAccounts));
   }
+  stopPersisting();
   localStorage.removeItem("habitly-session");
   window.location.reload();
 });
@@ -3062,6 +3468,21 @@ document.querySelectorAll(".modal-backdrop:not(#reflection-modal)").forEach((bac
     if (event.target === backdrop) closeTopModal();
   });
 });
+// 點寫心得視窗的背景：視窗輕輕彈一下，讓人知道是刻意不關的，不是沒反應
+reflectionModal.addEventListener("click", (event) => {
+  if (event.target === reflectionModal) animateOnce(reflectionModal.querySelector(".modal"), [{ transform: "scale(1)" }, { transform: "scale(1.02)" }, { transform: "scale(1)" }], { duration: 260 });
+});
+// 有視窗開著時鎖住後面的頁面捲動；捲軸消失的寬度用 padding 補回來，版面不會左右跳
+const modalBackdrops = [...document.querySelectorAll(".modal-backdrop")];
+function syncModalLock() {
+  const root = document.documentElement;
+  const locked = modalBackdrops.some((backdrop) => backdrop.classList.contains("open"));
+  if (locked === root.classList.contains("modal-locked")) return;
+  if (locked) root.style.setProperty("--scrollbar-gap", `${Math.max(0, window.innerWidth - root.clientWidth)}px`);
+  root.classList.toggle("modal-locked", locked);
+}
+const modalLockObserver = new MutationObserver(syncModalLock);
+modalBackdrops.forEach((backdrop) => modalLockObserver.observe(backdrop, { attributes: true, attributeFilter: ["class"] }));
 
 // 把每個視窗的叉叉、小標與標題包進固定在頂端的標題列
 document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
