@@ -66,13 +66,18 @@ document.body.appendChild(toastRegion);
 const syncStatusBadge = document.getElementById("sync-status");
 if (syncStatusBadge) toastRegion.prepend(syncStatusBadge);
 const toastTimers = new WeakMap();
+const toastClosers = new WeakMap();
 function dismissToast(toast) {
   if (!toast.isConnected || toast.classList.contains("leaving")) return;
   clearTimeout(toastTimers.get(toast));
   toast.classList.add("leaving");
   setTimeout(() => toast.remove(), reducedMotion.matches ? 0 : 200);
+  const onClose = toastClosers.get(toast);
+  toastClosers.delete(toast);
+  onClose?.();
 }
-function showToast(message, tone = "info") {
+// actions：提示裡的按鈕（例如「復原」），按了就執行並收起提示；onClose：提示收起時（不管怎麼收的）呼叫一次
+function showToast(message, tone = "info", { actions = [], onClose } = {}) {
   const toast = document.createElement("div");
   toast.className = `toast ${tone}`;
   if (tone === "success" || tone === "error") {
@@ -86,12 +91,32 @@ function showToast(message, tone = "info") {
   text.className = "toast-text";
   text.textContent = message;
   toast.appendChild(text);
+  if (actions.length) {
+    toast.classList.add("has-actions");
+    const bar = document.createElement("span");
+    bar.className = "toast-actions";
+    actions.forEach(({ label, onClick }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "toast-action";
+      button.textContent = label;
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onClick?.();
+        dismissToast(toast);
+      });
+      bar.appendChild(button);
+    });
+    toast.appendChild(bar);
+  }
+  if (onClose) toastClosers.set(toast, onClose);
   toast.addEventListener("click", () => dismissToast(toast));
   toastRegion.appendChild(toast);
   // 同時最多留 3 則，舊的先收起來
   const active = [...toastRegion.querySelectorAll(".toast:not(.leaving)")];
   active.slice(0, Math.max(0, active.length - 3)).forEach(dismissToast);
-  const duration = Math.min(7000, (tone === "error" ? 3800 : 2400) + String(message).length * 40);
+  // 有按鈕的提示多留一下，讓人來得及按
+  const duration = Math.min(7000, (tone === "error" ? 3800 : 2400) + String(message).length * 40 + (actions.length ? 2600 : 0));
   toastTimers.set(toast, setTimeout(() => dismissToast(toast), duration));
   return toast;
 }
@@ -899,10 +924,6 @@ async function prepareReflectionMedia(hint) {
   }
   return result;
 }
-function openReflection(habit, item, check) {
-  reflectionHabit = { habit, item, check, date: dateKey(new Date()) };
-  openRecordEditor(reflectionHabit);
-}
 function openRecordEditor(record) {
   reflectionHabit = record;
   const log = (record.habit.logs || []).find((item) => item.date === record.date);
@@ -916,8 +937,9 @@ function openRecordEditor(record) {
   reflectionUploads = [];
   document.getElementById("reflection-media-hint").textContent = MEDIA_HINT;
   // 已經完成過的紀錄不再重複分享；登入雲端帳號時預設勾選分享
+  // offerShare：剛用一鍵打卡完成、還沒分享出去，按「寫心得」進來時仍可分享（連同筆記一起）
   const shareToggle = document.getElementById("reflection-share");
-  const canShare = Boolean(supabaseEnabled && supabaseUser) && log?.status !== "completed" && isToday;
+  const canShare = Boolean(supabaseEnabled && supabaseUser) && (log?.status !== "completed" || record.offerShare) && isToday;
   shareToggle.checked = canShare;
   shareToggle.closest(".share-toggle").classList.toggle("hidden", !canShare);
   const groupHint = document.getElementById("reflection-group-hint");
@@ -961,16 +983,93 @@ function getHabitStatus(habit, key = dateKey(new Date())) {
   if (isHabitCompletedOn(habit, key)) return "completed";
   return "in-progress";
 }
+// 總覽的打卡圓圈：和「我的習慣」一樣放在右邊，點一下就完成；已完成的點開可以查看或修改今天的紀錄
 function bindHabitCheck(check, habit) {
   const status = getHabitStatus(habit);
-  check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
-  check.classList.toggle("completed-action", status === "completed");
-  check.classList.toggle("in-progress-action", status === "in-progress");
-  // 已完成的也能點開，查看或修改今天的紀錄（以前點了沒有任何反應）
-  check.addEventListener("click", () => openReflection(habit, check.closest(".habit-item"), check));
+  check.textContent = "✓";
+  check.classList.toggle("done", status === "completed");
+  check.classList.toggle("missed", status === "missed");
+  check.setAttribute("aria-label", status === "completed" ? `${habit.name}：今天已完成，查看紀錄`
+    : status === "missed" ? `${habit.name}：今天記為沒做到，點一下改成完成` : `${habit.name}：打卡`);
+  check.addEventListener("click", () => quickComplete(habit, currentDateKey()));
+}
+// 一鍵打卡：點一下就記成完成，不用再開視窗；提示裡可以「復原」，或「寫心得」補上筆記和照片。
+// 已經完成的再點一次，打開紀錄查看或修改。
+const recentQuickCompletes = new Map();
+function quickComplete(habit, date) {
+  const recentKey = `${habit.id}|${date}`;
+  if (isHabitCompletedOn(habit, date)) {
+    // 連點兩下時，第二下不要馬上打開紀錄視窗
+    if (Date.now() - (recentQuickCompletes.get(recentKey) || 0) < 700) return;
+    openRecordEditor({ habit, date });
+    return;
+  }
+  recentQuickCompletes.set(recentKey, Date.now());
+  habit.logs = habit.logs || [];
+  const index = habit.logs.findIndex((entry) => entry.date === date);
+  const previous = index >= 0 ? habit.logs[index] : null;
+  const applied = previous ? { ...previous, status: "completed" } : { date, status: "completed", note: "", media: [] };
+  if (index >= 0) habit.logs[index] = applied;
+  else habit.logs.push(applied);
+  // 登入雲端帳號時，和記錄視窗預設一樣分享到動態；等提示收起來（沒按復原）才發佈
+  const share = { pending: date === currentDateKey() && Boolean(supabaseEnabled && supabaseUser) };
+  afterRecordSaved(habit);
+  celebrateCheckin(habit, date, {
+    actions: [
+      {
+        label: "寫心得",
+        onClick: () => {
+          const offerShare = share.pending;
+          share.pending = false;
+          openRecordEditor({ habit, date, offerShare });
+        }
+      },
+      {
+        label: "復原",
+        onClick: () => {
+          share.pending = false;
+          undoQuickComplete(habit, date, applied, previous);
+        }
+      }
+    ],
+    onClose: () => {
+      if (share.pending && appData.habits.includes(habit) && isHabitCompletedOn(habit, date)) shareHabitToFeed(habit, "");
+    }
+  });
+}
+function undoQuickComplete(habit, date, applied, previous) {
+  const current = appData.habits.find((item) => item.id === habit.id);
+  const logs = current?.logs || [];
+  const index = logs.findIndex((entry) => entry.date === date);
+  // 這筆紀錄在別的地方已經改過（例如寫了心得、換了狀態），就不動它
+  if (index < 0 || JSON.stringify(logs[index]) !== JSON.stringify(applied)) {
+    showToast("這筆紀錄已經改過，沒有復原。可以打開紀錄調整狀態。");
+    return;
+  }
+  if (previous) logs[index] = previous;
+  else logs.splice(index, 1);
+  afterRecordSaved(current);
+  showToast(`已復原「${current.name}」`);
+}
+// 打卡紀錄改完之後：同步共同習慣、存檔，再更新所有畫面
+function afterRecordSaved(habit) {
+  queueGroupSync(habit);
+  Object.assign(profile, appData.user);
+  // 存檔交給 persistCurrentData（會稍微延後），畫面可以馬上更新
+  persistCurrentData();
+  applyProfile();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
 }
 document.getElementById("close-reflection-modal").addEventListener("click", () => {
   if (reflectionSaving) return;
+  // 一鍵打卡後按「寫心得」進來、沒存檔就關掉：照分享勾選的狀態，把完成分享出去
+  const record = reflectionHabit;
+  if (record?.offerShare && document.getElementById("reflection-share").checked
+    && appData.habits.includes(record.habit) && isHabitCompletedOn(record.habit, record.date)) {
+    shareHabitToFeed(record.habit, "");
+  }
   // 沒存檔就關掉：這次先傳上去的檔案刪掉
   removeCheckinMedia(reflectionUploads);
   reflectionUploads = [];
@@ -1020,7 +1119,7 @@ document.getElementById("reflection-media").addEventListener("change", async (ev
 document.getElementById("save-reflection").addEventListener("click", async () => {
   if (!reflectionHabit || reflectionSaving) return;
   const record = reflectionHabit;
-  const { habit, item, check, date } = record;
+  const { habit, date } = record;
   const note = document.getElementById("reflection-note").value.trim();
   const status = document.getElementById("reflection-status").value;
   const existingLog = (habit.logs || []).find((log) => log.date === date);
@@ -1066,33 +1165,21 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   reflectionUploads = [];
   releaseReflectionMedia();
   reflectionMedia = [];
-  if (status === "completed" && !alreadyCompleted && shareToFeed) shareHabitToFeed(habit, note);
-  queueGroupSync(habit);
-  if (item && check) {
-    item.classList.remove("done", "in-progress", "missed", "completed");
-    item.classList.add(status);
-    check.textContent = status === "completed" ? "已完成" : status === "missed" ? "未完成" : "進行中";
-    check.classList.toggle("completed-action", status === "completed");
-  }
-  Object.assign(profile, appData.user);
-  // 存檔交給 persistCurrentData（會稍微延後），視窗可以馬上收起來
-  persistCurrentData();
-  applyProfile();
-  renderHabitViews();
-  renderHabitDetails();
-  renderCalendar();
+  if (status === "completed" && (!alreadyCompleted || record.offerShare) && shareToFeed) shareHabitToFeed(habit, note);
+  afterRecordSaved(habit);
   reflectionHabit = null;
   reflectionModal.classList.remove("open");
   if (status === "completed" && !alreadyCompleted) celebrateCheckin(habit, date);
   else showToast("已儲存紀錄", "success");
 });
 // 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
-function celebrateCheckin(habit, date) {
+// toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）
+function celebrateCheckin(habit, date, toastOptions) {
   const id = CSS.escape(habit.id);
   const targets = [
-    document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`),
-    date === currentDateKey() ? document.querySelector(`.habit-item[data-habit-id="${id}"] .check`) : null,
-    date === selectedCalendarKey ? document.querySelector(`#day-panel .day-row[data-habit-id="${id}"] .day-check.done`) : null,
+    date === currentDateKey() ? document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`) : null,
+    date === currentDateKey() ? document.querySelector(`.habit-item[data-habit-id="${id}"] .habit-check.done`) : null,
+    date === selectedCalendarKey ? document.querySelector(`#day-panel .day-row[data-habit-id="${id}"] .habit-check.done`) : null,
     selectedDetailsHabit === habit ? document.querySelector(`#habit-month-grid .hm-day[data-date="${date}"]`) : null
   ];
   targets.forEach((element) => {
@@ -1102,7 +1189,7 @@ function celebrateCheckin(habit, date) {
   const stats = habitStats(habit);
   const streak = !isCustomHabit(habit) && stats.current > 1 ? ` · 🔥 連續 ${stats.current} ${streakUnit(habit)}` : "";
   const label = date === currentDateKey() ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
-  showToast(`${label}「${habit.name}」${streak}`, "success");
+  showToast(`${label}「${habit.name}」${streak}`, "success", toastOptions);
 }
 document.getElementById("complete-reflection").addEventListener("click", () => {
   document.getElementById("reflection-status").value = "completed";
@@ -1479,18 +1566,20 @@ function renderDayPanel() {
     const done = isHabitCompletedOn(habit, key);
     const skipped = !done && isSkipped(habit, key);
     const extraOnly = Boolean(extraEntry(habit, key)) && !ruleDueOn(habit, key);
+    // 打卡圓圈和總覽、我的習慣一樣：點一下就完成（過去的日子是補打卡），已完成的點開看紀錄
+    const name = escapeHtml(habit.name);
     let status;
-    if (done) status = '<button class="day-check done" type="button" data-action="record">✓ 完成</button>';
+    if (done) status = `<button class="habit-check done" type="button" data-action="record" aria-label="${name}：已完成，查看紀錄">✓</button>`;
     else if (skipped) status = '<span class="day-row-note">已跳過</span>';
     else if (key > today) status = '<span class="day-row-note">還沒到</span>';
-    else status = `<button class="day-check" type="button" data-action="record">${key === today ? "打卡" : "補打卡"}</button>`;
+    else status = `<button class="habit-check" type="button" data-action="record" aria-label="${name}：${key === today ? "打卡" : "補打卡"}" title="${key === today ? "打卡" : "補打卡"}">✓</button>`;
     let secondary = "";
     if (skipped) secondary = '<button class="text-btn day-row-more" type="button" data-action="unskip">復原</button>';
     else if (!done && extraOnly) secondary = '<button class="text-btn day-row-more" type="button" data-action="remove-extra">取消加做</button>';
     else if (!done) secondary = '<button class="text-btn day-row-more" type="button" data-action="skip">跳過</button>';
     const state = done ? "done" : skipped ? "skipped" : key < today ? "missed" : key === today ? "today" : "upcoming";
     const sub = `${habitTimeText(habit, key)}${extraOnly ? " · 加做" : ""}`;
-    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${status}${secondary}</div></div>`;
+    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${secondary}${status}</div></div>`;
   }).join("");
   dayPanel.innerHTML = `<div class="day-panel-head"><div><strong>${escapeHtml(formatDayTitle(key))}</strong><span>${summary}</span></div></div>`
     + (rows ? `<div class="day-rows">${rows}</div>` : '<p class="day-panel-empty">這天可以休息，或加做一個習慣。</p>')
@@ -1556,7 +1645,7 @@ dayPanel?.addEventListener("click", (event) => {
   else if (action === "add-extra") openExtraModal(key);
   else if (!habit) return;
   else if (action === "open") openHabitDetails(habit);
-  else if (action === "record") openRecordEditor({ habit, date: key });
+  else if (action === "record") quickComplete(habit, key);
   else if (action === "skip" || action === "unskip") {
     setSkipped(habit, key, action === "skip");
     afterScheduleChange();
@@ -1724,6 +1813,13 @@ function updateStreaks() {
   setCount(document.getElementById("user-best-streak").firstChild, best);
   const bestFoot = document.querySelector("#user-best-streak + .stat-foot");
   if (bestFoot) bestFoot.lastChild.textContent = best ? ` 目前連續 ${current} 天` : " 開始你的第一個紀錄";
+  // 手機看不到側欄和「最佳連續紀錄」卡片，連續天數改放在問候語下面
+  const streakChip = document.getElementById("streak-chip");
+  if (streakChip) {
+    streakChip.classList.toggle("cold", !current);
+    streakChip.querySelector("strong").textContent = current ? `連續 ${current} 天` : "今天開始累積連續天數";
+    streakChip.querySelector(".streak-chip-best").textContent = best > current ? `最佳 ${best} 天` : "";
+  }
   const streakCard = document.querySelector(".streak-card");
   if (streakCard) {
     streakCard.querySelector("strong").textContent = `連續 ${current} 天`;
@@ -1855,12 +1951,12 @@ function createHabitItem(habit, key = currentDateKey()) {
   const status = getHabitStatus(habit, key);
   item.className = `habit-item habit-details-trigger ${status}`;
   item.dataset.habitId = habit.id;
-  item.innerHTML = `<button class="check" aria-label="習慣狀態"></button><div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div>`;
+  item.innerHTML = `<div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div><button class="habit-check" type="button"></button>`;
   item.querySelector(".habit-icon").textContent = habitSymbol(habit);
   item.querySelector("strong").textContent = habit.name;
   const timeText = isCustomHabit(habit) && !isHabitDueOn(habit, key) ? "隨時可做" : habitTimeText(habit, key);
   item.querySelector(".habit-main span").textContent = `${timeText} · ${habit.frequency || ""}`;
-  bindHabitCheck(item.querySelector(".check"), habit);
+  bindHabitCheck(item.querySelector(".habit-check"), habit);
   const groupTag = buildGroupTag(habit);
   if (groupTag) item.querySelector(".habit-main").appendChild(groupTag);
   item.addEventListener("click", (event) => {
@@ -1929,7 +2025,7 @@ function createHabitCard(habit, mode) {
     check.setAttribute("aria-label", doneToday ? `${habit.name}：今天已完成，查看紀錄` : `${habit.name}：打卡`);
     check.addEventListener("click", (event) => {
       event.stopPropagation();
-      openRecordEditor({ habit, date: today });
+      quickComplete(habit, today);
     });
     action.appendChild(check);
   }
