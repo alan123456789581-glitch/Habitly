@@ -542,6 +542,7 @@ const dayPanel = document.getElementById("day-panel");
 const scheduleModal = document.getElementById("schedule-modal");
 const dateKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const weekdayNames = ["日", "一", "二", "三", "四", "五", "六"];
+// 改這份清單時，Supabase 的 habitly_clean_symbol（supabase-migration-2026-12-14b.sql）也要一起改
 const HABIT_SYMBOLS = ["✦", "🏃", "🚶", "🚴", "🏊", "🧘", "💪", "📖", "✍️", "🧠", "💧", "🥗", "🍎", "😴", "🌙", "☀️", "🧹", "💊", "🎸", "🎨", "💻", "💰", "🌱", "🙏"];
 const HABIT_COLORS = [["purple", "紫色"], ["mint", "綠色"], ["blue", "藍色"], ["orange", "橘色"]];
 let calendarDate = new Date();
@@ -2078,7 +2079,8 @@ function safeAvatarColor(color) {
 }
 // 共同習慣的圖示：自己有連結的習慣就用自己的，否則用小組範本的
 function groupSymbol(group) {
-  return habitSymbol(appData.habits.find((habit) => habit.groupId === group?.id) || group?.habit);
+  const linked = group?.id ? appData.habits.find((habit) => habit.groupId === group.id) : null;
+  return habitSymbol(linked || group?.habit);
 }
 function safeHabitIcon(icon) {
   return ["mint", "blue", "orange", "purple"].includes(icon) ? icon : "purple";
@@ -2574,7 +2576,8 @@ async function joinHabitFromPost(post) {
     if (error) console.warn("無法加入共同習慣：", error.message);
     else {
       joinedGroup = true;
-      if (data?.name) template = data;
+      // 舊的共同習慣範本沒有圖示時，沿用貼文上的圖示
+      if (data?.name) template = { symbol: source.symbol, ...data };
     }
   }
   let habit;
