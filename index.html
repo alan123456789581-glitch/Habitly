@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=2026121408" />
+    <link rel="stylesheet" href="styles.css?v=2026121409" />
   </head>
   <body>
     <section class="auth-screen" id="auth-screen">
@@ -65,6 +65,7 @@
         <section class="view active" id="overview">
           <div class="welcome-row">
             <div><p class="eyebrow" id="today-label"></p><h1>早安，<span id="welcome-name">小安</span> <span>✦</span></h1><p class="subtitle">今天也一起，把理想變成日常。</p></div>
+            <p class="streak-chip" id="streak-chip"><span class="streak-chip-fire" aria-hidden="true">🔥</span><strong>連續 0 天</strong><span class="streak-chip-best"></span></p>
           </div>
           <div class="stats-grid">
             <article class="stat-card highlight"><div class="stat-label">本週完成率 <span class="info">i</span></div><div class="stat-value" id="weekly-completion-rate">0<span>%</span></div><div class="progress completion-progress"><i id="weekly-completion-progress" style="width:0%"></i></div><div class="stat-foot" id="weekly-completion-foot">完成第一個習慣後開始累積</div></article>
@@ -101,6 +102,6 @@
     <div id="sync-status" class="sync-status" role="status" hidden>還沒同步到雲端，連上網路後會自動再試</div>
     <script src="supabase-config.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="app.js?v=2026121408"></script>
+    <script src="app.js?v=2026121409"></script>
   </body>
 </html>
