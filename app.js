@@ -3,6 +3,8 @@ const pad = (value) => String(value).padStart(2, "0");
 // ───────────── 動畫與提示訊息 ─────────────
 // 系統開啟「減少動態效果」時，JS 觸發的動畫一律略過（CSS 的部分在 styles.css 處理）
 const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+// 選英文時把程式裡的中文句子翻成英文（i18n.js）；畫面上的文字會自動翻，這個只用在不會出現在畫面上的文字
+const tr = (text) => (window.HabitlyI18n ? window.HabitlyI18n.t(text) : text);
 const EASE_OUT = "cubic-bezier(.22, 1, .36, 1)";
 function animateOnce(element, keyframes, options = {}) {
   if (!element || typeof element.animate !== "function" || reducedMotion.matches) return null;
@@ -207,8 +209,6 @@ function readObject(key, fallback) {
   }
 }
 const appData = readObject("habitly-app-data", initialAppData);
-// 設定物件建立後指向它；在那之前（第一次畫月曆時）用 appData.settings
-let settingsRef = null;
 if (appData.schemaVersion !== initialAppData.schemaVersion) {
   const resetData = JSON.parse(JSON.stringify(initialAppData));
   Object.keys(appData).forEach((key) => delete appData[key]);
@@ -872,6 +872,7 @@ function refreshAfterSync() {
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   safeSetItem("habitly-settings", JSON.stringify(settings));
   applyTheme();
+  applyWeekStart();
   applyLanguage();
   applyProfile();
   updateWeeklyCompletionRate();
@@ -1000,6 +1001,7 @@ function finishRemoteLogin(user) {
   Object.assign(settings, appData.settings || {});
   safeSetItem("habitly-settings", JSON.stringify(settings));
   applyTheme();
+  applyWeekStart();
   applyLanguage();
   renderHabitViews();
   renderCalendar();
@@ -1007,6 +1009,7 @@ function finishRemoteLogin(user) {
   formatToday();
   loadSocialState();
   loadNotifications();
+  setupReminderPush();
   loadGroups({ resync: true });
   loadFeed();
   migrateInlineMedia();
@@ -1777,73 +1780,9 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   if (status === "completed" && !alreadyCompleted) celebrateCheckin(habit, date);
   else showToast("已儲存紀錄", "success");
 });
-// 完成音效（設定裡的「完成音效」）：用 Web Audio 合成兩個短音，不用另外載入音檔
-let checkinAudio = null;
-function playCheckinSound() {
-  if (!settingsRef?.sounds) return;
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass) return;
-  try {
-    checkinAudio = checkinAudio || new AudioContextClass();
-    if (checkinAudio.state === "suspended") checkinAudio.resume();
-    const now = checkinAudio.currentTime;
-    [[880, 0], [1318.5, 0.09]].forEach(([frequency, offset]) => {
-      const tone = checkinAudio.createOscillator();
-      const volume = checkinAudio.createGain();
-      tone.type = "sine";
-      tone.frequency.value = frequency;
-      volume.gain.setValueAtTime(0.0001, now + offset);
-      volume.gain.exponentialRampToValueAtTime(0.12, now + offset + 0.015);
-      volume.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.35);
-      tone.connect(volume).connect(checkinAudio.destination);
-      tone.start(now + offset);
-      tone.stop(now + offset + 0.4);
-    });
-  } catch (error) {
-    // 瀏覽器不支援或被擋下就安靜略過，不影響打卡
-  }
-}
-// 習慣提醒（設定裡的「習慣提醒」）：有指定時段的習慣，開始前 10 分鐘提醒一次。
-// 網頁沒有背景推播，所以只在 App 開著（包含切到其他分頁）時提醒。
-const REMINDER_LEAD_MINUTES = 10;
-let reminderTimers = [];
-let reminderDayTimer = null;
-function scheduleHabitReminders() {
-  reminderTimers.forEach(clearTimeout);
-  reminderTimers = [];
-  clearTimeout(reminderDayTimer);
-  if (!settingsRef?.notifications) return;
-  const now = new Date();
-  const today = currentDateKey();
-  appData.habits.forEach((habit) => {
-    if (habit.timeType !== "range" || !habit.startTime) return;
-    if (!isHabitDueOn(habit, today) || isHabitCompletedOn(habit, today) || isSkipped(habit, today)) return;
-    const [hour, minute] = habit.startTime.split(":").map(Number);
-    const remindAt = new Date(now);
-    remindAt.setHours(hour, minute - REMINDER_LEAD_MINUTES, 0, 0);
-    const wait = remindAt - now;
-    if (wait <= 0) return;
-    reminderTimers.push(setTimeout(() => remindHabit(habit.id, today), wait));
-  });
-  // 過了午夜換排明天的提醒
-  const midnight = new Date(now);
-  midnight.setHours(24, 0, 5, 0);
-  reminderDayTimer = setTimeout(scheduleHabitReminders, midnight - now);
-}
-function remindHabit(habitId, key) {
-  const habit = appData.habits.find((item) => item.id === habitId);
-  if (!settingsRef?.notifications || !habit || key !== currentDateKey() || isHabitCompletedOn(habit, key)) return;
-  const text = `${habit.name} 再 ${REMINDER_LEAD_MINUTES} 分鐘開始（${habit.startTime}）`;
-  if (document.hidden && browserNotificationsAllowed()) {
-    new Notification("Habitly 習慣提醒", { body: text, tag: `habit-reminder-${habit.id}-${key}` });
-  } else {
-    showToast(`⏰ ${text}`);
-  }
-}
 // 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
 // toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）
 function celebrateCheckin(habit, date, toastOptions) {
-  playCheckinSound();
   const id = CSS.escape(habit.id);
   const targets = [
     date === currentDateKey() ? document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`) : null,
@@ -1859,6 +1798,33 @@ function celebrateCheckin(habit, date, toastOptions) {
   const streak = !isCustomHabit(habit) && stats.current > 1 ? ` · 🔥 連續 ${stats.current} ${streakUnit(habit)}` : "";
   const label = date === currentDateKey() ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
   showToast(`${label}「${habit.name}」${streak}`, "success", toastOptions);
+  playCompleteSound();
+}
+// 完成音效：用 Web Audio 合成兩個短音（不用另外下載音檔）；force 用在設定裡試聽
+let completeAudio = null;
+function playCompleteSound(force = false) {
+  if (!force && !settings.sounds) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  try {
+    completeAudio = completeAudio || new AudioContextClass();
+    if (completeAudio.state === "suspended") completeAudio.resume();
+    const start = completeAudio.currentTime + 0.02;
+    [[784, 0], [1175, 0.1]].forEach(([frequency, delay]) => {
+      const tone = completeAudio.createOscillator();
+      const volume = completeAudio.createGain();
+      tone.type = "sine";
+      tone.frequency.value = frequency;
+      volume.gain.setValueAtTime(0.0001, start + delay);
+      volume.gain.exponentialRampToValueAtTime(0.16, start + delay + 0.015);
+      volume.gain.exponentialRampToValueAtTime(0.0001, start + delay + 0.35);
+      tone.connect(volume).connect(completeAudio.destination);
+      tone.start(start + delay);
+      tone.stop(start + delay + 0.4);
+    });
+  } catch (error) {
+    console.warn("無法播放完成音效：", error);
+  }
 }
 document.getElementById("complete-reflection").addEventListener("click", () => {
   document.getElementById("reflection-status").value = "completed";
@@ -2199,8 +2165,7 @@ function renderCalendar() {
   const year = calendarDate.getFullYear();
   const month = calendarDate.getMonth();
   document.getElementById("calendar-title").textContent = `${year} 年 ${month + 1} 月`;
-  renderWeekdayHeaders();
-  const firstDay = monthLeadingBlanks(year, month);
+  const firstDay = weekdayRank(new Date(year, month, 1).getDay());
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const weeks = Math.ceil((firstDay + daysInMonth) / 7);
   const today = currentDateKey();
@@ -2633,7 +2598,7 @@ function formatToday() {
   const date = new Date();
   const weekday = date.toLocaleDateString("zh-TW", { weekday: "long" });
   document.getElementById("today-label").textContent = `${weekday}，${date.getMonth() + 1} 月 ${date.getDate()} 日`;
-  document.getElementById("welcome-greeting").textContent = greetingFor(date);
+  document.getElementById("welcome-greeting").textContent = `${greetingFor(date)}，`;
   document.getElementById("welcome-name").textContent = appData.user.name;
 }
 // App 一直開著的話，切回來時更新日期和問候語
@@ -2914,8 +2879,7 @@ function renderHabitDetails() {
   const year = habitPageMonth.getFullYear();
   const month = habitPageMonth.getMonth();
   document.getElementById("habit-month-title").textContent = `${year} 年 ${month + 1} 月`;
-  renderWeekdayHeaders();
-  const firstDay = monthLeadingBlanks(year, month);
+  const firstDay = weekdayRank(new Date(year, month, 1).getDay());
   const days = new Date(year, month + 1, 0).getDate();
   const today = currentDateKey();
   const noted = new Set((habit.logs || []).filter((log) => log?.note || (log?.media || []).length || log?.photo).map((log) => log.date));
@@ -2967,7 +2931,7 @@ async function collectShareFiles(habit, date, media) {
   return Promise.race([gather, timeout]).catch(() => []);
 }
 async function shareHabitRecord(habit, date, log, status) {
-  const text = `${habit.name} · ${date}\n狀態：${status}${log?.note ? `\n筆記：${log.note}` : ""}`;
+  const text = `${habit.name} · ${date}\n${tr("狀態：")}${tr(status)}${log?.note ? `\n${tr("筆記：")}${log.note}` : ""}`;
   try {
     const files = await collectShareFiles(habit, date, logMediaItems(log));
     if (navigator.share) {
@@ -3098,7 +3062,7 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
   habit.weekdays = frequencyType === "weekly" ? weekdays : [];
   habit.customFrequency = frequencyType === "custom" ? customFrequency : "";
   habit.frequency = frequencyType === "daily" ? "每日" : frequencyType === "weekly"
-    ? `每週${[...weekdays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((day) => weekdayNames[day]).join("、")}`
+    ? `每週${[...weekdays].sort((a, b) => weekdayRank(a) - weekdayRank(b)).map((day) => weekdayNames[day]).join("、")}`
     : customFrequency;
   Object.values(appData.schedule).forEach((entries) => entries.forEach((entry) => {
     if (entry.habitId === habit.id) entry.title = name;
@@ -3135,27 +3099,33 @@ document.getElementById("close-habit-details-modal").addEventListener("click", (
   selectedDetailsHabit = null;
   habitDetailsModal.classList.remove("open");
 });
-// 每週從星期幾開始（設定裡的「每週開始日」）：0 是星期日、1 是星期一。
-// settings 在檔案後面才建立，建立前先讀 appData.settings（settingsRef 宣告在 appData 旁邊）
+// 每週從哪天開始：設定選「星期日」就從週日算，否則從週一
+// （用 appData.settings：它和 settings 一起存、一起同步，而且在 settings 宣告前就能讀）
 function weekStartDay() {
-  return (settingsRef || appData.settings)?.weekStart === "星期日" ? 0 : 1;
+  return appData.settings?.weekStart === "星期日" ? 0 : 1;
 }
-// 某個月的 1 號前面要空幾格
-function monthLeadingBlanks(year, month) {
-  return (new Date(year, month, 1).getDay() - weekStartDay() + 7) % 7;
-}
-// 月曆上方的「日 一 二 …」照每週開始日排（每次畫月曆格子時一起畫，兩者不會對不上）
-function renderWeekdayHeaders() {
-  const order = Array.from({ length: 7 }, (_, index) => (weekStartDay() + index) % 7);
-  document.querySelectorAll(".calendar-days, .habit-month-days").forEach((header) => {
-    header.innerHTML = order.map((day) => `<span>${weekdayNames[day]}</span>`).join("");
-  });
+// 星期幾（0 = 週日）是一週裡的第幾天，0 = 第一天
+function weekdayRank(day) {
+  return (Number(day) - weekStartDay() + 7) % 7;
 }
 function getWeekStart(date) {
   const start = new Date(date);
   start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - ((start.getDay() - weekStartDay() + 7) % 7));
+  start.setDate(start.getDate() - weekdayRank(start.getDay()));
   return start;
+}
+// 依「每週開始日」排好月曆的星期表頭，以及新增、編輯習慣時選星期的順序
+function applyWeekStart() {
+  const order = [0, 1, 2, 3, 4, 5, 6].sort((a, b) => weekdayRank(a) - weekdayRank(b));
+  document.querySelectorAll(".calendar-days, .habit-month-days").forEach((row) => {
+    row.innerHTML = order.map((day) => `<span>${weekdayNames[day]}</span>`).join("");
+  });
+  document.querySelectorAll(".weekday-options").forEach((box) => {
+    order.forEach((day) => {
+      const label = box.querySelector(`input[value="${day}"]`)?.closest("label");
+      if (label) box.appendChild(label);
+    });
+  });
 }
 function renderWeeklyProgress() {
   const bars = document.getElementById("weekly-progress-bars");
@@ -3247,8 +3217,6 @@ function renderHabitViews() {
   document.getElementById("today-habit-count").textContent = todayHabits.length;
   renderHabitLibrary();
   updateWeeklyCompletionRate();
-  // 打卡、改時段、新增或刪除習慣後，重新排今天的提醒
-  scheduleHabitReminders();
 }
 formatToday();
 renderHabitViews();
@@ -3262,21 +3230,11 @@ renderSoloState();
 const settingsModal = document.getElementById("settings-modal");
 const settingsDefaults = { ...initialAppData.settings, ...appData.settings };
 const settings = { ...settingsDefaults, ...(JSON.parse(localStorage.getItem("habitly-settings") || "{}")) };
-if (settings.language === "繁體中文") settings.language = "zh";
-if (settings.language === "English") settings.language = "en";
-settingsRef = settings;
-// 這台裝置存的設定可能和帳號資料不同：照最後的每週開始日重畫一次
-renderWeekStartViews();
-scheduleHabitReminders();
-function renderWeekStartViews() {
-  updateWeeklyCompletionRate();
-  renderCalendar();
-  renderHabitDetails();
-}
 // animate：從設定切換時讓整頁顏色一起淡過去，而不是一閃就換掉
 let themeSwitchTimer = null;
+const systemDarkTheme = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : { matches: false };
 function applyTheme({ animate = false } = {}) {
-  const dark = settings.theme === "dark";
+  const dark = settings.theme === "dark" || (settings.theme === "system" && systemDarkTheme.matches);
   if (animate && !reducedMotion.matches && dark !== document.body.classList.contains("dark-theme")) {
     document.documentElement.classList.add("theme-switching");
     clearTimeout(themeSwitchTimer);
@@ -3284,52 +3242,24 @@ function applyTheme({ animate = false } = {}) {
   }
   document.body.classList.toggle("dark-theme", dark);
 }
+// 「跟隨系統」：系統切換深淺色時跟著換
+systemDarkTheme.addEventListener?.("change", () => {
+  if (settings.theme === "system") applyTheme({ animate: true });
+});
+// 語言：選英文時由 i18n.js 把畫面翻成英文；從英文切回中文要重新載入頁面
 function applyLanguage() {
-  const english = settings.language === "en";
-  document.documentElement.lang = english ? "en" : "zh-Hant";
-  const labels = {
-    ".nav-item[data-view='overview']": ["總覽", "Overview"],
-    ".nav-item[data-view='habits']": ["我的習慣", "My habits"],
-    ".nav-item[data-view='calendar']": ["日程表", "Calendar"],
-    ".nav-item[data-view='community']": ["社群", "Community"],
-    "#open-settings": ["設定", "Settings"],
-    "#open-add": ["＋ 新增習慣", "＋ Add habit"],
-    "#share-post": ["✦ 分享進度", "✦ Share progress"],
-    "#open-friend": ["＋ 加入好友", "＋ Add friend"],
-    "#logout": ["登出", "Log out"],
-    ".today-btn": ["回到今天", "Today"],
-    "#save-profile": ["儲存變更", "Save changes"],
-    "#save-settings": ["儲存設定", "Save settings"],
-    "#send-friend-request": ["送出好友邀請", "Send request"]
-  };
-  // 側邊欄按鈕裡有圖示 <span>，只換最後的文字，避免把圖示一起清掉
-  const keepsIcon = (selector) => selector.startsWith(".nav-item") || selector === "#open-settings";
-  Object.entries(labels).forEach(([selector, values]) => {
-    const element = document.querySelector(selector);
-    if (!element) return;
-    const text = english ? values[1] : values[0];
-    if (keepsIcon(selector)) element.lastChild.textContent = text;
-    else element.textContent = text;
-  });
-  // 手機底部導覽列空間小，英文用短標籤
-  const mobileLabels = {
-    overview: ["總覽", "Home"],
-    habits: ["我的習慣", "Habits"],
-    calendar: ["日程表", "Calendar"],
-    community: ["社群", "Social"]
-  };
-  document.querySelectorAll(".mobile-nav-item[data-view]").forEach((item) => {
-    const value = mobileLabels[item.dataset.view];
-    if (value) item.querySelector(".mobile-nav-label").textContent = english ? value[1] : value[0];
-  });
-  document.getElementById("mobile-settings")?.setAttribute("aria-label", english ? "Settings" : "設定");
+  if (!window.HabitlyI18n) return;
+  if (window.HabitlyI18n.setLanguage(settings.language === "en" ? "en" : "zh") === "reload") {
+    flushPersist().catch(() => {}).finally(() => window.location.reload());
+  }
 }
 function openSettings() {
   document.getElementById("setting-notifications").checked = settings.notifications;
+  document.getElementById("setting-notifications-hint").textContent = reminderHint();
   document.getElementById("setting-sounds").checked = settings.sounds;
   document.getElementById("setting-theme").value = settings.theme;
   document.getElementById("setting-week-start").value = settings.weekStart;
-  document.getElementById("setting-language").value = settings.language;
+  document.getElementById("setting-language").value = settings.language === "en" ? "en" : "zh";
   document.getElementById("setting-private").checked = settings.private;
   document.getElementById("setting-social-alerts").checked = Boolean(settings.socialAlerts) && browserNotificationsAllowed();
   settingsModal.classList.add("open");
@@ -3338,33 +3268,43 @@ function openSettings() {
 document.getElementById("open-settings").addEventListener("click", openSettings);
 document.getElementById("mobile-settings").addEventListener("click", openSettings);
 document.getElementById("close-settings-modal").addEventListener("click", () => settingsModal.classList.remove("open"));
+// 打開完成音效時先播一次，讓人知道聲音長怎樣
+document.getElementById("setting-sounds").addEventListener("change", (event) => {
+  if (event.target.checked) playCompleteSound(true);
+});
 document.getElementById("save-settings").addEventListener("click", () => {
-  const previous = { notifications: settings.notifications, weekStart: settings.weekStart };
+  const wasReminding = settings.notifications;
   settings.notifications = document.getElementById("setting-notifications").checked;
   settings.sounds = document.getElementById("setting-sounds").checked;
   settings.theme = document.getElementById("setting-theme").value;
   settings.weekStart = document.getElementById("setting-week-start").value;
-  settings.language = document.getElementById("setting-language").value;
+  settings.language = document.getElementById("setting-language").value === "en" ? "en" : "zh";
   settings.private = document.getElementById("setting-private").checked;
   settings.socialAlerts = document.getElementById("setting-social-alerts").checked;
-  // 剛打開「習慣提醒」時也問一次瀏覽器通知權限，切到其他分頁時才收得到提醒
-  const reminderTurnedOn = settings.notifications && !previous.notifications;
-  if ((settings.socialAlerts || reminderTurnedOn) && "Notification" in window && Notification.permission === "default") {
+  // 社群通知和習慣提醒都用瀏覽器通知；沒有允許的話，提醒改成只在 App 畫面上顯示
+  const fallbackText = settings.socialAlerts ? "App 內的通知列表仍然可以使用。" : "習慣提醒只會顯示在 App 畫面上。";
+  if ((settings.socialAlerts || settings.notifications) && "Notification" in window && Notification.permission === "default") {
     Notification.requestPermission().then((permission) => {
-      if (permission !== "granted") showToast("瀏覽器沒有允許通知，App 內的通知列表仍然可以使用。");
+      if (permission !== "granted") showToast(`瀏覽器沒有允許通知，${fallbackText}`);
+      else setupReminderPush();
     });
-  } else if (settings.socialAlerts && !browserNotificationsAllowed()) {
-    showToast("這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。App 內的通知列表仍然可以使用。");
+  } else if ((settings.socialAlerts || (settings.notifications && !wasReminding)) && !browserNotificationsAllowed()) {
+    showToast(`這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。${fallbackText}`);
+  } else {
+    setupReminderPush();
   }
   appData.settings = { ...appData.settings, ...settings };
   safeSetItem("habitly-settings", JSON.stringify(settings));
   persistCurrentData();
   applyTheme({ animate: true });
+  applyWeekStart();
   applyLanguage();
-  if (settings.weekStart !== previous.weekStart) renderWeekStartViews();
-  scheduleHabitReminders();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
+  checkHabitReminders();
   settingsModal.classList.remove("open");
-  showToast(settings.language === "en" ? "Settings saved" : "已儲存設定", "success");
+  showToast("已儲存設定", "success");
 });
 document.getElementById("reset-account").addEventListener("click", () => {
   if (!window.confirm("確定要清除所有習慣、日程與打卡紀錄（包含照片和影片）嗎？好友不會被刪除。")) return;
@@ -3680,6 +3620,108 @@ const notificationState = { items: [], unread: 0, seen: new Set(), loaded: false
 function browserNotificationsAllowed() {
   return "Notification" in window && Notification.permission === "granted";
 }
+// ── 習慣提醒：有設定時段的習慣，開始前 10 分鐘提醒 ──
+// 瀏覽器支援推播時交給伺服器（supabase/functions/habitly-reminders），網頁關著也收得到；
+// 不支援（例如 iPhone 沒有加入主畫面）時，App 開著才會在畫面上提醒
+let reminderPushActive = false;
+const REMINDER_LEAD_MINUTES = 10;
+const REMINDER_KEY = "habitly-reminded";
+function reminderStartMinutes(habit, key) {
+  const entry = extraEntry(habit, key);
+  return habitStartMinutes(entry?.startTime ? entry : habit);
+}
+function checkHabitReminders() {
+  // 這台裝置已經訂閱推播：提醒由伺服器送，這裡不再重複跳
+  if (!settings.notifications || reminderPushActive || !document.body.classList.contains("authenticated")) return;
+  const key = currentDateKey();
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  let reminded;
+  try {
+    reminded = JSON.parse(localStorage.getItem(REMINDER_KEY) || "{}");
+  } catch {
+    reminded = {};
+  }
+  // 每天重新記；已經提醒過的習慣不會再跳（重新整理也一樣）
+  if (reminded.date !== key || !Array.isArray(reminded.ids)) reminded = { date: key, ids: [] };
+  const upcoming = habitsDueOn(key).filter((habit) => {
+    if (reminded.ids.includes(habit.id) || isHabitCompletedOn(habit, key)) return false;
+    const minutesLeft = reminderStartMinutes(habit, key) - nowMinutes;
+    return reminderStartMinutes(habit, key) >= 0 && minutesLeft > 0 && minutesLeft <= REMINDER_LEAD_MINUTES;
+  });
+  if (!upcoming.length) return;
+  upcoming.forEach((habit) => {
+    reminded.ids.push(habit.id);
+    const text = `「${habit.name}」再 ${reminderStartMinutes(habit, key) - nowMinutes} 分鐘開始（${habitTimeText(habit, key)}）`;
+    let notified = false;
+    if (document.hidden && browserNotificationsAllowed()) {
+      try {
+        new Notification(tr("Habitly 習慣提醒"), { body: tr(text), tag: `reminder-${habit.id}-${key}` });
+        notified = true;
+      } catch (error) {
+        console.warn("無法顯示瀏覽器通知：", error);
+      }
+    }
+    if (!notified) showToast(`⏰ ${text}`);
+  });
+  safeSetItem(REMINDER_KEY, JSON.stringify(reminded));
+}
+setInterval(checkHabitReminders, 30 * 1000);
+function reminderPushSupported() {
+  return Boolean(supabaseEnabled && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
+}
+function pushKeyBytes(text) {
+  const base64 = String(text).replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+// 有登入、開著提醒、瀏覽器允許通知時，讓這台裝置訂閱推播並告訴伺服器
+async function setupReminderPush() {
+  reminderPushActive = false;
+  if (!supabaseUser || !settings.notifications || !reminderPushSupported() || Notification.permission !== "granted") return;
+  try {
+    const registration = await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      const { data: publicKey, error } = await supabaseClient.rpc("get_habitly_push_public_key");
+      if (error || !publicKey) throw new Error(error?.message || "伺服器還沒有推播金鑰");
+      subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(publicKey) });
+    }
+    const { endpoint, keys } = subscription.toJSON();
+    const { error } = await supabaseClient.rpc("save_habitly_push_subscription", {
+      sub_endpoint: endpoint,
+      sub_p256dh: keys?.p256dh,
+      sub_auth: keys?.auth,
+      sub_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei"
+    });
+    if (error) throw new Error(error.message);
+    reminderPushActive = true;
+  } catch (error) {
+    console.warn("無法開啟推播提醒：", error?.message || error);
+  }
+}
+// 登出時取消這台裝置的推播，下一個登入的人不會收到前一位的提醒
+async function stopReminderPush() {
+  reminderPushActive = false;
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager?.getSubscription();
+    if (subscription) await subscription.unsubscribe();
+  } catch (error) {
+    console.warn("無法取消推播：", error?.message || error);
+  }
+}
+// 設定裡「習慣提醒」的說明：依這台裝置收不收得到推播來寫
+function reminderHint() {
+  if (reminderPushSupported() && Notification.permission === "denied") return "有設定時段的習慣，開始前 10 分鐘提醒。瀏覽器封鎖了 Habitly 的通知，要到網站設定允許，關掉網頁時才收得到";
+  if (reminderPushSupported()) return "有設定時段的習慣，開始前 10 分鐘通知（關掉網頁也收得到）";
+  const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone;
+  if (iPhone && !standalone) return "有設定時段的習慣，開始前 10 分鐘提醒。iPhone 要先在 Safari 按「分享 → 加入主畫面」，從主畫面打開才收得到通知";
+  return "有設定時段的習慣，開始前 10 分鐘提醒（這個瀏覽器要開著 App 才收得到）";
+}
 function notificationText(item) {
   const detail = item.detail ? escapeHtml(item.detail) : "";
   if (item.type === "like") return "對你的貼文按讚";
@@ -3726,7 +3768,7 @@ async function loadNotifications() {
   if (notificationState.loaded && fresh.length && settings.socialAlerts && browserNotificationsAllowed() && document.hidden) {
     fresh.slice(0, 3).forEach((item) => {
       const text = notificationText(item).replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-      new Notification("Habitly", { body: `${item.name || item.handle || "有人"} ${text}`, tag: item.id });
+      new Notification("Habitly", { body: `${item.name || item.handle || tr("有人")} ${tr(text)}`, tag: item.id });
     });
   }
   notificationState.items = items;
@@ -3966,7 +4008,7 @@ document.getElementById("share-post").addEventListener("click", () => openPostMo
 document.getElementById("close-post-modal").addEventListener("click", () => postModal.classList.remove("open"));
 submitPost.addEventListener("click", async () => {
   const habit = appData.habits.find((item) => item.id === postHabitSelect.value);
-  const body = postBody.value.trim() || (habit ? `我正在養成「${habit.name}」，一起來吧！` : "");
+  const body = postBody.value.trim() || (habit ? tr(`我正在養成「${habit.name}」，一起來吧！`) : "");
   if (!body && !postPhoto) return;
   submitPost.disabled = true;
   submitPost.textContent = "發佈中…";
@@ -4612,7 +4654,7 @@ async function insertPost(body, habit, imagePath = null) {
 }
 async function shareHabitToFeed(habit, note) {
   if (!supabaseEnabled || !supabaseUser) return;
-  const error = await insertPost((note || `今天完成了「${habit.name}」！`).slice(0, 500), habit);
+  const error = await insertPost((note || tr(`今天完成了「${habit.name}」！`)).slice(0, 500), habit);
   if (error) {
     showToast(`紀錄已儲存，但分享失敗：${error.message}`, "error");
     return;
@@ -4892,6 +4934,7 @@ document.getElementById("logout").addEventListener("click", async () => {
       await saveRemoteData();
       if (syncPending && !window.confirm("還有變更沒有同步到雲端，現在登出就會遺失。確定要登出嗎？")) return;
     }
+    await stopReminderPush();
     supabaseClient.auth.signOut().then(({ error }) => {
       if (error) {
         showToast(authErrorMessage(error, "登出失敗，請稍後再試。"), "error");
@@ -4899,7 +4942,7 @@ document.getElementById("logout").addEventListener("click", async () => {
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
       stopPersisting();
-      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY].forEach((key) => localStorage.removeItem(key));
+      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY].forEach((key) => localStorage.removeItem(key));
       window.location.reload();
     });
     return;
@@ -4914,6 +4957,7 @@ document.getElementById("logout").addEventListener("click", async () => {
   window.location.reload();
 });
 applyTheme();
+applyWeekStart();
 applyLanguage();
 
 // 視窗右上角的「×」：螢幕閱讀器念「關閉」，不是「乘號」
