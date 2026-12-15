@@ -4,9 +4,10 @@ App 的程式已經支援 Google / Facebook 登入、忘記密碼、兩步驟驗
 密鑰（Client Secret、SMTP 密碼）請自己貼到後台，不要放進程式碼。
 
 - Supabase 專案網址：`https://vnhqzzwxgndxdchychrf.supabase.co`
-- 網站網址（GitHub Pages）：`https://alan123456789581-glitch.github.io/Habitly/`
+- 網站網址：`https://habitlyclub.com/`（GitHub Pages 的自訂網域；舊網址 `https://alan123456789581-glitch.github.io/Habitly/` 會自動轉過來）
 - 第三方登入的回呼網址（Callback URL）：`https://vnhqzzwxgndxdchychrf.supabase.co/auth/v1/callback`
 - 自己的網域：`habitlyclub.com`（Cloudflare 註冊、Cloudflare 管 DNS）
+  - `habitlyclub.com`、`www.habitlyclub.com`：網站（GitHub Pages，`www` 會轉到不含 www 的網址），見第 9 節
   - `auth.habitlyclub.com`：寄驗證信用（Resend）
   - `users.habitlyclub.com`：舊帳號的系統 Email（`使用者 ID@users.habitlyclub.com`），**不收信**
 
@@ -18,13 +19,14 @@ App 的程式已經支援 Google / Facebook 登入、忘記密碼、兩步驟驗
 
 Supabase 後台 → **Authentication → URL Configuration**
 
-- **Site URL**：`https://alan123456789581-glitch.github.io/Habitly/`
+- **Site URL**：`https://habitlyclub.com/`
 - **Redirect URLs** 加入：
-  - `https://alan123456789581-glitch.github.io/Habitly/**`
+  - `https://habitlyclub.com/**`
   - `http://localhost:*/**`（本機測試用）
   - `http://127.0.0.1:*/**`（本機測試用）
 
 沒加進清單的網址，信件連結和第三方登入會改跳回 Site URL。
+2026-12-15 已設定好 Site URL 和 `https://habitlyclub.com/**`；本機測試的兩個還沒加，要在本機測信件連結時再加。
 
 ## 2. Supabase：自己的寄信服務（找回密碼一定要）
 
@@ -84,7 +86,7 @@ Supabase 後台 → **Authentication → Sign In / Providers**，打開 **Allow 
 
 1. 建一個專案，設定 **OAuth 同意畫面**（應用程式名稱 Habitly、支援信箱；授權網域加上 `vnhqzzwxgndxdchychrf.supabase.co`）。範圍用預設的 `openid`、`email`、`profile` 就好。
 2. **憑證 → 建立憑證 → OAuth 用戶端 ID**，類型選「網頁應用程式」：
-   - 已授權的 JavaScript 來源：`https://alan123456789581-glitch.github.io`（本機測試可再加 `http://localhost:5173`）
+   - 已授權的 JavaScript 來源：`https://habitlyclub.com`（本機測試可再加 `http://localhost:5173`）
    - 已授權的重新導向 URI：`https://vnhqzzwxgndxdchychrf.supabase.co/auth/v1/callback`
 3. 同意畫面在「測試中」時只有測試使用者能登入，要給大家用請發布應用程式。
 4. 把 **Client ID** 和 **Client Secret** 貼到 Supabase 後台 → **Authentication → Sign In / Providers → Google**，然後啟用。
@@ -105,6 +107,22 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
 
 參考：<https://supabase.com/docs/guides/auth/social-sign-in/auth-facebook>
 
+## 9. 網站網域（2026-12-15 已設定好）
+
+網站從 `alan123456789581-glitch.github.io/Habitly/` 搬到 `habitlyclub.com`。下面是現在的設定，之後不用再動，只是留個紀錄。
+
+- **Cloudflare → DNS → Records**（全部選 **DNS only**，灰色雲朵；開橘色雲朵會讓 GitHub 發不出 HTTPS 憑證）：
+  - `@` A：`185.199.108.153`、`185.199.109.153`、`185.199.110.153`、`185.199.111.153`
+  - `@` AAAA：`2606:50c0:8000::153`、`2606:50c0:8001::153`、`2606:50c0:8002::153`、`2606:50c0:8003::153`
+  - `www` CNAME：`alan123456789581-glitch.github.io`
+  - `_github-pages-challenge-alan123456789581-glitch` TXT：GitHub 的網域驗證。**不要刪**，刪了網域會變回未驗證，別人就有機會把這個網域接到他自己的 GitHub Pages。
+- **GitHub → 個人 Settings → Pages → Verified domains**：`habitlyclub.com` 已驗證。
+- **GitHub → Habitly 儲存庫 Settings → Pages**：Custom domain 填 `habitlyclub.com`，**Enforce HTTPS** 打開。網站是用 GitHub Actions 部署的，所以儲存庫裡不需要 `CNAME` 檔案。
+- **換網址的影響**（瀏覽器的資料是跟著網址存的）：
+  - 雲端帳號：資料都在 Supabase，到新網址重新登入一次就好。
+  - 習慣提醒推播：要在新網址的設定裡重新打開。
+  - 沒有註冊、只存在瀏覽器裡的本機資料：留在舊網址，新網址讀不到；舊網址現在會自動轉走，所以也回不去了。
+
 ---
 
 ## 已知風險與之後可以做的事
@@ -120,8 +138,9 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
 
 ## 部署後怎麼確認
 
-1. 用真的 Email 註冊 → 收到確認信 → 點連結回到網站 → 自動建立個人檔案。
-2. 登出 → 「忘記密碼？」→ 收信 → 設定新密碼 → 用新密碼登入。
-3. 設定 → 兩步驟驗證 → 用驗證器掃 QR code → 登出再登入，要輸入驗證碼。
-4. 用 Google、Facebook 登入；在設定裡連結和解除連結。
-5. 舊帳號用使用者 ID 登入 → 設定裡補上 Email → 之後改用 Email 登入。
+1. 打開舊網址 `https://alan123456789581-glitch.github.io/Habitly/` 和 `https://www.habitlyclub.com/`，都會轉到 `https://habitlyclub.com/`。
+2. 用真的 Email 註冊 → 收到確認信 → 點連結回到網站 → 自動建立個人檔案。
+3. 登出 → 「忘記密碼？」→ 收信 → 設定新密碼 → 用新密碼登入。
+4. 設定 → 兩步驟驗證 → 用驗證器掃 QR code → 登出再登入，要輸入驗證碼。
+5. 用 Google、Facebook 登入；在設定裡連結和解除連結。
+6. 舊帳號用使用者 ID 登入 → 設定裡補上 Email → 之後改用 Email 登入。

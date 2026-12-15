@@ -356,7 +356,7 @@ function isInvalidCredentials(error) {
 function cleanHandle(value) {
   return String(value || "").replace(/^@+/, "").trim().toLowerCase();
 }
-// 信件和第三方登入要回到的網址：GitHub Pages 是 /Habitly/，本機測試是 localhost
+// 信件和第三方登入要回到的網址：正式網站是 habitlyclub.com 的根目錄，本機測試是 localhost
 function appUrl() {
   return `${window.location.origin}${window.location.pathname.replace(/index\.html$/, "")}`;
 }
