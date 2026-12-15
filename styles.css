@@ -737,3 +737,43 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .post-actions .like-btn::after,.post-actions .comment-toggle::after{content:"";position:absolute;inset:-13px -9px -10px}
 /* 留言區打開時下方只剩一點空間，不要蓋到留言 */
 .post:has(.post-comments) .post-actions .like-btn::after,.post:has(.post-comments) .post-actions .comment-toggle::after{bottom:-5px}
+
+/* 線條圖示：側欄、頂部、連續天數都用同一套，和手機底部導覽一致 */
+.icon-svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.125em}
+.nav-item span .icon-svg{width:18px;height:18px;vertical-align:-4px}
+.icon-btn{display:grid;place-items:center}
+.icon-btn .icon-svg{width:21px;height:21px}
+.search .icon-svg{flex:none;width:16px;height:16px}
+.streak-icon .icon-svg{width:18px;height:18px}
+.fire .icon-svg{width:13px;height:13px;vertical-align:-2px}
+.more-btn{display:grid;place-items:center;color:var(--muted)}
+.more-btn .icon-svg{width:15px;height:15px}
+
+/* 頂部搜尋的結果清單 */
+.search{position:relative}
+.search input::-webkit-search-cancel-button{display:none}
+.search-results{position:absolute;z-index:5;top:calc(100% + 6px);left:0;width:min(340px,80vw);max-height:360px;overflow-y:auto;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.12);animation:toast-in var(--dur-fast) var(--ease-out)}
+.search-result{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border:0;border-radius:9px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.search-result.active,.search-result:hover{background:var(--surface-2)}
+.search-result-main{min-width:0}
+.search-result-main strong,.search-result-main span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.search-result-main strong{font-size:13px}
+.search-result-main span{margin-top:2px;color:var(--muted);font-size:11px}
+.search-empty{margin:0;padding:10px;color:var(--muted);font-size:12px}
+
+/* 本週完成率旁的 i：可以點，說明怎麼算 */
+button.info{display:inline-grid;place-items:center;width:16px;height:16px;padding:0;border:1px solid currentColor;border-radius:50%;background:transparent;color:inherit;font:600 9px inherit;line-height:1;cursor:pointer;vertical-align:1px}
+button.info:hover{color:var(--ink)}
+
+/* 只給螢幕閱讀器念的文字 */
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* 新增習慣：圖示和顏色收起來，需要時再展開 */
+.style-options{margin:16px 0 4px;border:1px solid var(--line);border-radius:12px}
+.style-options summary{display:flex;align-items:center;gap:10px;padding:10px 12px;list-style:none;cursor:pointer}
+.style-options summary::-webkit-details-marker{display:none}
+.style-options summary::after{content:"";flex:none;width:7px;height:7px;margin:0 4px 0 auto;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:translateY(-2px) rotate(45deg);transition:transform var(--dur-fast) var(--ease-out)}
+.style-options[open] summary::after{transform:translateY(2px) rotate(-135deg)}
+.style-options-text strong{display:block;color:var(--ink);font-size:13px}
+.style-options-text span{display:block;margin-top:2px;color:var(--muted);font-size:11px;font-weight:500}
+.style-options .picker-field{margin:4px 12px 14px}
