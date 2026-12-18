@@ -61,11 +61,8 @@ Supabase 後台 → **Authentication → Sign In / Providers → Email**
 
 Supabase 後台 → **Authentication → Emails → Templates**
 
-- 預設範本就能用，建議把文字改成中文。
-- 進階（可選）：有些公司信箱會先「預覽」信裡的連結，讓連結還沒被本人點就失效。可以把連結改成 `token_hash` 的格式，App 已經支援：
-  - Reset Password：`<a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=recovery">設定新密碼</a>`
-  - Confirm signup：`<a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email">完成註冊</a>`
-  - Change Email Address：`<a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change">確認新的 Email</a>`
+中文範本已經寫好，放在 [`supabase/email-templates/`](supabase/email-templates/README.md)：每種信的主旨和要貼上的 HTML 都在裡面（註冊確認、重設密碼、更改 Email、登入連結）。
+範本的連結用 `token_hash` 格式直接回到網站：公司信箱或防毒軟體先「預覽」連結時不會讓連結失效，App 已經支援。
 
 ## 5. Supabase：兩步驟驗證
 

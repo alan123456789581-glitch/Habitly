@@ -1,0 +1,16 @@
+<div style="margin:0;padding:24px 12px;background:#f4f4f5;font-family:-apple-system,'Segoe UI','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif;color:#111418">
+  <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e6e6e6;border-radius:16px;padding:32px 28px">
+    <div style="font-size:20px;font-weight:800;letter-spacing:-.5px;margin-bottom:24px">
+      <span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:8px;background:#111418;color:#ffffff;font-size:16px;margin-right:8px">H</span>habitly
+    </div>
+    <h1 style="font-size:22px;margin:0 0 12px">確認新的 Email</h1>
+    <p style="font-size:15px;line-height:1.7;margin:0 0 24px;color:#3f4550">你要把 Habitly 帳號的 Email 從 {{ .Email }} 改成 {{ .NewEmail }}。點下面的按鈕確認，之後請用新的 Email 登入。</p>
+    <p style="margin:0 0 24px">
+      <a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change" style="display:inline-block;background:#0095f6;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:12px 22px;border-radius:10px">確認新的 Email</a>
+    </p>
+    <p style="font-size:13px;line-height:1.7;margin:0 0 8px;color:#6b7280">按鈕沒反應的話，把這個網址複製到瀏覽器打開：</p>
+    <p style="font-size:12px;line-height:1.6;margin:0 0 24px;word-break:break-all"><a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change" style="color:#0095f6">{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change</a></p>
+    <p style="font-size:13px;line-height:1.7;margin:0;color:#6b7280;border-top:1px solid #e6e6e6;padding-top:16px">如果這不是你本人的操作，請不要點按鈕，並盡快登入 Habitly 修改密碼。</p>
+  </div>
+  <p style="max-width:480px;margin:16px auto 0;text-align:center;font-size:12px;color:#9ca3af">Habitly｜把小事做成大事 · 這封信由系統寄出，請不要直接回覆。</p>
+</div>

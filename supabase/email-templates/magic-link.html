@@ -1,0 +1,16 @@
+<div style="margin:0;padding:24px 12px;background:#f4f4f5;font-family:-apple-system,'Segoe UI','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif;color:#111418">
+  <div style="max-width:480px;margin:0 auto;background:#ffffff;border:1px solid #e6e6e6;border-radius:16px;padding:32px 28px">
+    <div style="font-size:20px;font-weight:800;letter-spacing:-.5px;margin-bottom:24px">
+      <span style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:8px;background:#111418;color:#ffffff;font-size:16px;margin-right:8px">H</span>habitly
+    </div>
+    <h1 style="font-size:22px;margin:0 0 12px">登入 Habitly</h1>
+    <p style="font-size:15px;line-height:1.7;margin:0 0 24px;color:#3f4550">點下面的按鈕就能登入 Habitly。連結只能使用一次，而且一段時間後就會失效。</p>
+    <p style="margin:0 0 24px">
+      <a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email" style="display:inline-block;background:#0095f6;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:12px 22px;border-radius:10px">登入</a>
+    </p>
+    <p style="font-size:13px;line-height:1.7;margin:0 0 8px;color:#6b7280">按鈕沒反應的話，把這個網址複製到瀏覽器打開：</p>
+    <p style="font-size:12px;line-height:1.6;margin:0 0 24px;word-break:break-all"><a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email" style="color:#0095f6">{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email</a></p>
+    <p style="font-size:13px;line-height:1.7;margin:0;color:#6b7280;border-top:1px solid #e6e6e6;padding-top:16px">如果你沒有要登入，可以忽略這封信。</p>
+  </div>
+  <p style="max-width:480px;margin:16px auto 0;text-align:center;font-size:12px;color:#9ca3af">Habitly｜把小事做成大事 · 這封信由系統寄出，請不要直接回覆。</p>
+</div>

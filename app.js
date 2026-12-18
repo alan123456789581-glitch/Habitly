@@ -1017,6 +1017,7 @@ function finishRemoteLogin(user) {
   loadSocialState();
   loadNotifications();
   setupReminderPush();
+  updateEmailNudge();
   loadGroups({ resync: true });
   loadFeed();
   migrateInlineMedia();
@@ -3346,6 +3347,27 @@ function verifiedTotpFactors(user) {
 function accountHasRealEmail(user) {
   return Boolean(user?.email) && !isLegacyEmail(user.email);
 }
+// 舊帳號（用使用者 ID 登入、還沒補 Email）忘記密碼時收不到信：總覽上方提醒補上
+// 按「稍後再說」這台裝置 7 天內不再出現；已經寄出確認信、等著點連結的也先不提醒
+const EMAIL_NUDGE_KEY = "habitly-email-nudge-later";
+const EMAIL_NUDGE_SNOOZE = 7 * 24 * 60 * 60 * 1000;
+function updateEmailNudge() {
+  const nudge = document.getElementById("email-nudge");
+  const user = accountSecurity.user || supabaseUser;
+  const snoozedUntil = Number(localStorage.getItem(EMAIL_NUDGE_KEY) || 0);
+  nudge.hidden = !supabaseEnabled || !user || accountHasRealEmail(user) || Boolean(user.new_email) || Date.now() < snoozedUntil;
+}
+document.getElementById("email-nudge-add").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  setBusy(button, true);
+  await refreshAccountSecurity();
+  setBusy(button, false);
+  openEmailModal();
+});
+document.getElementById("email-nudge-later").addEventListener("click", () => {
+  safeSetItem(EMAIL_NUDGE_KEY, String(Date.now() + EMAIL_NUDGE_SNOOZE));
+  updateEmailNudge();
+});
 async function refreshAccountSecurity() {
   if (!supabaseEnabled || !supabaseUser) return;
   if (!accountSecurity.user) {
@@ -3386,6 +3408,7 @@ function renderAccountSecurity() {
     status.classList.toggle("status-on", Boolean(identity));
     if (!button.classList.contains("is-busy")) button.textContent = identity ? "解除連結" : "連結";
   });
+  updateEmailNudge();
 }
 
 function openEmailModal() {
@@ -4953,7 +4976,7 @@ document.getElementById("logout").addEventListener("click", async () => {
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
       stopPersisting();
-      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY].forEach((key) => localStorage.removeItem(key));
+      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY, EMAIL_NUDGE_KEY].forEach((key) => localStorage.removeItem(key));
       window.location.reload();
     });
     return;

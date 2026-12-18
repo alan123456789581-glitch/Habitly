@@ -430,6 +430,10 @@
     "離開共同習慣失敗：": "Couldn't leave the shared habit: ",
     "你的習慣和打卡紀錄都會保留，只是不再和大家一起顯示。": "Your habit and check-ins are kept; they just won't show with the group anymore.",
     // 登入方式、找回密碼、兩步驟驗證、帳號與安全
+    "幫帳號補上 Email": "Add an email to your account",
+    "還沒設定 Email 的話，忘記密碼時收不到重設信。": "Without an email, you can't get a reset link if you forget your password.",
+    "補上 Email": "Add email",
+    "稍後再說": "Later",
     "請稍候": "Please wait",
     "正在確認登入狀態…": "Checking your login…",
     "使用 Google 繼續": "Continue with Google",
