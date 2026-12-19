@@ -1,3 +1,13 @@
+// 不讓別的網站把 Habitly 嵌進框架裡，騙使用者點按鈕（點擊劫持）。
+// GitHub Pages 不能設定 HTTP 標頭，CSP 的 frame-ancestors 放在 <meta> 裡也沒效，所以在這裡擋
+if (window.top !== window.self) {
+  document.documentElement.style.display = "none";
+  try {
+    window.top.location.replace(window.location.href);
+  } catch {
+    // 被別的網域嵌入時改不了外層網址，畫面維持隱藏
+  }
+}
 const pad = (value) => String(value).padStart(2, "0");
 
 // ───────────── 動畫與提示訊息 ─────────────
