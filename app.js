@@ -2840,7 +2840,7 @@ function renderHabitLibrary() {
   if (!library) return;
   library.innerHTML = "";
   if (!appData.habits.length) {
-    library.innerHTML = '<div class="empty-state habit-library-empty"><strong>還沒有習慣</strong><span>按「＋ 新增習慣」建立第一個習慣，之後每天在這裡打卡。</span></div>';
+    library.innerHTML = starterHtml();
     return;
   }
   const today = currentDateKey();
@@ -3279,6 +3279,35 @@ function updateWeeklyProgressNote(start) {
   else text = "這週還沒有完成紀錄，今天就開始吧。";
   note.textContent = text;
 }
+// 新使用者還沒有習慣：給幾個點一下就加入的常見習慣，加入後可以再改時間和頻率
+const STARTER_HABITS = [
+  { name: "喝水 2000 ml", symbol: "💧", icon: "blue" },
+  { name: "11 點前睡覺", symbol: "😴", icon: "purple" },
+  { name: "閱讀 20 分鐘", symbol: "📖", icon: "orange" },
+  { name: "運動 30 分鐘", symbol: "🏃", icon: "mint" },
+  { name: "冥想 5 分鐘", symbol: "🧘", icon: "purple" },
+  { name: "寫一句日記", symbol: "✍️", icon: "orange" }
+];
+function starterHtml() {
+  return `<div class="starter"><div class="starter-head"><strong>從一個小習慣開始</strong><span>點一下就加入，之後隨時能改時間和頻率。</span></div><div class="starter-grid">${STARTER_HABITS.map((item, index) => `<button class="starter-item" type="button" data-starter="${index}"><span class="habit-icon ${item.icon}">${item.symbol}</span><span>${escapeHtml(item.name)}</span></button>`).join("")}</div><button class="text-btn starter-custom" type="button" data-starter-custom>＋ 自己建立習慣</button></div>`;
+}
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-starter-custom]")) {
+    modal.classList.add("open");
+    return;
+  }
+  const button = event.target.closest("[data-starter]");
+  const item = STARTER_HABITS[Number(button?.dataset.starter)];
+  if (!item) return;
+  // 英文介面就用英文名稱建立，之後顯示和分享都一致
+  const name = tr(item.name);
+  if (appData.habits.some((habit) => habit.name === name)) {
+    showToast("你已經有這個習慣了。");
+    return;
+  }
+  createHabitFromTemplate({ ...item, name, frequencyType: "daily", frequency: "每日", timeType: "all-day" });
+  showToast(`已加入「${item.name}」，今天就從這裡開始！`, "success");
+});
 function renderHabitViews() {
   const todayList = document.querySelector(".habit-list");
   const today = currentDateKey();
@@ -3286,7 +3315,9 @@ function renderHabitViews() {
   todayList.innerHTML = "";
   todayHabits.forEach((habit) => todayList.appendChild(createHabitItem(habit, today)));
   if (!todayHabits.length) {
-    todayList.innerHTML = `<div class="empty-state compact today-empty"><span>${appData.habits.length ? "今天沒有要做的習慣，好好休息吧。" : "還沒有習慣，到「我的習慣」新增第一個吧。"}</span></div>`;
+    todayList.innerHTML = appData.habits.length
+      ? '<div class="empty-state compact today-empty"><span>今天沒有要做的習慣，好好休息吧。</span></div>'
+      : starterHtml();
   }
   document.getElementById("today-habit-count").textContent = todayHabits.length;
   renderHabitLibrary();
@@ -4030,12 +4061,32 @@ const renderSocialState = () => {
       ? `<button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong><span>粉絲</span></button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong><span>追蹤中</span></button>`
       : "";
   }
+  renderCommunityStrip();
   const following = socialState.following;
   friendsList.innerHTML = following.length
     ? following.slice(0, 8).map((card) => personRowHtml({ ...card, following: card.status || "accepted" }, { compact: true })).join("")
       + (following.length > 8 ? `<button class="link-btn" type="button" data-follow-list="following" data-handle="${myHandle}">查看全部 ${following.length} 人</button>` : "")
     : '<p class="modal-help">還沒有追蹤任何人。按「＋ 找人追蹤」開始吧！</p>';
 };
+// 手機版社群頁上方：粉絲／追蹤中數字，加上追蹤中的人的頭像（可以左右滑）
+const communityStrip = document.getElementById("community-strip");
+function renderCommunityStrip() {
+  if (!supabaseEnabled || !supabaseUser) {
+    communityStrip.hidden = true;
+    return;
+  }
+  const me = appData.user || {};
+  const myHandle = escapeHtml(me.handle || "");
+  const people = socialState.following.filter((card) => (card.status || "accepted") === "accepted");
+  communityStrip.hidden = false;
+  communityStrip.innerHTML = `<div class="strip-counts"><button class="strip-me" type="button" data-user-handle="${myHandle}"><span class="avatar ${safeAvatarColor(me.color)}">${escapeHtml((me.name || "我").slice(0, 1))}</span><span>我的個人頁</span></button><button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong> 粉絲</button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong> 追蹤中</button></div>${people.length
+    ? `<div class="strip-people">${people.map((card) => `<button class="strip-person" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${escapeHtml((card.name || card.handle || "?").slice(0, 1))}</span><span>${escapeHtml(card.name || card.handle || "")}</span></button>`).join("")}</div>`
+    : ""}`;
+}
+communityStrip.addEventListener("click", (event) => {
+  const person = event.target.closest("[data-user-handle]");
+  if (person) openUserProfile(person.dataset.userHandle);
+});
 const loadSocialState = async () => {
   if (!supabaseEnabled || !supabaseUser) return;
   const { data, error } = await supabaseClient.rpc("get_habitly_social_state");
@@ -4748,7 +4799,11 @@ submitPost.addEventListener("click", async () => {
 
 const feedList = document.getElementById("feed-list");
 // lastHtml：上次整串畫出來的內容；內容一樣就不重畫，照片才不會一直重新載入而閃爍
-const feedState = { scope: "all", posts: [], loading: false, error: "", lastHtml: null, lastKind: "" };
+// limit：先載 20 則，按「載入更多」每次多 20 則（伺服器最多給 100 則）
+const FEED_PAGE = 20;
+const FEED_MAX = 100;
+const feedState = { scope: "all", posts: [], loading: false, error: "", lastHtml: null, lastKind: "", limit: FEED_PAGE };
+const feedMoreButton = document.getElementById("feed-more");
 const avatarColors = ["avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple", "avatar-blue", "avatar-yellow"];
 function formatRelativeTime(value) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
@@ -5467,8 +5522,9 @@ async function loadFeed() {
   feedState.loading = true;
   feedState.error = "";
   renderFeed();
-  const { data, error } = await supabaseClient.rpc("get_habitly_feed", { scope, max_count: 50 });
-  if (scope !== feedState.scope) return;
+  const limit = feedState.limit;
+  const { data, error } = await supabaseClient.rpc("get_habitly_feed", { scope, max_count: limit });
+  if (scope !== feedState.scope || limit !== feedState.limit) return;
   feedState.loading = false;
   if (error) {
     console.warn("無法載入社群動態：", error.message);
@@ -5477,11 +5533,25 @@ async function loadFeed() {
     feedState.posts = Array.isArray(data) ? data : [];
   }
   renderFeed();
+  updateFeedMore();
 }
+function updateFeedMore() {
+  feedMoreButton.hidden = !supabaseUser || Boolean(feedState.error) || feedState.posts.length < feedState.limit || feedState.limit >= FEED_MAX;
+}
+feedMoreButton.addEventListener("click", async () => {
+  feedState.limit = Math.min(FEED_MAX, feedState.limit + FEED_PAGE);
+  setBusy(feedMoreButton, true);
+  await loadFeed();
+  setBusy(feedMoreButton, false);
+  if (!feedMoreButton.hidden) return;
+  if (feedState.posts.length && feedState.posts.length < feedState.limit) showToast("已經看到最舊的動態了。");
+});
 document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.addEventListener("click", () => {
   document.querySelectorAll("[data-feed-scope]").forEach((item) => item.classList.toggle("selected", item === tab));
   feedState.scope = tab.dataset.feedScope;
   feedState.posts = [];
+  feedState.limit = FEED_PAGE;
+  feedMoreButton.hidden = true;
   loadFeed();
 }));
 feedList.addEventListener("input", (event) => {
@@ -5637,6 +5707,11 @@ document.getElementById("overview-feed").addEventListener("click", (event) => {
   loadFeed();
 });
 
+// 手機頂部不放登出（容易誤按），改到設定最下面
+document.getElementById("settings-logout").addEventListener("click", () => {
+  document.getElementById("settings-modal").classList.remove("open");
+  document.getElementById("logout").click();
+});
 document.getElementById("logout").addEventListener("click", async () => {
   // 還沒寫完的變更先存好，再清掉這台裝置上的資料
   try {
