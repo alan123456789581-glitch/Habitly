@@ -790,3 +790,31 @@ button.info:hover{color:var(--ink)}
 .email-nudge-actions{display:flex;align-items:center;gap:6px;flex:none}
 .email-nudge-actions .primary-btn{padding:9px 14px}
 @media(max-width:620px){.email-nudge{flex-wrap:wrap;margin:-8px 0 20px}.email-nudge-actions{width:100%;justify-content:flex-end}}
+/* 邀請連結與個人頁 */
+.invite-banner{display:grid;gap:10px;margin:-10px 0 20px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2)}
+.invite-banner>p{margin:0;font-size:12px;color:var(--muted)}
+.invite-from{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.invite-from strong{color:var(--ink)}
+.invite-from .avatar{width:26px;height:26px;font-size:11px}
+.invite-banner .group-summary{margin:0}
+.invite-modal .invite-from{margin:2px 0 12px}
+.invite-link-row{display:flex;gap:8px;margin:12px 0 4px}
+.invite-link-row input{flex:1;min-width:0;border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:13px inherit;color:var(--ink);background:var(--surface-2)}
+.invite-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.invite-actions>button{flex:1 1 140px}
+.user-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:2px 0 6px}
+.user-head>.avatar{width:52px;height:52px;font-size:20px}
+.user-head-main{flex:1;min-width:120px}
+.user-head-main>span{display:block;font-size:13px;color:var(--muted)}
+.user-head-main>.user-stats{display:flex;gap:12px;margin-top:4px;font-size:12px}
+.user-badge{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.user-locked{margin:16px 0 4px;padding:14px;border-radius:12px;background:var(--surface-2);color:var(--muted);font-size:13px;line-height:1.6}
+.user-group{display:flex;align-items:center;gap:10px;padding:8px 2px}
+.user-group .join-habit.joined{cursor:pointer}
+.user-group .join-habit.joined:hover{color:var(--ink)}
+.user-link{border:0;padding:0;cursor:pointer;font-family:inherit}
+.user-name-link{display:inline;border:0;padding:0;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:left}
+.user-name-link:hover{text-decoration:underline}
+button.friend-item,button.group-member{width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:10px}
+button.friend-item{padding:8px 6px}
+button.friend-item:hover,button.group-member:hover{background:var(--surface-2)}
