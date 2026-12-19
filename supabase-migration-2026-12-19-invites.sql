@@ -1,5 +1,5 @@
 -- Habitly 2026-12-19：邀請連結、使用者個人頁
--- 在 Supabase SQL Editor 整份執行。可以重複執行。只新增函式，不刪任何東西。
+-- 在 Supabase SQL Editor 整份執行。可以重複執行。只新增函式和調整這幾個新函式的權限，不刪任何東西。
 begin;
 
 -- ─────────────────────────────────────────────
@@ -215,6 +215,10 @@ as $$
   )
 $$;
 
+-- 權限：Supabase 預設讓所有人（public）都能呼叫新函式，先收回，再只給需要的人。
+-- 邀請預覽要在登入畫面用，所以刻意開放給沒登入的訪客（anon）；其他只給登入的人。
+revoke execute on function public.notify_habitly_invite_join(uuid, text) from public, anon;
+revoke execute on function public.get_habitly_user_profile(text, date) from public, anon;
 grant execute on function public.get_habitly_invite(uuid, text) to anon, authenticated;
 grant execute on function public.notify_habitly_invite_join(uuid, text) to authenticated;
 grant execute on function public.get_habitly_user_profile(text, date) to authenticated;
