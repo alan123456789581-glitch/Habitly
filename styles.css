@@ -929,3 +929,20 @@ span.user-count{cursor:default}
 
 /* 建立個人檔案畫面：舊帳號連結 Google / Facebook */
 .auth-link-existing .auth-link{margin-left:4px}
+/* 檢舉與封鎖 */
+.post-head .report-btn{margin-left:auto;border:0;background:transparent;color:#9ca4af;font:500 11px inherit;cursor:pointer}
+.post-head .report-btn:hover{color:#e06666}
+.comment-meta .report-btn{margin-left:auto;border:0;background:transparent;color:var(--muted);font:500 11px inherit;cursor:pointer}
+.comment-meta .report-btn:hover{color:var(--miss)}
+.comment-meta .report-btn+.delete-comment{margin-left:0}
+.report-btn:active{opacity:.55}
+.report-reasons{display:grid;gap:8px;margin:0 0 6px}
+.modal label.report-reason{display:flex;align-items:center;gap:10px;margin:0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--ink);font-size:14px;font-weight:500;cursor:pointer}
+.modal label.report-reason input{display:inline-block;width:auto;margin:0;accent-color:var(--accent)}
+.modal label.report-reason:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.report-modal textarea{display:block;width:100%;margin-top:7px;min-height:72px;border:1px solid var(--line);border-radius:8px;padding:11px;font:inherit;resize:vertical;background:var(--surface);color:var(--ink)}
+.blocks-list{display:grid;gap:10px}
+.block-item{display:flex;align-items:center;gap:12px}
+.block-item-main{flex:1;min-width:0}
+.block-item-main strong,.block-item-main span{display:block}
+.block-item-main span{font-size:12px;color:var(--muted);margin-top:2px}

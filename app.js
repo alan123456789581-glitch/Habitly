@@ -4671,11 +4671,17 @@ function renderUserProfile() {
   ].filter(Boolean).map((text) => `<span class="user-badge">${text}</span>`).join("");
   const actions = isMe
     ? '<div class="user-actions"><button class="secondary-btn" type="button" data-user-action="edit">編輯個人檔案</button><button class="secondary-btn" type="button" data-user-action="share-profile">分享我的個人頁</button></div>'
-    : `<div class="user-actions">${followButtonHtml(card)}</div>`;
-  const request = !isMe && card.follows_me === "pending" && data.request_id
+    : data.blocked
+      ? '<div class="user-actions"><button class="secondary-btn" type="button" data-user-action="unblock">解除封鎖</button></div>'
+      : `<div class="user-actions">${followButtonHtml(card)}<button class="secondary-btn" type="button" data-user-action="report">檢舉或封鎖</button></div>`;
+  const request = !isMe && !data.blocked && card.follows_me === "pending" && data.request_id
     ? `<div class="user-request"><span><strong>${escapeHtml(name)}</strong> 想要追蹤你</span><div><button class="primary-btn" type="button" data-user-action="accept" data-request-id="${escapeHtml(data.request_id)}">確認</button><button class="secondary-btn" type="button" data-user-action="decline" data-request-id="${escapeHtml(data.request_id)}">刪除</button></div></div>`
     : "";
   const head = `<div class="user-head"><span class="avatar ${safeAvatarColor(data.color)}">${escapeHtml(name.slice(0, 1))}</span><div class="user-head-main"><span>@${handle}</span>${badges ? `<span class="user-badges">${badges}</span>` : ""}</div></div>${counts}${actions}${request}`;
+  if (data.blocked) {
+    userBody.innerHTML = `${head}<div class="user-locked">🚫 你已封鎖這個人。對方看不到你的貼文和個人頁，你也不會看到對方的內容。</div>`;
+    return;
+  }
   if (!data.can_view) {
     userBody.innerHTML = `${head}<div class="user-locked">🔒 這是私人帳號，追蹤並經對方核准後，才看得到貼文和習慣。</div>`;
     return;
@@ -4751,6 +4757,12 @@ userBody.addEventListener("click", async (event) => {
     openProfileModal();
   } else if (action === "share-profile") {
     shareProfileLink();
+  } else if (action === "report") {
+    openReportModal({ kind: "user", id: data.handle, handle: data.handle });
+  } else if (action === "unblock") {
+    setBusy(actionButton, true);
+    await unblockUser(data.handle);
+    setBusy(actionButton, false);
   } else if (action === "accept" || action === "decline") {
     setBusy(actionButton, true);
     await respondFollowRequest(actionButton.dataset.requestId, action === "accept" ? "accepted" : "declined");
@@ -5372,7 +5384,9 @@ function hasHabitNamed(name) {
 function renderPostHtml(post) {
   const name = post.name || post.handle || "使用者";
   const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
-  const menu = post.is_mine ? `<button class="delete-post" data-post-id="${escapeHtml(post.id)}" title="刪除貼文">刪除</button>` : "";
+  const menu = post.is_mine
+    ? `<button class="delete-post" data-post-id="${escapeHtml(post.id)}" title="刪除貼文">刪除</button>`
+    : `<button class="report-btn" type="button" data-report-kind="post" data-report-id="${escapeHtml(post.id)}" data-report-handle="${escapeHtml(post.handle || "")}" title="檢舉或封鎖">檢舉</button>`;
   const habit = post.habit && post.habit.name ? post.habit : null;
   let habitCard = "";
   if (habit) {
@@ -5422,7 +5436,8 @@ function renderCommentsHtml(post) {
     const name = comment.name || comment.handle || "使用者";
     const color = avatarColors.includes(comment.color) ? comment.color : "avatar-indigo";
     const remove = comment.can_delete ? `<button class="delete-comment" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}">刪除</button>` : "";
-    return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}</small>${remove}</div><p>${escapeHtml(comment.body)}</p></div></div>`;
+    const report = comment.is_mine ? "" : `<button class="report-btn" type="button" data-report-kind="comment" data-report-id="${escapeHtml(comment.id)}" data-report-handle="${escapeHtml(comment.handle || "")}" data-post-id="${escapeHtml(post.id)}">檢舉</button>`;
+    return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}</small>${report}${remove}</div><p>${escapeHtml(comment.body)}</p></div></div>`;
   }).join("");
   const draft = commentState.drafts.get(post.id) || "";
   const sending = commentSending.has(post.id);
@@ -5729,6 +5744,16 @@ feedList.addEventListener("click", async (event) => {
     }
     return;
   }
+  const reportButton = event.target.closest(".report-btn[data-report-kind]");
+  if (reportButton) {
+    openReportModal({
+      kind: reportButton.dataset.reportKind,
+      id: reportButton.dataset.reportId,
+      handle: reportButton.dataset.reportHandle,
+      postId: reportButton.dataset.postId || ""
+    });
+    return;
+  }
   const deleteComment = event.target.closest(".delete-comment[data-comment-id]");
   if (deleteComment) {
     if (!window.confirm("確定要刪除這則留言嗎？")) return;
@@ -5807,6 +5832,141 @@ feedList.addEventListener("click", async (event) => {
     }
     showToast("已刪除貼文", "success");
   }
+});
+// 檢舉與封鎖：貼文、留言、個人頁都打開同一個視窗
+// 檢舉送到資料庫（只有管理者看得到），送出後那則內容就不再顯示給自己；勾選封鎖時一起封鎖作者
+const reportModal = document.getElementById("report-modal");
+const reportState = { kind: "post", id: "", handle: "", postId: "" };
+const REPORT_TITLES = { post: "檢舉這則貼文", comment: "檢舉這則留言", user: "檢舉這個人" };
+function openReportModal({ kind, id, handle, postId = "" }) {
+  if (!supabaseEnabled || !supabaseUser || !id) return;
+  Object.assign(reportState, { kind, id, handle: cleanHandle(handle), postId });
+  document.getElementById("report-title").textContent = REPORT_TITLES[kind] || REPORT_TITLES.post;
+  reportModal.querySelectorAll('input[name="report-reason"]').forEach((input) => { input.checked = false; });
+  document.getElementById("report-detail").value = "";
+  document.getElementById("report-block").checked = false;
+  document.getElementById("report-block").closest("label").classList.toggle("hidden", !reportState.handle);
+  document.getElementById("block-only").classList.toggle("hidden", !reportState.handle);
+  document.getElementById("submit-report").disabled = true;
+  reportModal.classList.add("open");
+}
+function closeReportModal() {
+  reportModal.classList.remove("open");
+}
+document.getElementById("close-report-modal").addEventListener("click", closeReportModal);
+reportModal.addEventListener("change", (event) => {
+  if (event.target.name === "report-reason") document.getElementById("submit-report").disabled = false;
+});
+// 檢舉後在畫面上拿掉那則內容（資料庫之後也不會再給自己）
+function hideReportedContent({ kind, id, postId }) {
+  if (kind === "post") {
+    feedState.posts = feedState.posts.filter((post) => post.id !== id);
+    invalidateFeedHtml();
+    renderFeed();
+  } else if (kind === "comment" && postId) {
+    const state = commentState.data.get(postId);
+    if (state) state.items = state.items.filter((comment) => comment.id !== id);
+    loadComments(postId);
+  }
+}
+// 封鎖後：動態、留言裡對方的內容馬上拿掉，再重新載入追蹤名單、通知和個人頁
+function hideBlockedUser(handle) {
+  const clean = cleanHandle(handle).toLowerCase();
+  const sameUser = (item) => cleanHandle(item.handle || "").toLowerCase() === clean;
+  feedState.posts = feedState.posts.filter((post) => !sameUser(post));
+  commentState.data.forEach((state) => { state.items = state.items.filter((comment) => !sameUser(comment)); });
+  invalidateFeedHtml();
+  renderFeed();
+  loadSocialState();
+  loadNotifications();
+  if (userModalState.handle && userModalState.handle.toLowerCase() === clean) loadUserProfile();
+}
+async function blockUser(handle) {
+  const { error } = await supabaseClient.rpc("block_habitly_user", { target_handle: handle });
+  if (error) {
+    showToast(`封鎖失敗：${friendlyError(error.message)}`, "error");
+    return false;
+  }
+  hideBlockedUser(handle);
+  return true;
+}
+async function unblockUser(handle) {
+  const { error } = await supabaseClient.rpc("unblock_habitly_user", { target_handle: handle });
+  if (error) {
+    showToast(`解除封鎖失敗：${friendlyError(error.message)}`, "error");
+    return false;
+  }
+  showToast("已解除封鎖", "success");
+  if (userModalState.handle && userModalState.handle.toLowerCase() === cleanHandle(handle).toLowerCase()) loadUserProfile();
+  loadFeed();
+  return true;
+}
+document.getElementById("submit-report").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const reason = reportModal.querySelector('input[name="report-reason"]:checked')?.value;
+  if (!reason) return;
+  const target = { ...reportState };
+  const alsoBlock = Boolean(target.handle) && document.getElementById("report-block").checked;
+  setBusy(button, true);
+  const { error } = await supabaseClient.rpc("report_habitly_content", {
+    target_kind: target.kind,
+    target_ref: target.id,
+    reason,
+    detail: document.getElementById("report-detail").value.trim() || null
+  });
+  if (error) {
+    setBusy(button, false);
+    showToast(`檢舉失敗：${friendlyError(error.message)}`, "error");
+    return;
+  }
+  const blocked = alsoBlock ? await blockUser(target.handle) : false;
+  setBusy(button, false);
+  closeReportModal();
+  hideReportedContent(target);
+  showToast(blocked ? "已送出檢舉，也封鎖了這個人" : "已送出檢舉，謝謝你幫忙維護社群", "success");
+});
+document.getElementById("block-only").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (!reportState.handle) return;
+  setBusy(button, true);
+  const blocked = await blockUser(reportState.handle);
+  setBusy(button, false);
+  if (!blocked) return;
+  closeReportModal();
+  showToast("已封鎖這個人", "success");
+});
+
+// 設定 → 封鎖名單
+const blocksModal = document.getElementById("blocks-modal");
+const blocksList = document.getElementById("blocks-list");
+async function loadBlocks() {
+  blocksList.innerHTML = skeletonRows(2);
+  const { data, error } = await supabaseClient.rpc("get_habitly_blocks");
+  if (error) {
+    blocksList.innerHTML = `<p class="modal-help">封鎖名單暫時無法載入：${escapeHtml(friendlyError(error.message))}</p>`;
+    return;
+  }
+  const items = Array.isArray(data) ? data : [];
+  blocksList.innerHTML = items.length
+    ? items.map((item) => {
+      const name = item.name || item.handle || "使用者";
+      return `<div class="block-item"><span class="avatar ${safeAvatarColor(item.color)}">${escapeHtml(name.slice(0, 1))}</span><div class="block-item-main"><strong>${escapeHtml(name)}</strong><span>@${escapeHtml(item.handle || "")}</span></div><button class="secondary-btn small-btn" type="button" data-unblock="${escapeHtml(item.handle || "")}">解除封鎖</button></div>`;
+    }).join("")
+    : '<p class="modal-help">你沒有封鎖任何人。</p>';
+}
+document.getElementById("open-blocks-modal").addEventListener("click", () => {
+  if (!supabaseEnabled || !supabaseUser) return;
+  blocksModal.classList.add("open");
+  loadBlocks();
+});
+document.getElementById("close-blocks-modal").addEventListener("click", () => blocksModal.classList.remove("open"));
+blocksList.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-unblock]");
+  if (!button) return;
+  setBusy(button, true);
+  const done = await unblockUser(button.dataset.unblock);
+  setBusy(button, false);
+  if (done) loadBlocks();
 });
 renderFeed();
 document.getElementById("overview-feed").addEventListener("click", (event) => {
