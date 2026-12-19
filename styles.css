@@ -864,3 +864,14 @@ span.user-count{cursor:default}
 .group-post-main .post-stats{display:flex;gap:10px}
 .notification-item .user-name-link{font-weight:inherit}
 .group-post-main .post-stats span{font-size:11px;color:var(--muted)}
+/* 安裝到主畫面的教學 */
+.email-nudge+.install-nudge{margin-top:0}
+.install-tabs{display:flex;gap:4px;background:var(--surface-2);border-radius:10px;padding:4px;margin:0 0 16px}
+.install-tabs button{flex:1;border:0;background:transparent;border-radius:7px;padding:8px;font:600 13px inherit;color:var(--muted);cursor:pointer}
+.install-tabs button[aria-selected="true"]{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px #17202e1f}
+.install-steps{list-style:none;counter-reset:install-step;margin:0 0 16px;padding:0;display:grid;gap:12px}
+.install-steps li{counter-increment:install-step;display:flex;align-items:center;gap:12px;font-size:14px;line-height:1.5}
+.install-steps li:before{content:counter(install-step);flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:13px}
+.install-inline-icon{width:18px;height:18px;margin-left:4px;vertical-align:-4px;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.install-note,.install-done{margin:0}
+.install-now{margin:0 0 16px}
