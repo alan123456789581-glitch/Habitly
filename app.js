@@ -3449,6 +3449,8 @@ function updateEmailNudge() {
   const user = accountSecurity.user || supabaseUser;
   const snoozedUntil = Number(localStorage.getItem(EMAIL_NUDGE_KEY) || 0);
   nudge.hidden = !supabaseEnabled || !user || accountHasRealEmail(user) || Boolean(user.new_email) || Date.now() < snoozedUntil;
+
+  updateInstallNudge();
 }
 document.getElementById("email-nudge-add").addEventListener("click", async (event) => {
   const button = event.currentTarget;
@@ -3461,6 +3463,91 @@ document.getElementById("email-nudge-later").addEventListener("click", () => {
   safeSetItem(EMAIL_NUDGE_KEY, String(Date.now() + EMAIL_NUDGE_SNOOZE));
   updateEmailNudge();
 });
+
+// 安裝到主畫面：手機上還沒從主畫面打開時，在總覽提醒（和補 Email 的提醒一次只出現一個）
+// 按「稍後再說」這台裝置 14 天內不再出現；設定裡的「安裝到手機」隨時都能打開教學
+// Android 的 Chrome 會先給我們安裝事件，這時按鈕直接跳出系統的安裝視窗
+const INSTALL_NUDGE_KEY = "habitly-install-nudge-later";
+const INSTALL_NUDGE_SNOOZE = 14 * 24 * 60 * 60 * 1000;
+const installModal = document.getElementById("install-modal");
+let deferredInstallPrompt = null;
+function isIOSDevice() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function isAndroidDevice() {
+  return /Android/i.test(navigator.userAgent);
+}
+function runningStandalone() {
+  return Boolean(window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone);
+}
+// LINE、Facebook、Instagram、微信裡開的網頁沒辦法加到主畫面，要先換到瀏覽器
+function inAppBrowser() {
+  return /\bLine\/|FBAN|FBAV|FB_IAB|Instagram|MicroMessenger/i.test(navigator.userAgent);
+}
+function updateInstallNudge() {
+  const nudge = document.getElementById("install-nudge");
+  const standalone = runningStandalone();
+  const snoozedUntil = Number(localStorage.getItem(INSTALL_NUDGE_KEY) || 0);
+  const emailNudgeShown = !document.getElementById("email-nudge").hidden;
+  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || emailNudgeShown || Date.now() < snoozedUntil;
+  document.getElementById("install-nudge-open").textContent = deferredInstallPrompt ? "安裝" : "看怎麼安裝";
+  document.getElementById("install-setting-row").classList.toggle("hidden", standalone);
+}
+function selectInstallTab(platform) {
+  document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.installTab === platform)));
+  document.querySelectorAll("[data-install-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.installPanel !== platform));
+}
+function openInstallGuide() {
+  const standalone = runningStandalone();
+  const mobile = isIOSDevice() || isAndroidDevice();
+  const warning = document.getElementById("install-warning");
+  const message = standalone ? ""
+    : inAppBrowser() ? "你現在是在 LINE、Facebook 這類 App 裡開的網頁，這裡沒辦法加到主畫面。請先從右上角的選單選「用瀏覽器開啟」，再照下面的步驟做。"
+    : !mobile ? "你現在是用電腦開的。請用手機打開 habitlyclub.com，再照下面的步驟做。"
+    : "";
+  warning.textContent = message;
+  warning.classList.toggle("hidden", !message);
+  document.getElementById("install-intro").classList.toggle("hidden", standalone);
+  document.querySelector(".install-tabs").classList.toggle("hidden", standalone);
+  document.getElementById("install-done").classList.toggle("hidden", !standalone);
+  document.getElementById("install-now").classList.toggle("hidden", !(deferredInstallPrompt && isAndroidDevice()));
+  selectInstallTab(standalone ? "" : isAndroidDevice() ? "android" : "ios");
+  installModal.classList.add("open");
+}
+// 系統的安裝視窗一個事件只能跳一次：用掉就清掉，之後 Chrome 會再給新的
+async function promptInstall() {
+  const promptEvent = deferredInstallPrompt;
+  if (!promptEvent) return openInstallGuide();
+  deferredInstallPrompt = null;
+  updateInstallNudge();
+  document.getElementById("install-now").classList.add("hidden");
+  try {
+    await promptEvent.prompt();
+  } catch {
+    openInstallGuide();
+  }
+}
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  updateInstallNudge();
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  safeSetItem(INSTALL_NUDGE_KEY, String(Date.now() + 365 * 24 * 60 * 60 * 1000));
+  updateInstallNudge();
+  installModal.classList.remove("open");
+  showToast("Habitly 已加到主畫面");
+});
+document.getElementById("install-nudge-open").addEventListener("click", () => (deferredInstallPrompt ? promptInstall() : openInstallGuide()));
+document.getElementById("install-nudge-later").addEventListener("click", () => {
+  safeSetItem(INSTALL_NUDGE_KEY, String(Date.now() + INSTALL_NUDGE_SNOOZE));
+  updateInstallNudge();
+});
+document.getElementById("install-now").addEventListener("click", promptInstall);
+document.getElementById("open-install-guide").addEventListener("click", openInstallGuide);
+document.getElementById("close-install-modal").addEventListener("click", () => installModal.classList.remove("open"));
+document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.addEventListener("click", () => selectInstallTab(tab.dataset.installTab)));
 async function refreshAccountSecurity() {
   if (!supabaseEnabled || !supabaseUser) return;
   if (!accountSecurity.user) {
@@ -5650,7 +5737,7 @@ document.getElementById("logout").addEventListener("click", async () => {
       }
       // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
       stopPersisting();
-      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY, EMAIL_NUDGE_KEY].forEach((key) => localStorage.removeItem(key));
+      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY].forEach((key) => localStorage.removeItem(key));
       window.location.reload();
     });
     return;

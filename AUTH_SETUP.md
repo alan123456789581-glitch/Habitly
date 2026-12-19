@@ -154,8 +154,9 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
 2. **兩步驟驗證已經在伺服器端強制**（見第 10 節）。剩下的小問題：在 A 裝置開啟驗證後，B 裝置上原本的登入會讀不到資料、顯示「請重新登入並完成驗證」，要登出再登入一次。
 3. **舊帳號忘記密碼、又還沒補 Email：** 沒辦法用信件找回，只能由你用 Supabase 的管理 API（`auth.admin.updateUserById`）幫他設定新密碼。
 4. **外洩密碼檢查（HaveIBeenPwned）沒開**：這是 Supabase Pro 方案才有的功能。
-5. **DMARC 已設定（2026-12-19）**：Cloudflare DNS 有一筆 TXT，名稱 `_dmarc`，內容 `v=DMARC1; p=quarantine; adkim=r; aspf=r`。假冒 `habitlyclub.com`（包括 `auth.`、`users.` 等子網域）寄出、沒通過 SPF/DKIM 的信會被丟進垃圾郵件；Resend 寄的系統信件兩項都有通過。
-   - 沒有設定接收報告的信箱（`rua=`），因為 DNS 是公開的，寫上去誰都看得到那個 Email。想看報告的話，可以在 Cloudflare 的 **Email → DMARC Management** 開啟，它會提供專用的收報告地址。
+5. **DMARC 已設定（2026-12-19）**：Cloudflare DNS 有一筆 TXT，名稱 `_dmarc`，內容 `v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:e774846249c4478a949b2178d39b861a@dmarc-reports.cloudflare.net;`。假冒 `habitlyclub.com`（包括 `auth.`、`users.` 等子網域）寄出、沒通過 SPF/DKIM 的信會被丟進垃圾郵件；Resend 寄的系統信件兩項都有通過。
+   - DMARC 報告已開啟（2026-12-20）：`rua=` 是 Cloudflare **Email → DMARC Management** 提供的專用收件地址，不是個人信箱（DNS 是公開的，不要把自己的 Email 寫進去）。報告在 Cloudflare 後台的 DMARC Management 頁面看，會列出哪些服務用這個網域寄信，以及每個來源的通過率。
+   - 要改 `p=` 之類的設定時，保留 `rua=` 那段，不然報告會斷掉。
    - 之後如果用別的服務（例如電子報）以 `@habitlyclub.com` 寄信，要先在那個服務設定好這個網域的 SPF/DKIM，不然信會進垃圾郵件。
 6. **公開的貼文照片**：貼文照片放在公開的儲存空間，拿到網址的人不用登入也看得到（網址是隨機的，猜不到）。私人帳號的照片也一樣。
 7. **本機帳號模式的密碼**：沒有連上雲端時（或很早期的本機帳號），密碼是明文存在瀏覽器的 localStorage 裡，只用來把舊資料搬進雲端帳號。正式網站一律用雲端登入，不受影響。
