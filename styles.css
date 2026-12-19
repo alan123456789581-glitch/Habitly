@@ -875,3 +875,6 @@ span.user-count{cursor:default}
 .install-inline-icon{width:18px;height:18px;margin-left:4px;vertical-align:-4px;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .install-note,.install-done{margin:0}
 .install-now{margin:0 0 16px}
+
+/* 建立個人檔案畫面：舊帳號連結 Google / Facebook */
+.auth-link-existing .auth-link{margin-left:4px}
