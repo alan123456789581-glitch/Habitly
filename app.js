@@ -4771,6 +4771,89 @@ userBody.addEventListener("click", async (event) => {
   }
 });
 
+// ───────────── 刪除帳號 ─────────────
+// 先用 Storage API 刪掉自己的照片和影片（資料庫不能直接刪檔案），再請資料庫刪掉帳號和所有資料
+const deleteAccountModal = document.getElementById("delete-account-modal");
+const deleteAccountInput = document.getElementById("delete-account-confirm");
+const deleteAccountButton = document.getElementById("confirm-delete-account");
+const deleteAccountError = document.getElementById("delete-account-error");
+const ACCOUNT_DELETED_KEY = "habitly-account-deleted";
+function deleteConfirmWord() {
+  return cleanHandle(appData.user?.handle) || "delete";
+}
+function openDeleteAccountModal() {
+  if (!supabaseEnabled || !supabaseUser) return;
+  document.getElementById("settings-modal").classList.remove("open");
+  const word = deleteConfirmWord();
+  document.getElementById("delete-account-label").textContent = word === "delete" ? "輸入 delete 確認" : `輸入你的使用者 ID「${word}」確認`;
+  deleteAccountInput.value = "";
+  deleteAccountError.textContent = "";
+  deleteAccountButton.disabled = true;
+  deleteAccountModal.classList.add("open");
+}
+document.getElementById("open-delete-account").addEventListener("click", openDeleteAccountModal);
+document.getElementById("close-delete-account").addEventListener("click", () => deleteAccountModal.classList.remove("open"));
+deleteAccountInput.addEventListener("input", () => {
+  deleteAccountError.textContent = "";
+  deleteAccountButton.disabled = cleanHandle(deleteAccountInput.value.replace(/^@+/, "")) !== deleteConfirmWord();
+});
+async function removeMyStorageFiles() {
+  const uid = supabaseUser.id;
+  // 打卡的照片和影片：列出自己的資料夾，一批一批刪
+  const media = supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET);
+  for (let round = 0; round < 50; round += 1) {
+    const { data, error } = await media.list(uid, { limit: 100 });
+    if (error || !data?.length) break;
+    const { error: removeError } = await media.remove(data.map((file) => `${uid}/${file.name}`));
+    if (removeError) {
+      console.warn("打卡照片刪除失敗：", removeError.message);
+      break;
+    }
+  }
+  // 貼文照片：從自己的貼文找出檔案路徑
+  const { data: posts } = await supabaseClient.from("habitly_posts").select("image_path").eq("user_id", uid);
+  const paths = (posts || []).map((post) => post.image_path).filter((path) => typeof path === "string" && path.startsWith(`${uid}/`));
+  for (let index = 0; index < paths.length; index += 100) {
+    const { error } = await supabaseClient.storage.from(POST_IMAGE_BUCKET).remove(paths.slice(index, index + 100));
+    if (error) console.warn("貼文照片刪除失敗：", error.message);
+  }
+}
+deleteAccountButton.addEventListener("click", async () => {
+  const typed = cleanHandle(deleteAccountInput.value.replace(/^@+/, ""));
+  if (typed !== deleteConfirmWord() || !supabaseUser) return;
+  setBusy(deleteAccountButton, true);
+  deleteAccountError.textContent = "";
+  try {
+    await removeMyStorageFiles();
+  } catch (error) {
+    console.warn("刪除照片時發生錯誤：", error);
+  }
+  try {
+    await stopReminderPush();
+  } catch (error) {
+    // 推播訂閱在資料庫那邊也會一起刪掉
+  }
+  const { error } = await supabaseClient.rpc("delete_habitly_account", { confirm_text: typed });
+  if (error) {
+    setBusy(deleteAccountButton, false);
+    deleteAccountError.textContent = friendlyError(error.message);
+    return;
+  }
+  stopPersisting();
+  ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, PENDING_INVITE_KEY, PENDING_PROFILE_KEY, "habitly-local-import"].forEach((key) => localStorage.removeItem(key));
+  sessionStorage.setItem(ACCOUNT_DELETED_KEY, "1");
+  try {
+    await supabaseClient.auth.signOut({ scope: "local" });
+  } catch (signOutError) {
+    // 帳號已經不在了，登出失敗也沒關係
+  }
+  window.location.reload();
+});
+if (sessionStorage.getItem(ACCOUNT_DELETED_KEY)) {
+  sessionStorage.removeItem(ACCOUNT_DELETED_KEY);
+  showToast("帳號和所有資料都已刪除，謝謝你使用 Habitly。", "success");
+}
+
 // 發文視窗：文字＋可選擇附上自己的一個習慣
 const postModal = document.getElementById("post-modal");
 const postBody = document.getElementById("post-body");
