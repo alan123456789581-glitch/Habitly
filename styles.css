@@ -820,3 +820,47 @@ button.info:hover{color:var(--ink)}
 button.friend-item,button.group-member{width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:10px}
 button.friend-item{padding:8px 6px}
 button.friend-item:hover,button.group-member:hover{background:var(--surface-2)}
+/* 追蹤：按鈕、名單、找人、個人頁數字 */
+.follow-btn{border:0;border-radius:999px;background:var(--accent);color:#fff;font:700 12px inherit;padding:7px 14px;cursor:pointer;white-space:nowrap;flex:none}
+.follow-btn:hover{background:var(--accent-strong)}
+.follow-btn.following{background:var(--surface-2);color:var(--ink)}
+.follow-btn.following:hover{background:var(--line)}
+.follow-btn.compact{padding:5px 10px;font-size:11px}
+.person-row{display:flex;align-items:center;gap:8px;padding:2px 0}
+.person-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:6px;border-radius:10px}
+.person-main:hover{background:var(--surface-2)}
+.person-main .avatar{width:36px;height:36px;font-size:13px}
+.person-text{min-width:0}
+.person-text strong,.person-text small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.person-text strong{font-size:14px}
+.person-text small{font-size:12px;color:var(--muted);margin-top:1px}
+.person-text .person-note{color:var(--accent)}
+.person-remove{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;font:600 11px inherit;padding:5px 10px;cursor:pointer;flex:none}
+.person-remove:hover{color:#e06666}
+.people-list{display:grid;gap:2px;margin-top:10px;min-height:60px}
+.people-search{margin-top:6px}
+.people-search input{flex:1;min-width:0;border:0;outline:0;padding:10px 6px;font:inherit;background:transparent;color:var(--ink)}
+.friends-list .person-main{padding:6px 4px}
+.friends-list .person-main .avatar{width:32px;height:32px;font-size:12px}
+.follow-tabs{display:flex;gap:4px;padding:3px;border-radius:999px;background:var(--surface-2);margin:2px 0 4px}
+.follow-tabs button{flex:1;border:0;background:transparent;border-radius:999px;padding:7px;font:600 13px inherit;color:var(--muted);cursor:pointer}
+.follow-tabs button.selected{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px #0000001a}
+.follow-summary{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 14px}
+.follow-summary:empty{display:none}
+.follow-summary button,.user-count{display:flex;flex-direction:column;align-items:center;gap:2px;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:10px 6px;font:inherit;color:inherit;cursor:pointer}
+.follow-summary button:hover,button.user-count:hover{background:var(--surface-2)}
+.follow-summary strong,.user-count strong{font-size:17px}
+.follow-summary span,.user-count span{font-size:12px;color:var(--muted)}
+span.user-count{cursor:default}
+.side-subtitle{font-size:13px;font-weight:600;color:var(--muted);margin:2px 0 4px}
+.link-btn{border:0;background:transparent;color:var(--accent);font:600 12px inherit;padding:8px 4px;cursor:pointer;text-align:left}
+.user-counts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+.user-actions{display:flex;gap:8px;flex-wrap:wrap}
+.user-actions>button{flex:1 1 120px}
+.user-actions .follow-btn{padding:10px 16px;font-size:13px}
+.user-head-main>.user-badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.user-request{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;padding:12px;border-radius:12px;background:var(--surface-2);font-size:13px}
+.user-request>div{display:flex;gap:6px}
+.group-post-main .post-stats{display:flex;gap:10px}
+.notification-item .user-name-link{font-weight:inherit}
+.group-post-main .post-stats span{font-size:11px;color:var(--muted)}
