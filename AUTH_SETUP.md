@@ -120,6 +120,27 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
   - 習慣提醒推播：要在新網址的設定裡重新打開。
   - 沒有註冊、只存在瀏覽器裡的本機資料：留在舊網址，新網址讀不到；舊網址現在會自動轉走，所以也回不去了。
 
+## 10. 資安設定（2026-12-19 已套用）
+
+`supabase-migration-2026-12-19.sql` 已經在正式資料庫執行過，網頁的部分在 `index.html` 和 `app.js`。
+
+- **私人帳號**：貼文和按讚紀錄，直接呼叫 API 也只有自己和好友讀得到；看不到的貼文也不能按讚。
+- **使用者 ID**：資料庫裡不分大小寫也不能重複，別人沒辦法改資料冒用你的 ID。
+- **函式權限**：沒登入的訪客不能呼叫 Habitly 的資料庫函式，觸發器函式不能被直接呼叫。之後新增函式時，如果只給登入的人用，記得加上 `revoke execute on function ... from public, anon;`（Supabase 預設會開放給訪客）。
+- **兩步驟驗證在伺服器端強制**：開了驗證器的帳號，這次登入沒完成驗證（`aal2`），資料 API 一律回 403，照片和影片也讀寫不到。做法是資料 API 的「請求前檢查」（`pgrst.db_pre_request` → `public.habitly_check_request`）加上 Storage 的限制規則。要關掉時執行：
+  ```sql
+  alter role authenticator reset pgrst.db_pre_request;
+  notify pgrst, 'reload config';
+  ```
+- **網頁的內容安全政策（CSP）**：寫在 `index.html` 開頭的 `<meta>`，只允許自己的網站、固定版本的 supabase-js、Google 字型和這個 Supabase 專案。被塞進頁面的 `<script>`、`onerror=`、`javascript:` 連結都不會執行。**換 Supabase 專案或加新的外部服務時，要一起改 CSP**，不然會被瀏覽器擋掉。
+- **supabase-js 固定在 2.120.1，並加上完整性檢查（SRI）**：CDN 上的檔案被改過就不會執行。要升級時：
+  1. 把 `index.html` 裡網址的版本號改掉（CSP 裡的網址也要一起改）。
+  2. 重新計算雜湊，換掉 `integrity`：
+     ```bash
+     curl -s https://cdn.jsdelivr.net/npm/@supabase/supabase-js@版本/dist/umd/supabase.js | openssl dgst -sha384 -binary | openssl base64 -A
+     ```
+- **防止被嵌入別的網站（點擊劫持）**：GitHub Pages 不能設定 HTTP 標頭，所以由 `app.js` 開頭檢查，被放進 iframe 時整個畫面隱藏。
+
 ---
 
 ## 已知風險與之後可以做的事
@@ -130,8 +151,12 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
    - **`users.habitlyclub.com` 不可以設定 MX 紀錄或收信轉寄**（包括 Cloudflare Email Routing 的萬用收件）。一旦能收信，任何收得到信的人都能重設舊帳號的密碼。
    - 也請舊帳號使用者到「設定 → 帳號與安全」補上自己的 Email，才能用信件找回密碼。
    - `habitlyclub.com` 記得開自動續約；過期被別人買走，就等於把舊帳號交出去。
-2. **兩步驟驗證目前只在 App 畫面上把關。** 知道密碼的人如果直接呼叫 API，仍然讀寫得到資料。要真正擋住，需要在資料表的 RLS 加上「有開兩步驟驗證的帳號必須是 aal2」的限制（Supabase 的 MFA 文件有範例）。
+2. **兩步驟驗證已經在伺服器端強制**（見第 10 節）。剩下的小問題：在 A 裝置開啟驗證後，B 裝置上原本的登入會讀不到資料、顯示「請重新登入並完成驗證」，要登出再登入一次。
 3. **舊帳號忘記密碼、又還沒補 Email：** 沒辦法用信件找回，只能由你用 Supabase 的管理 API（`auth.admin.updateUserById`）幫他設定新密碼。
+4. **外洩密碼檢查（HaveIBeenPwned）沒開**：這是 Supabase Pro 方案才有的功能。
+5. **`habitlyclub.com` 還沒有 DMARC 紀錄**：別人比較容易假冒這個網域寄信。可以在 Cloudflare DNS 加一筆 TXT：名稱 `_dmarc`，內容 `v=DMARC1; p=quarantine; rua=mailto:你的信箱`（先確認 Resend 寄出的信都通過 SPF/DKIM）。
+6. **公開的貼文照片**：貼文照片放在公開的儲存空間，拿到網址的人不用登入也看得到（網址是隨機的，猜不到）。私人帳號的照片也一樣。
+7. **本機帳號模式的密碼**：沒有連上雲端時（或很早期的本機帳號），密碼是明文存在瀏覽器的 localStorage 裡，只用來把舊資料搬進雲端帳號。正式網站一律用雲端登入，不受影響。
 
 ## 部署後怎麼確認
 
