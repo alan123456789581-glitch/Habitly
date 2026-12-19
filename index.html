@@ -2,6 +2,8 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
+    <!-- 內容安全政策（CSP）：只允許自己網站、固定版本的 supabase-js、Google 字型和這個 Supabase 專案。換 Supabase 專案時要一起改這裡 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://vnhqzzwxgndxdchychrf.supabase.co; media-src 'self' data: blob: https://vnhqzzwxgndxdchychrf.supabase.co; connect-src 'self' data: blob: https://vnhqzzwxgndxdchychrf.supabase.co wss://vnhqzzwxgndxdchychrf.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111418" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -165,7 +167,8 @@
     <div class="modal-backdrop" id="notifications-modal"><div class="modal"><button class="close-modal" id="close-notifications">×</button><p class="eyebrow">通知</p><h2>最新動態</h2><div id="notifications-list" class="notifications-list"><p class="modal-help">載入中...</p></div><div id="activity-list" class="notifications-list activity-list"></div></div></div>
     <div id="sync-status" class="sync-status" role="status" hidden>還沒同步到雲端，連上網路後會自動再試</div>
     <script src="supabase-config.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="app.js?v=2026121901"></script>
+    <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="app.js?v=2026121902"></script>
   </body>
 </html>
