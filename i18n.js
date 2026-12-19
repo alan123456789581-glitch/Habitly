@@ -434,6 +434,7 @@
     "還沒設定 Email 的話，忘記密碼時收不到重設信。": "Without an email, you can't get a reset link if you forget your password.",
     "補上 Email": "Add email",
     "稍後再說": "Later",
+    "隱私權政策": "Privacy Policy",
     "請稍候": "Please wait",
     "正在確認登入狀態…": "Checking your login…",
     "使用 Google 繼續": "Continue with Google",

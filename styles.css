@@ -653,6 +653,8 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .auth-hint{margin:12px 0 0;color:var(--muted);font-size:12px;line-height:1.6;text-align:center}
 .auth-hint-left{text-align:left;margin:-4px 0 0}
 .auth-footer .auth-hint{margin-top:14px}
+.auth-legal{margin-top:18px}
+.auth-legal a{color:var(--muted);text-decoration:underline;text-underline-offset:2px}
 .otp-input{font-size:22px!important;letter-spacing:.35em;text-align:center;font-variant-numeric:tabular-nums}
 .otp-input::placeholder{letter-spacing:.35em;opacity:.35}
 .auth-loading{display:grid;place-items:center;padding:26px 0 18px}
