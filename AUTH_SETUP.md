@@ -77,6 +77,17 @@ Supabase 後台 → **Authentication → Multi-Factor**
 Supabase 後台 → **Authentication → Sign In / Providers**，打開 **Allow manual linking**。
 設定裡的「連結 Google / Facebook」需要它；沒開的話，按下去會顯示「網站還沒開放連結其他帳號」。
 
+### 舊帳號第一次用 Google / Facebook 登入（2026-12-20）
+
+舊帳號（用使用者 ID 登入、Email 是 `ID@users.habitlyclub.com` 的帳號）還沒連結 Google 時，按「使用 Google 繼續」會被 Supabase 當成新使用者，另外建一個空帳號，然後跳到「建立你的個人檔案」。
+那個畫面上方有「以前就有 Habitly 帳號？連結到原本的帳號」：
+
+1. 輸入原本帳號的使用者 ID（或 Email）和密碼。App 用另一個不存登入狀態的連線確認密碼，密碼錯就什麼都不動。
+2. 密碼正確後，呼叫資料庫函式 `delete_habitly_empty_account()` 刪掉剛剛自動建立的空帳號，Google 才能改連到原本的帳號（同一個 Google 帳號不能同時連到兩個 Habitly 帳號）。這個函式只刪完全沒資料的帳號：沒有個人檔案、貼文、打卡、群組，不是用 Email 密碼註冊，也沒開兩步驟驗證。
+3. 換成原本的帳號登入（有開兩步驟驗證的話要先輸入驗證碼），進 App 後自動跳到 Google 完成連結。之後按「使用 Google 繼續」就會直接進原本的帳號。
+
+資料庫函式在 `supabase-migration-2026-12-20-link.sql`（2026-12-20 已套用）。這個流程也需要上面的 **Allow manual linking**；沒開的話，使用者還是會登入原本的帳號，只是 Google 連結不起來。
+
 ## 7. Google 登入
 
 在 [Google Cloud Console](https://console.cloud.google.com/)：

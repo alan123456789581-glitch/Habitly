@@ -926,3 +926,6 @@ span.user-count{cursor:default}
 /* 動態載入更多 */
 .feed-more{display:block;width:100%;margin-top:12px}
 .feed-more[hidden]{display:none}
+
+/* 建立個人檔案畫面：舊帳號連結 Google / Facebook */
+.auth-link-existing .auth-link{margin-left:4px}

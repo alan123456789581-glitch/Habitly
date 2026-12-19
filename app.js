@@ -312,7 +312,8 @@ const authPanelText = {
   "signup-sent": ["快完成了", "請到信箱確認", ""],
   mfa: ["兩步驟驗證", "輸入驗證碼", "打開你的驗證器 App，輸入 Habitly 的 6 位數驗證碼。"],
   recovery: ["重設密碼", "設定新密碼", "請輸入新的密碼，之後就用它登入。"],
-  onboarding: ["最後一步", "建立你的個人檔案", "取一個暱稱和使用者 ID，朋友可以用 ID 找到你。"]
+  onboarding: ["最後一步", "建立你的個人檔案", "取一個暱稱和使用者 ID，朋友可以用 ID 找到你。"],
+  "link-existing": ["連結帳號", "連結到原本的帳號", "輸入原本帳號的使用者 ID（或 Email）和密碼。"]
 };
 const OAUTH_PROVIDERS = { google: "Google", facebook: "Facebook" };
 const HANDLE_PATTERN = /^[a-z0-9._-]{1,30}$/;
@@ -545,6 +546,10 @@ document.querySelectorAll("[data-auth-go]").forEach((button) => {
     if (target === "forgot") {
       const typed = document.getElementById("login-handle").value.trim();
       if (EMAIL_PATTERN.test(typed)) document.getElementById("forgot-email").value = typed;
+    }
+    if (target === "link-existing") {
+      const label = OAUTH_PROVIDERS[pendingOAuthProvider(authState.user)] || "第三方帳號";
+      document.getElementById("link-existing-note").textContent = `你剛剛用 ${label} 登入，但它還沒連結到任何 Habitly 帳號。確認原本帳號的密碼後，剛剛自動建立的空帳號會刪掉，${label} 改成連結到原本的帳號，之後按「使用 ${label} 繼續」就會直接進到原本的帳號。`;
     }
     showAuthPanel(target);
   });
@@ -1286,8 +1291,107 @@ function showOnboarding(user, { name = "", handle = "", error = "" } = {}) {
   authState.user = user;
   document.getElementById("onboarding-name").value = name;
   document.getElementById("onboarding-handle").value = handle;
+  // 第一次用 Google / Facebook 登入的人，可能其實是還沒連結的舊帳號
+  document.getElementById("onboarding-link-existing").classList.toggle("hidden", !pendingOAuthProvider(user));
   showAuthPanel("onboarding");
   if (error) setAuthError("onboarding-error", error, document.getElementById("onboarding-handle"));
+}
+
+// ───────────── 舊帳號連結 Google / Facebook ─────────────
+// 舊帳號的人第一次按「使用 Google 繼續」時，Supabase 會另外建一個空帳號，Google 就綁在那個空帳號上。
+// 這時先確認原本帳號的密碼，刪掉空帳號，換成原本的帳號登入，進 App 後再跳去 Google 連結。
+// 只用 Google / Facebook 登入、沒有用 Email 密碼註冊的帳號才算（回傳要連結的登入方式）
+function pendingOAuthProvider(user) {
+  const identities = user?.identities || [];
+  if (identities.some((identity) => identity.provider === "email")) return "";
+  const provider = identities.find((identity) => OAUTH_PROVIDERS[identity.provider])?.provider || user?.app_metadata?.provider || "";
+  return OAUTH_PROVIDERS[provider] ? provider : "";
+}
+// 確認密碼用的另一個 client：不存登入狀態，不會換掉目前的登入
+function createLinkCheckClient() {
+  return window.supabase.createClient(supabaseConfig.url, supabaseConfig.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: "habitly-link-check" }
+  });
+}
+document.getElementById("link-existing-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector("button[type='submit']");
+  const handleInput = document.getElementById("link-existing-handle");
+  const passwordInput = document.getElementById("link-existing-password");
+  const identifier = handleInput.value.trim().replace(/^@+/, "");
+  const password = passwordInput.value;
+  setAuthError("link-existing-error", "");
+  if (!identifier) return setAuthError("link-existing-error", "請輸入原本帳號的 Email 或使用者 ID。", handleInput);
+  if (!password) return setAuthError("link-existing-error", "請輸入原本帳號的密碼。", passwordInput);
+  const current = authState.user;
+  const provider = pendingOAuthProvider(current);
+  if (!supabaseEnabled || !current || !provider) return setAuthError("link-existing-error", "找不到要連結的登入方式，請登出後重新登入再試。");
+  const label = OAUTH_PROVIDERS[provider];
+  setBusy(button, true);
+  try {
+    // 1. 確認原本帳號的密碼（舊帳號用 ID@系統網域 登入，和一般登入一樣也試以前的網域）
+    const checker = createLinkCheckClient();
+    const usingEmail = identifier.includes("@");
+    const handle = cleanHandle(identifier);
+    const email = usingEmail ? identifier.toLowerCase() : remoteEmail(handle);
+    let { data, error } = await checker.auth.signInWithPassword({ email, password });
+    if (!usingEmail && isInvalidCredentials(error)) {
+      ({ data, error } = await checker.auth.signInWithPassword({ email: remoteEmail(handle, OLD_LEGACY_EMAIL_DOMAIN), password }));
+    }
+    if (error || !data?.session) {
+      const message = isInvalidCredentials(error)
+        ? (usingEmail ? "Email 或密碼錯誤。" : "使用者 ID 或密碼錯誤。用 Email 註冊的帳號，請輸入 Email。")
+        : authErrorMessage(error, "沒辦法確認原本的帳號，請稍後再試。");
+      setAuthError("link-existing-error", message, passwordInput);
+      return;
+    }
+    // 2. 刪掉剛剛自動建立的空帳號，Google / Facebook 才能改連到原本的帳號（資料庫只准刪完全沒資料的帳號）
+    const { error: deleteError } = await supabaseClient.rpc("delete_habitly_empty_account");
+    if (deleteError) {
+      await checker.auth.signOut({ scope: "local" });
+      setAuthError("link-existing-error", authErrorMessage(deleteError, "沒辦法連結，請稍後再試。"));
+      return;
+    }
+    // 3. 換成原本的帳號；完成兩步驟驗證、進 App 之後才跳去連結（resumeAccountLink）
+    sessionStorage.setItem("habitly-link-after-login", provider);
+    const { data: switched, error: switchError } = await supabaseClient.auth.setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token
+    });
+    passwordInput.value = "";
+    if (switchError || !switched?.session) {
+      sessionStorage.removeItem("habitly-link-after-login");
+      await signOutToLogin(`請用原本的帳號登入，再到「設定 → 帳號與安全」連結 ${label}。`);
+      return;
+    }
+    await continueWithSession(switched.session);
+  } catch (error) {
+    setAuthError("link-existing-error", authErrorMessage(error, "沒辦法連結，請稍後再試。"));
+  } finally {
+    setBusy(button, false);
+  }
+});
+// 進 App 後：接著跳去 Google / Facebook，把它連結到原本的帳號
+async function resumeAccountLink() {
+  const provider = sessionStorage.getItem("habitly-link-after-login");
+  if (!provider) return;
+  sessionStorage.removeItem("habitly-link-after-login");
+  const label = OAUTH_PROVIDERS[provider];
+  if (!label) return;
+  try {
+    await flushPersist();
+  } catch (error) {
+    console.error("連結前存檔失敗：", error);
+  }
+  showToast(`已登入原本的帳號，正在前往 ${label} 完成連結…`, "success");
+  sessionStorage.setItem("habitly-pending-link", provider);
+  const options = { redirectTo: appUrl() };
+  if (provider === "google") options.queryParams = { prompt: "select_account" };
+  const { error } = await supabaseClient.auth.linkIdentity({ provider, options });
+  if (error) {
+    sessionStorage.removeItem("habitly-pending-link");
+    showToast(authErrorMessage(error, `沒辦法連結 ${label}，可以到「設定 → 帳號與安全」再試一次。`), "error");
+  }
 }
 // 使用者 ID 不能和別人重複（查不到時先放行，資料庫也有擋重複）
 async function handleAvailable(handle, userId) {
@@ -1326,10 +1430,13 @@ async function createRemoteProfile(user, { name, handle }) {
 function showLoginNotices(user) {
   if (authRedirect.type === "email_change" && !describeRedirectError(authRedirect)) showToast(`Email 已更新為 ${user.email}，之後請用它登入。`, "success");
   const pendingLink = sessionStorage.getItem("habitly-pending-link");
-  if (!pendingLink) return;
-  sessionStorage.removeItem("habitly-pending-link");
-  const linked = (user.identities || []).some((identity) => identity.provider === pendingLink);
-  if (linked && !describeRedirectError(authRedirect)) showToast(`已連結 ${OAUTH_PROVIDERS[pendingLink] || pendingLink} 帳號，之後也可以用它登入。`, "success");
+  if (pendingLink) {
+    sessionStorage.removeItem("habitly-pending-link");
+    const linked = (user.identities || []).some((identity) => identity.provider === pendingLink);
+    if (linked && !describeRedirectError(authRedirect)) showToast(`已連結 ${OAUTH_PROVIDERS[pendingLink] || pendingLink} 帳號，之後也可以用它登入。`, "success");
+  }
+  // 從建立個人檔案的畫面改登入原本的帳號：接著去連結 Google / Facebook
+  resumeAccountLink();
 }
 
 // 還沒進 App 時登出（兩步驟驗證、設定新密碼、建立個人檔案時按取消）：只登出這台裝置
@@ -1341,6 +1448,7 @@ async function signOutToLogin(message) {
   setRecoveryPending(false);
   authState.user = null;
   localStorage.removeItem("habitly-local-import");
+  sessionStorage.removeItem("habitly-link-after-login");
   showAuthPanel("login");
   if (message) showToast(message, "error");
 }
@@ -5722,6 +5830,7 @@ document.getElementById("logout").addEventListener("click", async () => {
   // 搬本機資料、連結第三方帳號、重設密碼到一半的紀錄也一起清掉
   localStorage.removeItem("habitly-local-import");
   sessionStorage.removeItem("habitly-pending-link");
+  sessionStorage.removeItem("habitly-link-after-login");
   sessionStorage.removeItem("habitly-recovery");
   if (supabaseEnabled) {
     // 還有變更沒傳上雲端（例如離線）：再試一次，還是不行就先問過再登出

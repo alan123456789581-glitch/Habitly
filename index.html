@@ -16,7 +16,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=2026122002" />
+    <link rel="stylesheet" href="styles.css?v=2026122003" />
   </head>
   <body>
     <section class="auth-screen" id="auth-screen">
@@ -83,12 +83,21 @@
           <button class="auth-switch" type="button" data-auth-signout>取消並登出</button>
         </form>
         <form id="onboarding-form" class="auth-form auth-panel hidden" data-auth-panel="onboarding" novalidate>
+          <p class="auth-note auth-link-existing hidden" id="onboarding-link-existing">以前就有 Habitly 帳號？<button class="auth-link" type="button" data-auth-go="link-existing">連結到原本的帳號</button></p>
           <label>暱稱<input id="onboarding-name" maxlength="20" autocomplete="nickname" placeholder="你的暱稱" /></label>
           <label>使用者 ID<div class="handle-input"><span>@</span><input id="onboarding-handle" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="username" /></div></label>
           <p class="auth-hint auth-hint-left">使用者 ID 只能用英文小寫、數字、句點、底線或連字號，朋友會用它找到你。</p>
           <p class="auth-error" id="onboarding-error" role="alert"></p>
           <button class="primary-btn full" type="submit">開始使用</button>
           <button class="auth-switch" type="button" data-auth-signout>登出</button>
+        </form>
+        <form id="link-existing-form" class="auth-form auth-panel hidden" data-auth-panel="link-existing" novalidate>
+          <p class="auth-note" id="link-existing-note"></p>
+          <label>Email 或使用者 ID<input id="link-existing-handle" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="例如：anlin" /></label>
+          <label>密碼<input id="link-existing-password" type="password" autocomplete="current-password" placeholder="原本帳號的密碼" /></label>
+          <p class="auth-error" id="link-existing-error" role="alert"></p>
+          <button class="primary-btn full" type="submit">連結並登入</button>
+          <button class="auth-switch" type="button" data-auth-go="onboarding">回到建立個人檔案</button>
         </form>
         <div class="auth-footer hidden" id="auth-footer">
           <button class="auth-switch" id="toggle-auth" type="button">還沒有帳號？註冊</button>
@@ -175,6 +184,6 @@
     <script src="supabase-config.js"></script>
     <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script src="app.js?v=2026122002"></script>
+    <script src="app.js?v=2026122003"></script>
   </body>
 </html>
