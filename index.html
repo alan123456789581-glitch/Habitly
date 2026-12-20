@@ -9,14 +9,14 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Habitly" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <script src="i18n.js?v=2026122005"></script>
+    <script src="i18n.js?v=2026122006"></script>
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
     <title>Habitly｜把小事做成大事</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=2026122005" />
+    <link rel="stylesheet" href="styles.css?v=2026122006" />
   </head>
   <body>
     <section class="auth-screen" id="auth-screen">
@@ -159,7 +159,7 @@
         <section class="view" id="habits"><div class="page-heading"><div><p class="eyebrow">習慣管理</p><h1>我的習慣</h1><p class="subtitle">打卡、看進度，點習慣就能看完整紀錄。</p></div><button class="primary-btn" id="open-add"><span>＋</span> 新增習慣</button></div><div class="habit-library" id="habit-library"></div></section>
         <section class="view" id="calendar"><div class="page-heading"><div><p class="eyebrow">習慣安排</p><h1>日程表</h1><p class="subtitle">看看每天做了哪些習慣，點日期就能打卡或調整安排。</p></div></div><div class="calendar-layout"><div class="calendar-card"><div class="calendar-toolbar"><button id="calendar-prev" type="button" aria-label="上一個月">‹</button><strong id="calendar-title"></strong><button id="calendar-next" type="button" aria-label="下一個月">›</button><button class="today-btn" id="calendar-today" type="button">回到今天</button></div><div class="calendar-days"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div><div class="calendar-grid" id="calendar-grid"></div><div class="calendar-legend"><span><i class="legend-dot done"></i>完成</span><span><i class="legend-dot missed"></i>沒做到</span><span><i class="legend-dot upcoming"></i>還沒到</span></div></div><aside class="day-panel panel" id="day-panel" aria-live="polite"></aside></div></section>
 
-        <section class="view" id="community"><div class="page-heading"><div><p class="eyebrow">一起變得更好</p><h1>社群動態</h1><p class="subtitle">分享你的進步，也為別人的堅持喝采。</p></div><div class="page-actions"><button class="secondary-btn" id="open-friend" type="button">＋ 找人追蹤</button><button class="primary-btn" id="share-post">✦ 分享進度</button></div></div><div class="community-layout"><div class="feed"><div id="community-strip" class="community-strip" hidden></div><div class="feed-tabs"><button class="selected" data-feed-scope="all">推薦</button><button data-feed-scope="following">追蹤中</button></div><div id="feed-list" class="feed-list"></div><button class="secondary-btn feed-more" id="feed-more" type="button" hidden>載入更多動態</button></div>        <aside class="community-side panel"><h2>我的社群</h2><div id="follow-summary" class="follow-summary"></div><h3 class="side-subtitle">追蹤中</h3><div id="friends-list" class="friends-list"><p class="modal-help">還沒有追蹤任何人。</p></div><hr><div id="challenge-side"><h2>我的共同習慣</h2><div class="empty-state compact"><span>登入雲端帳號後，就能和朋友一起養成習慣。</span></div></div></aside></div></section>
+        <section class="view" id="community"><div class="page-heading"><div><p class="eyebrow">一起變得更好</p><h1>社群動態</h1><p class="subtitle">分享你的進步，也為別人的堅持喝采。</p></div><div class="page-actions"><button class="secondary-btn" id="open-friend" type="button">＋ 找人追蹤</button><button class="primary-btn" id="share-post">✦ 分享進度</button></div></div><div class="community-layout"><div class="feed"><div id="community-strip" class="community-strip" hidden></div><div class="feed-tabs"><button class="selected" data-feed-scope="all">推薦</button><button data-feed-scope="following">追蹤中</button></div><div id="feed-list" class="feed-list"></div><button class="secondary-btn feed-more" id="feed-more" type="button" hidden>載入更多動態</button><p class="feed-end" id="feed-end" hidden>已經看到最舊的動態了</p></div>        <aside class="community-side panel"><h2>我的社群</h2><div id="follow-summary" class="follow-summary"></div><h3 class="side-subtitle">追蹤中</h3><div id="friends-list" class="friends-list"><p class="modal-help">還沒有追蹤任何人。</p></div><hr><div id="challenge-side"><h2>我的共同習慣</h2><div class="empty-state compact"><span>登入雲端帳號後，就能和朋友一起養成習慣。</span></div></div></aside></div></section>
 
         
       </main>
@@ -187,6 +187,6 @@
     <script src="supabase-config.js"></script>
     <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script src="app.js?v=2026122005"></script>
+    <script src="app.js?v=2026122006"></script>
   </body>
 </html>

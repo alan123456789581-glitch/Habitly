@@ -954,4 +954,19 @@ span.user-count{cursor:default}
 .delete-account-modal label{display:block;font-size:13px;font-weight:600;margin-top:6px}
 .delete-confirm-input input{flex:1;min-width:0;border:0;outline:0;margin:0;padding:10px 6px;font:inherit;background:transparent;color:var(--ink)}
 .delete-account-modal .form-error{min-height:18px;margin:8px 0;color:#d9534f;font-size:12px}
-
+/* 編輯貼文和留言 */
+.post-head .edit-post{margin-left:auto;border:0;background:transparent;color:#9ca4af;font:500 11px inherit;cursor:pointer}
+.post-head .edit-post:hover{color:var(--indigo)}
+.post-head .edit-post+.delete-post{margin-left:0}
+.comment-meta .edit-comment{margin-left:auto;border:0;background:transparent;color:var(--muted);font:500 11px inherit;cursor:pointer}
+.comment-meta .edit-comment:hover{color:var(--indigo)}
+.comment-meta .edit-comment+.delete-comment{margin-left:0}
+.edit-post:active,.edit-comment:active{opacity:.55}
+.edit-form{margin:12px 0}
+.edit-form-comment{margin:6px 0 2px}
+.edit-input{display:block;width:100%;resize:vertical;min-height:44px;border:1px solid var(--indigo);border-radius:9px;padding:10px 12px;font:inherit;font-size:15px;line-height:1.55;color:var(--ink);background:#fff;outline:0}
+.edit-form-comment .edit-input{font-size:14px;padding:8px 10px}
+.dark-theme .edit-input{background:#171c28;color:var(--ink)}
+.edit-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.feed-end{margin:16px 0 4px;text-align:center;color:var(--muted);font-size:12px}
+.feed-end[hidden]{display:none}

@@ -165,6 +165,14 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
   - 沒有問題：把 `status` 改成 `dismissed`，內容恢復顯示。
 - 檢舉不會自動通知你，要自己定期到後台看。
 
+## 12. 動態分頁與編輯（2026-12-20 已套用）
+
+遷移檔：`supabase-migration-2026-12-20-feed-pages-edit.sql`
+
+- 社群動態一次載 20 則，滑到底自動接著載更舊的，沒有上限（`get_habitly_feed_page`，用最後一則的時間和 id 當書籤）。舊的 `get_habitly_feed` 還在，舊版 App 照常可用。
+- 自己的貼文和留言可以編輯：貼文只能改文字（照片、習慣不能改），改過會顯示「已編輯」。資料表本身仍然不開放 update，只能透過 `edit_habitly_post`、`edit_habitly_comment` 改。
+- 檢舉時存的 snapshot 是檢舉當下的內容，之後被編輯也看得到原本寫了什麼。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**

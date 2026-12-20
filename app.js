@@ -5002,11 +5002,14 @@ submitPost.addEventListener("click", async () => {
 
 const feedList = document.getElementById("feed-list");
 // lastHtml：上次整串畫出來的內容；內容一樣就不重畫，照片才不會一直重新載入而閃爍
-// limit：先載 20 則，按「載入更多」每次多 20 則（伺服器最多給 100 則）
+// 先載 20 則，滑到底（或按「載入更多」）再接著載比最後一則更舊的 20 則，可以一直載到最舊的貼文
+// done：已經載到最舊的那則；重新整理時已載入的貼文一起更新（最多 60 則），更舊的沿用
 const FEED_PAGE = 20;
-const FEED_MAX = 100;
-const feedState = { scope: "all", posts: [], loading: false, error: "", lastHtml: null, lastKind: "", limit: FEED_PAGE };
+const FEED_REFRESH_MAX = 60;
+const feedState = { scope: "all", posts: [], loading: false, loadingMore: false, done: false, error: "", lastHtml: null, lastKind: "" };
 const feedMoreButton = document.getElementById("feed-more");
+const feedEnd = document.getElementById("feed-end");
+let feedRequest = 0;
 const avatarColors = ["avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple", "avatar-blue", "avatar-yellow"];
 function formatRelativeTime(value) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
@@ -5036,8 +5039,12 @@ function setFeedHtml(html, kind) {
   // 從載入中／空白換成貼文時，貼文一則接一則浮上來
   const reveal = kind === "posts" && feedState.lastKind !== "posts";
   const active = document.activeElement;
-  const typing = active?.classList?.contains("comment-input") && feedList.contains(active)
-    ? { postId: active.dataset.postId, start: active.selectionStart, end: active.selectionEnd }
+  const typing = feedList.contains(active) && (active.classList.contains("comment-input") || active.classList.contains("edit-input"))
+    ? {
+      selector: active.classList.contains("edit-input") ? ".edit-input" : `.comment-input[data-post-id="${CSS.escape(active.dataset.postId)}"]`,
+      start: active.selectionStart,
+      end: active.selectionEnd
+    }
     : null;
   if (kind === "posts" && feedState.lastKind === "posts") {
     // 貼文重畫時沿用已經載好的照片元素，照片不用重新載入、也不會閃一下
@@ -5054,7 +5061,7 @@ function setFeedHtml(html, kind) {
   }
   // 正在打留言時動態剛好更新：游標放回原本的留言框，打到一半的字也還在
   if (typing) {
-    const input = feedList.querySelector(`.comment-input[data-post-id="${CSS.escape(typing.postId)}"]`);
+    const input = feedList.querySelector(typing.selector);
     if (input) {
       input.focus({ preventScroll: true });
       try {
@@ -5468,7 +5475,7 @@ function renderPostHtml(post) {
   const name = post.name || post.handle || "使用者";
   const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
   const menu = post.is_mine
-    ? `<button class="delete-post" data-post-id="${escapeHtml(post.id)}" title="刪除貼文">刪除</button>`
+    ? `<button class="edit-post" type="button" data-post-id="${escapeHtml(post.id)}" title="編輯貼文">編輯</button><button class="delete-post" data-post-id="${escapeHtml(post.id)}" title="刪除貼文">刪除</button>`
     : `<button class="report-btn" type="button" data-report-kind="post" data-report-id="${escapeHtml(post.id)}" data-report-handle="${escapeHtml(post.handle || "")}" title="檢舉或封鎖">檢舉</button>`;
   const habit = post.habit && post.habit.name ? post.habit : null;
   let habitCard = "";
@@ -5489,7 +5496,7 @@ function renderPostHtml(post) {
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
   const commentsOpen = commentState.open.has(post.id);
-  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${escapeHtml(name.slice(0, 1))}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}</span></div>${menu}</div>${post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span aria-hidden="true">💬</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${escapeHtml(name.slice(0, 1))}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span aria-hidden="true">💬</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
 }
 // 愛心和數字之外，螢幕閱讀器另外念「個讚」（按過沒按過由 aria-pressed 表示）
 function likeButtonInner(post) {
@@ -5519,8 +5526,9 @@ function renderCommentsHtml(post) {
     const name = comment.name || comment.handle || "使用者";
     const color = avatarColors.includes(comment.color) ? comment.color : "avatar-indigo";
     const remove = comment.can_delete ? `<button class="delete-comment" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}">刪除</button>` : "";
+    const edit = comment.is_mine ? `<button class="edit-comment" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}">編輯</button>` : "";
     const report = comment.is_mine ? "" : `<button class="report-btn" type="button" data-report-kind="comment" data-report-id="${escapeHtml(comment.id)}" data-report-handle="${escapeHtml(comment.handle || "")}" data-post-id="${escapeHtml(post.id)}">檢舉</button>`;
-    return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}</small>${report}${remove}</div><p>${escapeHtml(comment.body)}</p></div></div>`;
+    return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}${comment.edited_at ? " · 已編輯" : ""}</small>${report}${edit}${remove}</div>${isEditing("comment", comment.id) ? editFormHtml("comment", comment.id, post.id) : `<p>${escapeHtml(comment.body)}</p>`}</div></div>`;
   }).join("");
   const draft = commentState.drafts.get(post.id) || "";
   const sending = commentSending.has(post.id);
@@ -5719,49 +5727,191 @@ async function joinHabitFromPost(post) {
     : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`, "success");
   return habit;
 }
+function postIsOlder(post, than) {
+  const a = Date.parse(post.created_at);
+  const b = Date.parse(than.created_at);
+  return a < b || (a === b && String(post.id) < String(than.id));
+}
 async function loadFeed() {
   if (!supabaseEnabled || !supabaseUser) {
     renderFeed();
+    updateFeedMore();
     return;
   }
   const scope = feedState.scope;
+  const request = ++feedRequest;
+  const wasDone = feedState.done && feedState.posts.length > 0;
   feedState.loading = true;
   feedState.error = "";
   renderFeed();
-  const limit = feedState.limit;
-  const { data, error } = await supabaseClient.rpc("get_habitly_feed", { scope, max_count: limit });
-  if (scope !== feedState.scope || limit !== feedState.limit) return;
+  const count = Math.min(FEED_REFRESH_MAX, Math.max(FEED_PAGE, feedState.posts.length));
+  const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { scope, max_count: count });
+  if (request !== feedRequest || scope !== feedState.scope) return;
   feedState.loading = false;
+  feedState.loadingMore = false;
   if (error) {
     console.warn("無法載入社群動態：", error.message);
     feedState.error = error.message;
   } else {
-    feedState.posts = Array.isArray(data) ? data : [];
+    const fresh = Array.isArray(data) ? data : [];
+    const oldest = fresh[fresh.length - 1];
+    const freshIds = new Set(fresh.map((post) => post.id));
+    // 已經往下載過的更舊貼文接在後面，畫面不會因為重新整理又縮回前 20 則
+    const older = fresh.length < count || !oldest ? [] : feedState.posts.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest));
+    feedState.posts = fresh.concat(older);
+    feedState.done = fresh.length < count || wasDone;
   }
   renderFeed();
   updateFeedMore();
 }
-function updateFeedMore() {
-  feedMoreButton.hidden = !supabaseUser || Boolean(feedState.error) || feedState.posts.length < feedState.limit || feedState.limit >= FEED_MAX;
-}
-feedMoreButton.addEventListener("click", async () => {
-  feedState.limit = Math.min(FEED_MAX, feedState.limit + FEED_PAGE);
+async function loadMoreFeed() {
+  if (!supabaseEnabled || !supabaseUser || feedState.loading || feedState.loadingMore || feedState.done || feedState.error || !feedState.posts.length) return;
+  const scope = feedState.scope;
+  const request = feedRequest;
+  const last = feedState.posts[feedState.posts.length - 1];
+  feedState.loadingMore = true;
   setBusy(feedMoreButton, true);
-  await loadFeed();
+  const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { scope, max_count: FEED_PAGE, before_at: last.created_at, before_id: last.id });
   setBusy(feedMoreButton, false);
-  if (!feedMoreButton.hidden) return;
-  if (feedState.posts.length && feedState.posts.length < feedState.limit) showToast("已經看到最舊的動態了。");
-});
+  if (request !== feedRequest || scope !== feedState.scope) return;
+  feedState.loadingMore = false;
+  if (error) {
+    showToast(`更多動態載入失敗：${friendlyError(error.message)}`, "error");
+    return;
+  }
+  const page = Array.isArray(data) ? data : [];
+  const known = new Set(feedState.posts.map((post) => post.id));
+  feedState.posts = feedState.posts.concat(page.filter((post) => !known.has(post.id)));
+  if (page.length < FEED_PAGE) feedState.done = true;
+  renderFeed();
+  updateFeedMore();
+}
+function updateFeedMore() {
+  const ready = Boolean(supabaseEnabled && supabaseUser) && !feedState.error && feedState.posts.length > 0;
+  feedMoreButton.hidden = !ready || feedState.done;
+  if (feedEnd) feedEnd.hidden = !ready || !feedState.done || feedState.posts.length < 6;
+}
+feedMoreButton.addEventListener("click", () => loadMoreFeed());
+// 滑到接近底部就自動載入下一頁（按鈕還在，沒自動載入時也能手動按）
+if ("IntersectionObserver" in window) {
+  new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting) && !feedMoreButton.hidden) loadMoreFeed();
+  }, { rootMargin: "0px 0px 600px 0px" }).observe(feedMoreButton);
+}
 document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.addEventListener("click", () => {
   document.querySelectorAll("[data-feed-scope]").forEach((item) => item.classList.toggle("selected", item === tab));
   feedState.scope = tab.dataset.feedScope;
   feedState.posts = [];
-  feedState.limit = FEED_PAGE;
-  feedMoreButton.hidden = true;
+  feedState.done = false;
+  updateFeedMore();
   loadFeed();
 }));
 feedList.addEventListener("input", (event) => {
   if (event.target.matches(".comment-input")) commentState.drafts.set(event.target.dataset.postId, event.target.value);
+  if (event.target.matches(".edit-input")) editState.draft = event.target.value;
+});
+feedList.addEventListener("keydown", (event) => {
+  if (!event.target.matches(".edit-input")) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    cancelEdit();
+  } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    event.target.form?.requestSubmit();
+  }
+});
+// ───────────── 編輯貼文和留言 ─────────────
+// 一次只編輯一則：在原本文字的位置換成編輯框；動態重新整理時編輯框和打到一半的字都會留著
+const editState = { kind: "", id: "", postId: "", draft: "", saving: false };
+function isEditing(kind, id) {
+  return editState.kind === kind && editState.id === id;
+}
+function editFormHtml(kind, id, postId) {
+  const saving = editState.saving;
+  const label = kind === "post" ? "編輯貼文" : "編輯留言";
+  return `<form class="edit-form edit-form-${kind}" data-edit-kind="${kind}" data-edit-id="${escapeHtml(id)}" data-post-id="${escapeHtml(postId)}"><textarea class="edit-input" maxlength="${kind === "post" ? 500 : 300}" rows="${kind === "post" ? 4 : 2}" aria-label="${label}"${saving ? " readonly" : ""}>${escapeHtml(editState.draft)}</textarea><div class="edit-actions"><button class="secondary-btn small-btn edit-cancel" type="button"${saving ? " disabled" : ""}>取消</button><button class="primary-btn small-btn" type="submit"${saving ? " disabled" : ""}>儲存</button></div></form>`;
+}
+function findEditTarget(kind, id, postId) {
+  if (kind === "post") return feedState.posts.find((post) => post.id === id) || null;
+  return commentState.data.get(postId)?.items.find((comment) => comment.id === id) || null;
+}
+function rerenderEdit(kind, postId) {
+  if (kind === "post") {
+    invalidateFeedHtml();
+    renderFeed();
+  } else if (kind === "comment") {
+    updatePostComments(postId);
+  }
+}
+function focusEditInput() {
+  const input = feedList.querySelector(".edit-input");
+  if (!input) return;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+function clearEditState() {
+  Object.assign(editState, { kind: "", id: "", postId: "", draft: "", saving: false });
+}
+function startEdit(kind, id, postId) {
+  if (editState.saving) return;
+  const target = findEditTarget(kind, id, postId);
+  if (!target) return;
+  const previous = { kind: editState.kind, postId: editState.postId };
+  Object.assign(editState, { kind, id, postId, draft: target.body || "", saving: false });
+  if (previous.kind && (previous.kind !== kind || previous.postId !== postId)) rerenderEdit(previous.kind, previous.postId);
+  rerenderEdit(kind, postId);
+  focusEditInput();
+}
+function cancelEdit() {
+  if (!editState.kind || editState.saving) return;
+  const { kind, postId } = editState;
+  clearEditState();
+  rerenderEdit(kind, postId);
+}
+function setEditFormBusy(busy) {
+  const form = feedList.querySelector(".edit-form");
+  if (!form) return;
+  invalidateFeedHtml();
+  form.querySelector(".edit-input").readOnly = busy;
+  form.querySelectorAll("button").forEach((button) => { button.disabled = busy; });
+  setBusy(form.querySelector('button[type="submit"]'), busy);
+}
+feedList.addEventListener("submit", async (event) => {
+  if (!event.target.closest(".edit-form")) return;
+  event.preventDefault();
+  if (!supabaseEnabled || !supabaseUser || !editState.kind || editState.saving) return;
+  const { kind, id, postId } = editState;
+  const target = findEditTarget(kind, id, postId);
+  const body = editState.draft.trim();
+  if (!target || body === (target.body || "").trim()) {
+    cancelEdit();
+    return;
+  }
+  if (!body && (kind === "comment" || !target.image_path)) {
+    showToast(kind === "post" ? "貼文內容不能空白" : "留言內容不能空白", "error");
+    focusEditInput();
+    return;
+  }
+  editState.saving = true;
+  setEditFormBusy(true);
+  const { data, error } = kind === "post"
+    ? await supabaseClient.rpc("edit_habitly_post", { target_post: id, new_body: body })
+    : await supabaseClient.rpc("edit_habitly_comment", { target_comment: id, new_body: body });
+  if (error) {
+    editState.saving = false;
+    setEditFormBusy(false);
+    showToast(`儲存失敗：${friendlyError(error.message)}`, "error");
+    focusEditInput();
+    return;
+  }
+  // 儲存期間動態可能重新載入過：改現在清單裡的那一則
+  const current = findEditTarget(kind, id, postId) || target;
+  current.body = typeof data?.body === "string" ? data.body : body;
+  current.edited_at = data?.edited_at || new Date().toISOString();
+  clearEditState();
+  rerenderEdit(kind, postId);
+  if (kind === "post") renderOverviewFeed();
+  showToast(kind === "post" ? "已更新貼文" : "已更新留言", "success");
 });
 function setCommentFormBusy(postId, busy) {
   const form = feedList.querySelector(`.comment-form[data-post-id="${CSS.escape(postId)}"]`);
@@ -5821,10 +5971,21 @@ feedList.addEventListener("click", async (event) => {
     const postId = commentToggle.dataset.postId;
     if (commentState.open.has(postId)) {
       commentState.open.delete(postId);
+      if (editState.kind === "comment" && editState.postId === postId && !editState.saving) clearEditState();
       updatePostComments(postId);
     } else {
       openComments(postId, true);
     }
+    return;
+  }
+  const editButton = event.target.closest(".edit-post[data-post-id], .edit-comment[data-comment-id]");
+  if (editButton) {
+    if (editButton.classList.contains("edit-post")) startEdit("post", editButton.dataset.postId, editButton.dataset.postId);
+    else startEdit("comment", editButton.dataset.commentId, editButton.dataset.postId);
+    return;
+  }
+  if (event.target.closest(".edit-cancel")) {
+    cancelEdit();
     return;
   }
   const reportButton = event.target.closest(".report-btn[data-report-kind]");
