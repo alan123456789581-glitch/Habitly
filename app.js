@@ -4121,7 +4121,7 @@ activityList.addEventListener("click", (event) => {
   else focusPostInFeed(item.dataset.postId, { openCommentsToo: item.dataset.notificationType === "comment" });
 });
 // 切到社群動態並捲到指定貼文（通知、共同習慣頁都會用到）
-async function focusPostInFeed(postId, { openCommentsToo = false } = {}) {
+async function focusPostInFeed(postId, { openCommentsToo = false, createdAt = "" } = {}) {
   showView("community");
   if (!postId) return;
   const allTab = document.querySelector('[data-feed-scope="all"]');
@@ -4130,7 +4130,21 @@ async function focusPostInFeed(postId, { openCommentsToo = false } = {}) {
     feedState.scope = "all";
   }
   await loadFeed();
-  if (!feedState.posts.some((post) => post.id === postId)) return;
+  // 比較舊的貼文還沒載入：一頁一頁往下載，載過那則的時間（或最多 25 頁）就停
+  const targetTime = Date.parse(createdAt);
+  const maxPages = Number.isFinite(targetTime) ? 25 : 10;
+  for (let page = 0; page < maxPages && !feedState.posts.some((post) => post.id === postId); page += 1) {
+    const oldest = feedState.posts[feedState.posts.length - 1];
+    if (feedState.done || feedState.error || !oldest) break;
+    if (Number.isFinite(targetTime) && Date.parse(oldest.created_at) < targetTime) break;
+    const before = feedState.posts.length;
+    await loadMoreFeed();
+    if (feedState.posts.length === before) break;
+  }
+  if (!feedState.posts.some((post) => post.id === postId)) {
+    showToast("在動態裡找不到這則貼文，可能已經刪除了。");
+    return;
+  }
   if (openCommentsToo) {
     commentState.open.add(postId);
     await loadComments(postId);
@@ -4602,11 +4616,15 @@ inviteBody.addEventListener("click", async (event) => {
 const userModal = document.getElementById("user-modal");
 const userBody = document.getElementById("user-body");
 const userModalTitle = document.getElementById("user-modal-title");
-const userModalState = { handle: "", data: null, error: "" };
+// postsDone：個人頁的貼文已經載到最舊的那則（一開始附 30 則，滑到底再一次接 30 則）
+const PROFILE_POSTS_PAGE = 30;
+const userModalState = { handle: "", data: null, error: "", postsDone: false };
+let userPostsPromise = null;
+let userPostsObserver = null;
 async function openUserProfile(handle) {
   const clean = cleanHandle(handle);
   if (!clean || !supabaseEnabled || !supabaseUser) return;
-  Object.assign(userModalState, { handle: clean, data: null, error: "" });
+  Object.assign(userModalState, { handle: clean, data: null, error: "", postsDone: false });
   userModalTitle.textContent = `@${clean}`;
   userBody.innerHTML = skeletonRows(3);
   userModal.classList.add("open");
@@ -4622,6 +4640,16 @@ async function loadUserProfile() {
   if (!handle) return;
   const { data, error } = await supabaseClient.rpc("get_habitly_user_profile", { target_handle: handle, local_today: dateKey(new Date()) });
   if (userModalState.handle !== handle) return;
+  const previous = userModalState.data;
+  if (data && Array.isArray(data.posts)) {
+    const fresh = data.posts;
+    const kept = previous && Array.isArray(previous.posts) && fresh.length >= PROFILE_POSTS_PAGE ? previous.posts : [];
+    const oldest = fresh[fresh.length - 1];
+    const freshIds = new Set(fresh.map((post) => post.id));
+    const older = oldest ? kept.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest)) : [];
+    data.posts = fresh.concat(older);
+    userModalState.postsDone = fresh.length < PROFILE_POSTS_PAGE || (older.length > 0 && userModalState.postsDone);
+  }
   userModalState.data = data || null;
   userModalState.error = error ? `個人頁暫時無法載入：${friendlyError(error.message)}` : data ? "" : "找不到這位使用者。";
   renderUserProfile();
@@ -4701,18 +4729,76 @@ function renderUserProfile() {
         : `<button class="join-habit" type="button" data-user-join="${escapeHtml(group.id)}">＋ 一起養成</button>`;
     return `<div class="user-group"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(habitSymbol(template))}</span><div class="group-member-main"><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${progressText} · ${Number(group.member_count) || 1} 人一起養成</span></div>${action}</div>`;
   }).join("");
-  const posts = (data.posts || []).map((post) => {
-    const imageUrl = postImageUrl(post.image_path);
-    const summary = post.body || (post.habit?.name ? `完成了「${post.habit.name}」` : post.image_path ? "分享了一張照片" : "");
-    return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}"><span class="group-post-main"><span>${escapeHtml(summary)}</span><small class="post-stats"><span>${formatRelativeTime(post.created_at)}</span><span>♡ ${Number(post.like_count) || 0}</span><span>💬 ${Number(post.comment_count) || 0}</span></small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
-  }).join("");
+  const posts = (data.posts || []).map(profilePostHtml).join("");
   const emptyGroups = isMe ? "你還沒有共同習慣。在習慣詳情按「邀請朋友」就能建立。" : "還沒有共同習慣。";
   const emptyPosts = isMe ? "你還沒有發過貼文。完成習慣時勾選「分享到社群」，或按「✦ 分享進度」。" : "還沒有分享過動態。";
-  userBody.innerHTML = `${head}<h3 class="group-section-title">${isMe ? "我的貼文" : "最近動態"}</h3><div class="group-posts">${posts || `<p class="modal-help">${emptyPosts}</p>`}</div><h3 class="group-section-title">${isMe ? "我的共同習慣" : "一起養成中"}</h3><div class="group-members">${groups || `<p class="modal-help">${emptyGroups}</p>`}</div>`;
+  // 共同習慣放前面：貼文可以一直往下載，放後面才不會把共同習慣擠到看不到
+  userBody.innerHTML = `${head}<h3 class="group-section-title">${isMe ? "我的共同習慣" : "一起養成中"}</h3><div class="group-members">${groups || `<p class="modal-help">${emptyGroups}</p>`}</div><h3 class="group-section-title">${isMe ? "我的貼文" : "動態"}</h3><div class="group-posts" id="user-posts">${posts || `<p class="modal-help">${emptyPosts}</p>`}</div>${userPostsFooterHtml(data)}`;
+  observeUserPostsMore();
+}
+function profilePostHtml(post) {
+  const imageUrl = postImageUrl(post.image_path);
+  const summary = post.body || (post.habit?.name ? `完成了「${post.habit.name}」` : post.image_path ? "分享了一張照片" : "");
+  return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="group-post-main"><span>${escapeHtml(summary)}</span><small class="post-stats"><span>${formatRelativeTime(post.created_at)}</span><span>♡ ${Number(post.like_count) || 0}</span><span>💬 ${Number(post.comment_count) || 0}</span></small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
+}
+function userPostsFooterHtml(data) {
+  const count = data?.posts?.length || 0;
+  if (!count) return "";
+  if (!userModalState.postsDone) return '<button class="secondary-btn feed-more" id="user-posts-more" type="button">載入更多貼文</button>';
+  return count > PROFILE_POSTS_PAGE ? '<p class="feed-end">已經看到最舊的貼文了</p>' : "";
+}
+// 個人頁捲到接近底部就自動載入更舊的貼文（視窗本身會捲動，所以用視窗當範圍）
+function observeUserPostsMore() {
+  userPostsObserver?.disconnect();
+  const button = document.getElementById("user-posts-more");
+  if (!button || !("IntersectionObserver" in window)) return;
+  userPostsObserver = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) loadMoreUserPosts();
+  }, { root: userModal.querySelector(".modal"), rootMargin: "0px 0px 400px 0px" });
+  userPostsObserver.observe(button);
+}
+function loadMoreUserPosts() {
+  if (userPostsPromise) return userPostsPromise;
+  const data = userModalState.data;
+  const handle = userModalState.handle;
+  if (!supabaseEnabled || !supabaseUser || !data || !handle || !data.can_view || data.blocked || userModalState.postsDone || !data.posts?.length) return Promise.resolve();
+  const last = data.posts[data.posts.length - 1];
+  const button = document.getElementById("user-posts-more");
+  if (button) setBusy(button, true);
+  userPostsPromise = (async () => {
+    const { data: page, error } = await supabaseClient.rpc("get_habitly_user_posts", { target_handle: handle, max_count: PROFILE_POSTS_PAGE, before_at: last.created_at, before_id: last.id });
+    if (userModalState.handle !== handle || userModalState.data !== data) return;
+    const currentButton = document.getElementById("user-posts-more");
+    if (error) {
+      if (currentButton) setBusy(currentButton, false);
+      showToast(`更多貼文載入失敗：${friendlyError(error.message)}`, "error");
+      return;
+    }
+    const list = Array.isArray(page) ? page : [];
+    const known = new Set(data.posts.map((post) => post.id));
+    const added = list.filter((post) => !known.has(post.id));
+    data.posts = data.posts.concat(added);
+    if (list.length < PROFILE_POSTS_PAGE) userModalState.postsDone = true;
+    // 只把新的貼文接在後面：已經顯示的照片不用重新載入，捲動位置也不會跳
+    const container = document.getElementById("user-posts");
+    if (!container || !currentButton) {
+      renderUserProfile();
+      return;
+    }
+    container.insertAdjacentHTML("beforeend", added.map(profilePostHtml).join(""));
+    const footer = document.createElement("template");
+    footer.innerHTML = userPostsFooterHtml(data);
+    currentButton.replaceWith(footer.content);
+    observeUserPostsMore();
+  })().finally(() => {
+    userPostsPromise = null;
+  });
+  return userPostsPromise;
 }
 function closeUserModal() {
   userModal.classList.remove("open");
   userModalState.handle = "";
+  userPostsObserver?.disconnect();
 }
 document.getElementById("close-user-modal").addEventListener("click", closeUserModal);
 friendsList.addEventListener("click", (event) => {
@@ -4725,7 +4811,11 @@ userBody.addEventListener("click", async (event) => {
   const postButton = event.target.closest(".group-post[data-post-id]");
   if (postButton) {
     closeUserModal();
-    focusPostInFeed(postButton.dataset.postId);
+    focusPostInFeed(postButton.dataset.postId, { createdAt: postButton.dataset.createdAt });
+    return;
+  }
+  if (event.target.closest("#user-posts-more")) {
+    loadMoreUserPosts();
     return;
   }
   const groupButton = event.target.closest("[data-user-group]");
@@ -5400,7 +5490,7 @@ function renderGroupModal() {
   const posts = (data.posts || []).slice(0, 5).map((post) => {
     const name = post.name || post.handle || "使用者";
     const imageUrl = postImageUrl(post.image_path);
-    return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}"><span class="avatar ${safeAvatarColor(post.color)}">${escapeHtml(name.slice(0, 1))}</span><span class="group-post-main"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(post.body || (post.image_path ? "分享了一張照片" : ""))}</span><small>${formatRelativeTime(post.created_at)}</small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
+    return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="avatar ${safeAvatarColor(post.color)}">${escapeHtml(name.slice(0, 1))}</span><span class="group-post-main"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(post.body || (post.image_path ? "分享了一張照片" : ""))}</span><small>${formatRelativeTime(post.created_at)}</small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
   }).join("");
   const mainAction = localHabit
     ? '<button class="primary-btn" type="button" data-group-action="invite">邀請朋友一起養成</button>'
@@ -5423,7 +5513,7 @@ groupBody.addEventListener("click", async (event) => {
   if (postButton) {
     groupModal.classList.remove("open");
     groupModalState.groupId = null;
-    focusPostInFeed(postButton.dataset.postId);
+    focusPostInFeed(postButton.dataset.postId, { createdAt: postButton.dataset.createdAt });
     return;
   }
   const action = event.target.closest("[data-group-action]")?.dataset.groupAction;
@@ -5764,8 +5854,16 @@ async function loadFeed() {
   renderFeed();
   updateFeedMore();
 }
-async function loadMoreFeed() {
-  if (!supabaseEnabled || !supabaseUser || feedState.loading || feedState.loadingMore || feedState.done || feedState.error || !feedState.posts.length) return;
+let feedMorePromise = null;
+function loadMoreFeed() {
+  if (feedMorePromise) return feedMorePromise;
+  if (!supabaseEnabled || !supabaseUser || feedState.loading || feedState.done || feedState.error || !feedState.posts.length) return Promise.resolve();
+  feedMorePromise = fetchMoreFeed().finally(() => {
+    feedMorePromise = null;
+  });
+  return feedMorePromise;
+}
+async function fetchMoreFeed() {
   const scope = feedState.scope;
   const request = feedRequest;
   const last = feedState.posts[feedState.posts.length - 1];
@@ -5773,8 +5871,8 @@ async function loadMoreFeed() {
   setBusy(feedMoreButton, true);
   const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { scope, max_count: FEED_PAGE, before_at: last.created_at, before_id: last.id });
   setBusy(feedMoreButton, false);
-  if (request !== feedRequest || scope !== feedState.scope) return;
   feedState.loadingMore = false;
+  if (request !== feedRequest || scope !== feedState.scope) return;
   if (error) {
     showToast(`更多動態載入失敗：${friendlyError(error.message)}`, "error");
     return;
