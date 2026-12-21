@@ -174,6 +174,14 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 檢舉時存的 snapshot 是檢舉當下的內容，之後被編輯也看得到原本寫了什麼。
 - 個人頁的貼文也一樣：`get_habitly_user_profile` 附最近 30 則，更舊的用 `get_habitly_user_posts` 一次接 30 則（遷移檔 `supabase-migration-2026-12-20-profile-posts.sql`）。
 
+## 13. 資料庫效能（2026-12-21 已套用）
+
+遷移檔：`supabase-migration-2026-12-21-db-performance.sql`
+
+- RLS 政策一律寫 `(select auth.uid())`，不要直接寫 `auth.uid()`：前者整個查詢只算一次，後者每一列都算一次。之後新增政策也照這個寫法。
+- `habitly_post_likes` 的「管理自己的讚」拆成新增、更新、刪除三條，不再跟讀取政策重疊。誰能看、誰能改都沒有變。
+- 8 個外鍵補上索引。Supabase 後台會提示這些索引「還沒被用過」，資料少的時候是正常的，不用刪。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**
