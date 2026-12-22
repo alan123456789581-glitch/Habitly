@@ -35,6 +35,8 @@ function slideIn(element, { dx = 0, dy = 6, duration = 260, delay = 0 } = {}) {
 // 依選項出現的欄位（星期、時段…）：顯示時從上方淡入，不是突然冒出來
 // 貼文的愛心、留言、共同習慣圖示：和導覽列同一套線條，不用表情符號（各家手機長得不一樣）
 const UI_ICONS = {
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M9.9 5.7A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.7M6.3 7.3A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5a9.3 9.3 0 0 0 4.5-1.2"/><path d="M10 10a3 3 0 0 0 4.1 4.2M4 4l16 16"/>',
   heart: '<path d="M12 20.3C6.4 16.5 3 13.3 3 9.4A4.9 4.9 0 0 1 12 6.7a4.9 4.9 0 0 1 9 2.7c0 3.9-3.4 7.1-9 10.9z"/>',
   comment: '<path d="M20.5 11.5a8.3 8.3 0 0 1-12 7.5L3.5 20.5l1.5-4.8a8.3 8.3 0 1 1 15.5-4.2z"/>',
   people: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/><circle cx="17" cy="8" r="2.5"/><path d="M15.5 13.2c2.4-.3 4.4 1 5 3.8"/>'
@@ -2761,6 +2763,12 @@ function recentHandleChanges(account) {
 }
 
 function updateHandleChangeHint() {
+  // 雲端帳號登入時會用到使用者 ID，還不能改：直接鎖住，不要等按了儲存才說
+  profileHandleInput.readOnly = supabaseEnabled;
+  if (supabaseEnabled) {
+    document.getElementById("handle-change-hint").textContent = "使用者 ID 目前不能更改，朋友會用它找到你";
+    return;
+  }
   const account = authAccounts[sessionHandle];
   if (!account) return;
   const changes = recentHandleChanges(account);
@@ -2852,6 +2860,47 @@ function updateStreaks() {
 }
 
 
+const passwordOptions = document.getElementById("password-options");
+// 只用 Google 或 Facebook 登入的帳號還沒有密碼，不用問目前密碼
+function needsCurrentPassword(user = accountSecurity.user?.identities ? accountSecurity.user : supabaseUser) {
+  return !supabaseEnabled || !user?.identities || user.identities.some((identity) => identity.provider === "email");
+}
+// 換雲端帳號的密碼：先用另一個不留登入狀態的連線確認目前密碼，不會動到現在的登入
+async function changeCloudPassword() {
+  if (newPasswordInput.value.length < 6 || newPasswordInput.value !== confirmPasswordInput.value) {
+    showToast("新密碼至少需要 6 個字元，且兩次輸入必須相同。", "error");
+    newPasswordInput.focus();
+    return false;
+  }
+  const { data: fresh, error: userError } = await supabaseClient.auth.getUser();
+  if (userError || !fresh?.user) {
+    showToast(authErrorMessage(userError, "密碼更新失敗，請稍後再試。"), "error");
+    return false;
+  }
+  if (needsCurrentPassword(fresh.user)) {
+    document.getElementById("current-password-field").hidden = false;
+    if (!currentPasswordInput.value) {
+      showToast("請輸入目前密碼。", "error");
+      currentPasswordInput.focus();
+      return false;
+    }
+    const checker = createLinkCheckClient();
+    const { error: checkError } = await checker.auth.signInWithPassword({ email: fresh.user.email, password: currentPasswordInput.value });
+    if (checkError) {
+      showToast(isInvalidCredentials(checkError) ? "目前密碼不正確。" : authErrorMessage(checkError, "密碼更新失敗，請稍後再試。"), "error");
+      currentPasswordInput.focus();
+      return false;
+    }
+    await checker.auth.signOut({ scope: "local" }).catch(() => {});
+  }
+  const { error } = await supabaseClient.auth.updateUser({ password: newPasswordInput.value });
+  if (error) {
+    showToast(authErrorMessage(error, "密碼更新失敗，請稍後再試。"), "error");
+    return false;
+  }
+  showToast("密碼已更新", "success");
+  return true;
+}
 function openProfileModal() {
   profileNameInput.value = profile.name;
   profileHandleInput.value = profile.handle;
@@ -2859,6 +2908,9 @@ function openProfileModal() {
   currentPasswordInput.value = "";
   newPasswordInput.value = "";
   confirmPasswordInput.value = "";
+  hidePasswords();
+  passwordOptions.open = false;
+  document.getElementById("current-password-field").hidden = !needsCurrentPassword();
   updateHandleChangeHint();
   document.querySelectorAll(".color-choice").forEach((choice) => choice.classList.toggle("selected", choice.dataset.color === profile.color));
   document.querySelectorAll(".color-choice").forEach((choice) => { choice.textContent = (profile.name || "我").slice(0, 1); });
@@ -3124,7 +3176,8 @@ resetAvatarPhoto.addEventListener("click", () => {
   updateAvatarPhotoControls();
   showToast("已恢復預設大頭貼", "success");
 });
-document.getElementById("save-profile").addEventListener("click", () => {
+document.getElementById("save-profile").addEventListener("click", async (event) => {
+  const saveButton = event.currentTarget;
   const name = profileNameInput.value.trim();
   if (!name) {
     profileNameInput.focus();
@@ -3162,18 +3215,18 @@ document.getElementById("save-profile").addEventListener("click", () => {
       }
     }
   }
-  const wantsPasswordChange = currentPasswordInput.value || newPasswordInput.value || confirmPasswordInput.value;
+  // 只有目前密碼被瀏覽器自動填入、沒打新密碼時，不算要改密碼
+  const wantsPasswordChange = newPasswordInput.value || confirmPasswordInput.value || (passwordOptions.open && currentPasswordInput.value);
   if (wantsPasswordChange) {
+    passwordOptions.open = true;
     if (supabaseEnabled) {
-      if (!newPasswordInput.value || newPasswordInput.value.length < 6 || newPasswordInput.value !== confirmPasswordInput.value) {
-        showToast("新密碼至少需要 6 個字元，且兩次輸入必須相同。", "error");
-        newPasswordInput.focus();
-        return;
-      }
-      supabaseClient.auth.updateUser({ password: newPasswordInput.value }).then(({ error }) => {
-        if (error) showToast(authErrorMessage(error, "密碼更新失敗，請稍後再試。"), "error");
-        else showToast("密碼已更新", "success");
+      setBusy(saveButton, true);
+      const changed = await changeCloudPassword().catch(() => {
+        showToast("密碼更新失敗，請稍後再試。", "error");
+        return false;
       });
+      setBusy(saveButton, false);
+      if (!changed) return;
     } else if (currentPasswordInput.value !== account.password) {
       showToast("目前密碼不正確。", "error");
       currentPasswordInput.focus();
@@ -3854,8 +3907,7 @@ function updateWeeklyProgressNote({ due, done, waiting }) {
   if (!note) return;
   const rate = due ? done / due : 0;
   let text;
-  if (!appData.habits.length) text = "新增第一個習慣後，這裡會顯示每天的完成比例。";
-  else if (!due && !waiting) text = "這週到今天還沒有要做的習慣。";
+  if (!due && !waiting) text = "這週到今天還沒有要做的習慣。";
   else if (!due) text = "新的一週開始了，從今天的第一個習慣做起。";
   else if (rate >= 0.8) text = "保持穩定，你做得很棒！";
   else if (rate >= 0.5) text = "進度不錯，再加把勁！";
@@ -3943,6 +3995,8 @@ function renderHabitViews() {
   const todayCount = document.getElementById("today-habit-count");
   todayCount.textContent = `${todayDone}/${todayHabits.length}`;
   todayCount.hidden = !todayHabits.length;
+  // 還沒有習慣時，全是 0 的統計先收起來，專心選第一個習慣
+  document.getElementById("overview").classList.toggle("no-habits", !appData.habits.length);
   const allDone = todayDone > 0 && todayDone === todayHabits.length;
   todayCount.classList.toggle("all-done", allDone);
   // 今天全部完成：給一句鼓勵，順便帶去看朋友的進度
@@ -5563,6 +5617,7 @@ if (sessionStorage.getItem(ACCOUNT_DELETED_KEY)) {
 const postModal = document.getElementById("post-modal");
 const postBody = document.getElementById("post-body");
 const postHabitSelect = document.getElementById("post-habit");
+const postHabitChips = document.getElementById("post-habit-chips");
 const postCount = document.getElementById("post-count");
 const submitPost = document.getElementById("submit-post");
 const POST_IMAGE_BUCKET = "habitly-post-images";
@@ -5575,6 +5630,7 @@ function updatePostComposer() {
   const length = postBody.value.trim().length;
   postCount.textContent = `${postBody.value.length} / 500`;
   submitPost.disabled = length === 0 && !postHabitSelect.value && !postPhoto;
+  postHabitChips.querySelectorAll("button").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.habitId === postHabitSelect.value)));
 }
 function clearPostPhoto() {
   if (postPhoto) URL.revokeObjectURL(postPhoto.previewUrl);
@@ -5582,7 +5638,7 @@ function clearPostPhoto() {
   postPhotoInput.value = "";
   postPhotoImg.removeAttribute("src");
   postPhotoPreview.classList.add("hidden");
-  postPhotoHint.textContent = "照片會自動壓縮，最大 1600px";
+  postPhotoHint.textContent = "";
   updatePostComposer();
 }
 // 手機照片常常好幾 MB：先縮到最長邊 1600px、轉成 JPEG 再上傳
@@ -5633,7 +5689,7 @@ postPhotoInput.addEventListener("change", async () => {
     postPhotoImg.src = postPhoto.previewUrl;
     postPhotoPreview.classList.remove("hidden");
     animateOnce(postPhotoPreview, [{ opacity: 0, transform: "scale(.97)" }, { opacity: 1, transform: "none" }], { duration: 280 });
-    postPhotoHint.textContent = `已壓縮為 ${Math.max(1, Math.round(blob.size / 1024))} KB`;
+    postPhotoHint.textContent = "";
   } catch (error) {
     clearPostPhoto();
     showToast(error.message, "error");
@@ -5661,16 +5717,26 @@ function openPostModal(habitId = "") {
   postAvatar.className = `avatar small ${avatarColors.includes(profile.color) ? profile.color : "avatar-indigo"}`;
   // 上次寫到一半關掉的內容還在，接著寫就好（發佈後才清掉）
   const keptHabit = habitId || postHabitSelect.value;
-  postHabitSelect.innerHTML = '<option value="">不附上</option>' + appData.habits
-    .map((habit) => `<option value="${escapeHtml(habit.id)}">${escapeHtml(habit.name)}（${escapeHtml(habit.frequency || "")}）</option>`)
-    .join("");
+  // 今天完成的排前面，最可能就是要分享的那個
+  const today = currentDateKey();
+  const habits = [...appData.habits].sort((a, b) => Number(isHabitCompletedOn(b, today)) - Number(isHabitCompletedOn(a, today)));
+  postHabitSelect.innerHTML = '<option value=""></option>' + habits.map((habit) => `<option value="${escapeHtml(habit.id)}"></option>`).join("");
+  postHabitChips.innerHTML = habits.map((habit) => `<button type="button" data-habit-id="${escapeHtml(habit.id)}" aria-pressed="false"><span aria-hidden="true">${escapeHtml(habitSymbol(habit))}</span><span>${escapeHtml(habit.name)}</span></button>`).join("");
+  postHabitChips.scrollLeft = 0;
+  document.getElementById("post-habit-field").hidden = !habits.length;
   postHabitSelect.value = appData.habits.some((habit) => habit.id === keptHabit) ? keptHabit : "";
   updatePostComposer();
   postModal.classList.add("open");
   setTimeout(() => postBody.focus(), 50);
 }
 postBody.addEventListener("input", updatePostComposer);
-postHabitSelect.addEventListener("change", updatePostComposer);
+// 點一下附上，再點一下取消
+postHabitChips.addEventListener("click", (event) => {
+  const id = event.target.closest("[data-habit-id]")?.dataset.habitId;
+  if (!id) return;
+  postHabitSelect.value = postHabitSelect.value === id ? "" : id;
+  updatePostComposer();
+});
 document.getElementById("share-post").addEventListener("click", () => openPostModal());
 document.getElementById("close-post-modal").addEventListener("click", () => postModal.classList.remove("open"));
 submitPost.addEventListener("click", async () => {
@@ -6252,6 +6318,7 @@ function updateLikeButton(post, { pop = false } = {}) {
 const commentState = { open: new Set(), data: new Map(), drafts: new Map() };
 // 正在送出留言的貼文：動態剛好重畫時，輸入框也維持送出中的狀態，不會重複送
 const commentSending = new Set();
+const COMMENT_CHEERS = ["👏 好棒！", "💪 一起加油", "🔥 繼續保持"];
 function renderCommentsHtml(post) {
   const state = commentState.data.get(post.id) || { loading: true, items: [], error: "" };
   let list;
@@ -6262,11 +6329,20 @@ function renderCommentsHtml(post) {
     const name = comment.name || comment.handle || "使用者";
     const color = avatarColors.includes(comment.color) ? comment.color : "avatar-indigo";
     const more = `<button class="post-more comment-more" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}" aria-label="留言選項" aria-haspopup="menu" aria-expanded="false">⋯</button>`;
-    return `<div class="comment"><span class="avatar ${color}">${avatarFace(comment, name)}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}${comment.edited_at ? " · 已編輯" : ""}</small>${more}</div>${isEditing("comment", comment.id) ? editFormHtml("comment", comment.id, post.id) : `<p>${escapeHtml(comment.body)}</p>`}</div></div>`;
+    const handle = escapeHtml(comment.handle || "");
+    const face = handle
+      ? `<button class="avatar ${color} user-link" type="button" data-user-handle="${handle}" aria-label="${escapeHtml(name)} 的個人頁">${avatarFace(comment, name)}</button>`
+      : `<span class="avatar ${color}">${avatarFace(comment, name)}</span>`;
+    const author = handle ? `<button class="user-name-link" type="button" data-user-handle="${handle}">${escapeHtml(name)}</button>` : escapeHtml(name);
+    return `<div class="comment">${face}<div class="comment-main"><div class="comment-meta"><strong>${author}</strong><small>${formatRelativeTime(comment.created_at)}${comment.edited_at ? " · 已編輯" : ""}</small>${more}</div>${isEditing("comment", comment.id) ? editFormHtml("comment", comment.id, post.id) : `<p>${escapeHtml(comment.body)}</p>`}</div></div>`;
   }).join("");
   const draft = commentState.drafts.get(post.id) || "";
   const sending = commentSending.has(post.id);
-  return `<div class="post-comments"><div class="comment-list">${list}</div><form class="comment-form" data-post-id="${escapeHtml(post.id)}"><input class="comment-input" data-post-id="${escapeHtml(post.id)}" maxlength="300" placeholder="寫下留言…" value="${escapeHtml(draft)}" aria-label="留言"${sending ? " readonly" : ""} /><button class="primary-btn" type="submit"${sending ? " disabled" : ""}>送出</button></form></div>`;
+  // 別人的貼文、自己還沒留言時：給幾句現成的鼓勵，點了填進留言框，再按送出
+  const cheers = !post.is_mine && !state.error && !(state.loading && !state.items.length) && !state.items.some((comment) => comment.is_mine || comment.handle === profile.handle)
+    ? `<div class="comment-cheers">${COMMENT_CHEERS.map((text) => `<button type="button" data-cheer>${text}</button>`).join("")}</div>`
+    : "";
+  return `<div class="post-comments"><div class="comment-list">${list}</div>${cheers}<form class="comment-form" data-post-id="${escapeHtml(post.id)}"><input class="comment-input" data-post-id="${escapeHtml(post.id)}" maxlength="300" placeholder="寫下留言…" value="${escapeHtml(draft)}" aria-label="留言"${sending ? " readonly" : ""} /><button class="primary-btn" type="submit"${sending ? " disabled" : ""}>送出</button></form></div>`;
 }
 // 只更新這一則貼文的留言區：展開時滑出來；已經展開就只換留言清單，輸入框和正在打的字不動
 function updatePostComments(postId) {
@@ -6297,8 +6373,12 @@ function updatePostComments(postId) {
   }
   const list = block.querySelector(".comment-list");
   const freshList = fresh.querySelector(".comment-list");
-  if (list && freshList) list.replaceWith(freshList);
-  else block.replaceWith(fresh);
+  if (list && freshList) {
+    list.replaceWith(freshList);
+    block.querySelector(".comment-cheers")?.remove();
+    const cheers = fresh.querySelector(".comment-cheers");
+    if (cheers) freshList.after(cheers);
+  } else block.replaceWith(fresh);
 }
 async function loadComments(postId) {
   const previous = commentState.data.get(postId);
@@ -6314,7 +6394,8 @@ async function loadComments(postId) {
 function openComments(postId, focusInput = false) {
   commentState.open.add(postId);
   loadComments(postId).then(() => {
-    if (!focusInput) return;
+    // 手機不自動跳出鍵盤，不然剛打開的留言會被蓋住
+    if (!focusInput || !canAutoFocus()) return;
     const input = feedList.querySelector(`.comment-input[data-post-id="${CSS.escape(postId)}"]`);
     if (input) input.focus();
   });
@@ -6794,6 +6875,16 @@ feedList.addEventListener("click", async (event) => {
     }
     return;
   }
+  const cheer = event.target.closest("[data-cheer]");
+  if (cheer) {
+    const form = cheer.closest(".post-comments").querySelector(".comment-form");
+    const input = form.querySelector(".comment-input");
+    if (input.readOnly) return;
+    input.value = cheer.textContent;
+    commentState.drafts.set(input.dataset.postId, input.value);
+    popElement(form.querySelector(".primary-btn"), 1.08);
+    return;
+  }
   const moreButton = event.target.closest(".post-more[data-post-id]");
   if (moreButton) {
     openPostMenu(moreButton);
@@ -7241,6 +7332,30 @@ document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
   modal.prepend(header);
   modal.addEventListener("scroll", () => modal.classList.toggle("scrolled", modal.scrollTop > 4), { passive: true });
 });
+
+// 密碼欄位右邊的眼睛：按一下看打了什麼，再按一下藏起來；送出時一律藏回去，瀏覽器才會記得密碼
+function setPasswordVisible(input, visible) {
+  input.type = visible ? "text" : "password";
+  const button = input.nextElementSibling;
+  button.innerHTML = uiIcon(visible ? "eyeOff" : "eye");
+  button.setAttribute("aria-label", visible ? "隱藏密碼" : "顯示密碼");
+}
+const passwordInputs = [...document.querySelectorAll('input[type="password"]')];
+passwordInputs.forEach((input) => {
+  const field = document.createElement("span");
+  field.className = "password-field";
+  const button = document.createElement("button");
+  button.type = "button";
+  input.replaceWith(field);
+  field.append(input, button);
+  input.autocapitalize = "none";
+  input.spellcheck = false;
+  setPasswordVisible(input, false);
+  button.addEventListener("pointerdown", (event) => event.preventDefault());
+  button.addEventListener("click", () => setPasswordVisible(input, input.type === "password"));
+});
+const hidePasswords = () => passwordInputs.forEach((input) => { if (input.type !== "password") setPasswordVisible(input, false); });
+document.addEventListener("submit", hidePasswords, true);
 
 // ───────────── 手機的底部視窗 ─────────────
 // 窄螢幕的視窗貼在底部（樣式在 styles.css）：從標題列、或內容捲到最上面時往下滑，就能關閉
