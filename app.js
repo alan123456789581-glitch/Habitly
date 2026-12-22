@@ -33,6 +33,15 @@ function slideIn(element, { dx = 0, dy = 6, duration = 260, delay = 0 } = {}) {
   return animateOnce(element, [{ opacity: 0, transform: `translate(${dx}px, ${dy}px)` }, { opacity: 1, transform: "none" }], { duration, delay, fill: delay ? "backwards" : "auto" });
 }
 // 依選項出現的欄位（星期、時段…）：顯示時從上方淡入，不是突然冒出來
+// 貼文的愛心、留言、共同習慣圖示：和導覽列同一套線條，不用表情符號（各家手機長得不一樣）
+const UI_ICONS = {
+  heart: '<path d="M12 20.3C6.4 16.5 3 13.3 3 9.4A4.9 4.9 0 0 1 12 6.7a4.9 4.9 0 0 1 9 2.7c0 3.9-3.4 7.1-9 10.9z"/>',
+  comment: '<path d="M20.5 11.5a8.3 8.3 0 0 1-12 7.5L3.5 20.5l1.5-4.8a8.3 8.3 0 1 1 15.5-4.2z"/>',
+  people: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/><circle cx="17" cy="8" r="2.5"/><path d="M15.5 13.2c2.4-.3 4.4 1 5 3.8"/>'
+};
+function uiIcon(name) {
+  return `<svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">${UI_ICONS[name]}</svg>`;
+}
 function revealToggle(element, show) {
   const wasHidden = element.classList.contains("hidden");
   element.classList.toggle("hidden", !show);
@@ -1511,6 +1520,78 @@ function showView(viewId) {
     if (item.classList.contains("mobile-nav-item")) item.setAttribute("aria-current", active ? "page" : "false");
   });
   window.scrollTo({ top: 0 });
+  queueBackSync();
+}
+
+// ───────────── 手機的返回鍵和返回手勢 ─────────────
+// 按返回先關掉最上面的視窗，再回到總覽，最後才離開 App。
+// 作法：每開一層（視窗、或離開總覽）就在瀏覽紀錄多放一筆，自己關掉時再把那一筆收回來。
+// 捲動位置由 App 自己決定，不讓瀏覽器在返回時跳回舊位置
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+let backDepth = 0;
+let backTravelTimer = null;
+let backSyncTimer = null;
+let pageLeaving = false;
+function wantedBackDepth() {
+  return document.querySelectorAll(".modal-backdrop.open").length + (currentViewId === "overview" ? 0 : 1);
+}
+function travelBack(steps) {
+  // 等瀏覽器真的退回去再繼續；萬一沒有回應也不會卡住
+  backTravelTimer = setTimeout(() => {
+    backTravelTimer = null;
+    backDepth = Number(history.state?.habitlyDepth) || 0;
+  }, 800);
+  history.go(-steps);
+}
+function syncBackDepth() {
+  if (backTravelTimer || pageLeaving) return;
+  const wanted = wantedBackDepth();
+  if (wanted < backDepth) {
+    travelBack(backDepth - wanted);
+    return;
+  }
+  while (backDepth < wanted) {
+    backDepth += 1;
+    history.pushState({ ...history.state, habitlyDepth: backDepth }, "");
+  }
+}
+// 關掉一個視窗又馬上開另一個時，等都換好了再算
+function queueBackSync() {
+  clearTimeout(backSyncTimer);
+  backSyncTimer = setTimeout(syncBackDepth, 0);
+}
+function goBackOneLayer() {
+  if (postMenuState.button) closePostMenu();
+  else if (!closeTopModal() && currentViewId !== "overview") showView("overview");
+}
+window.addEventListener("popstate", (event) => {
+  const steps = backDepth - (Number(event.state?.habitlyDepth) || 0);
+  backDepth -= steps;
+  if (backTravelTimer) {
+    clearTimeout(backTravelTimer);
+    backTravelTimer = null;
+  } else {
+    for (let step = 0; step < steps; step += 1) goBackOneLayer();
+  }
+  // 沒關成（例如還沒儲存、選擇留下）就把那一筆補回去
+  queueBackSync();
+});
+// 頁面要離開時不再動瀏覽紀錄；有些連結（例如打開驗證 App）只是通知一聲、其實沒離開，過一下就恢復
+["beforeunload", "pagehide"].forEach((type) => window.addEventListener(type, () => {
+  pageLeaving = true;
+  setTimeout(() => {
+    pageLeaving = false;
+    queueBackSync();
+  }, 3000);
+}));
+window.addEventListener("pageshow", () => {
+  pageLeaving = false;
+  queueBackSync();
+});
+// 重新整理後視窗都關了，上次留下的那幾筆先收回來
+if (Number(history.state?.habitlyDepth) > 0) {
+  backDepth = Number(history.state.habitlyDepth);
+  queueBackSync();
 }
 
 // 再點一次目前所在的分頁：平滑捲回最上面（和手機 App 的分頁列一樣）
@@ -1528,7 +1609,7 @@ document.querySelectorAll("[data-view-link]").forEach((item) => item.addEventLis
 
 const modal = document.getElementById("modal");
 const openModalButtons = [document.getElementById("open-add")];
-openModalButtons.forEach((button) => button?.addEventListener("click", () => modal.classList.add("open")));
+openModalButtons.forEach((button) => button?.addEventListener("click", () => openCreateHabit()));
 document.getElementById("close-modal").addEventListener("click", () => modal.classList.remove("open"));
 
 const reflectionModal = document.getElementById("reflection-modal");
@@ -2071,6 +2152,23 @@ function playCompleteSound(force = false) {
 
 
 
+// 選項只有兩三個的選單：改成一排直接點的按鈕。原本的選單留著存值，其他程式照常讀寫
+// 回傳的函式用來在程式改了選單的值之後，讓按鈕跟上
+function segmentSelect(select) {
+  const picker = document.createElement("div");
+  picker.className = "status-picker";
+  picker.setAttribute("role", "radiogroup");
+  picker.setAttribute("aria-label", select.parentElement.querySelector(".picker-label")?.textContent || "");
+  picker.innerHTML = [...select.options].map((option) => `<label><input type="radio" name="${select.id}-segment" value="${escapeHtml(option.value)}" /><span>${escapeHtml(option.textContent)}</span></label>`).join("");
+  const sync = () => picker.querySelectorAll("input").forEach((input) => { input.checked = input.value === select.value; });
+  picker.addEventListener("change", (event) => {
+    select.value = event.target.value;
+    select.dispatchEvent(new Event("change"));
+  });
+  select.after(picker);
+  sync();
+  return sync;
+}
 const habitFrequencyType = document.getElementById("habit-frequency-type");
 const habitWeekdayOptions = document.getElementById("habit-weekday-options");
 const habitCustomFrequencyField = document.getElementById("habit-custom-frequency-field");
@@ -2079,6 +2177,7 @@ const habitTimeRange = document.getElementById("habit-time-range");
 const habitStartTime = document.getElementById("habit-start-time");
 const habitEndTime = document.getElementById("habit-end-time");
 const habitTimePreview = document.getElementById("habit-time-preview");
+const syncCreateSegments = [habitFrequencyType, habitTimeType].map(segmentSelect);
 // 回傳時段長度（分鐘）；結束早於開始時回傳 0
 function getDurationMinutes(startTime, endTime) {
   if (!startTime || !endTime) return 0;
@@ -2160,6 +2259,7 @@ document.getElementById("create-habit").addEventListener("click", () => {
   document.getElementById("habit-frequency-type").value = "daily";
   habitFrequencyType.dispatchEvent(new Event("change"));
   habitTimeType.value = "all-day";
+  syncCreateSegments.forEach((sync) => sync());
   createPickers.set("✦", "purple");
   updateHabitStylePreview();
   habitStyleOptions.open = false;
@@ -2171,7 +2271,7 @@ document.getElementById("create-habit").addEventListener("click", () => {
   const card = document.querySelector(`.habit-card[data-habit-id="${CSS.escape(habit.id)}"]`);
   slideIn(card, { dy: 10, duration: 380 });
   animateOnce(card, [{ boxShadow: "0 0 0 2px rgba(0, 149, 246, .55)" }, { boxShadow: "0 0 0 2px rgba(0, 149, 246, 0)" }], { duration: 1600, easing: "ease-in" });
-  showToast(`已新增「${habit.name}」`, "success");
+  showToast(`已新增「${habit.name}」`, "success", inviteToastOptions(habit));
 });
 
 // ───────────── 日程：依習慣的頻率算出每天要做什麼 ─────────────
@@ -2516,7 +2616,7 @@ dayPanel?.addEventListener("click", (event) => {
   const key = selectedCalendarKey;
   const habit = appData.habits.find((item) => item.id === button.closest("[data-habit-id]")?.dataset.habitId);
   const action = button.dataset.action;
-  if (action === "create") modal.classList.add("open");
+  if (action === "create") openCreateHabit();
   else if (action === "add-extra") openExtraModal(key);
   else if (!habit) return;
   else if (action === "open") openHabitDetails(habit);
@@ -3343,9 +3443,17 @@ function renderHabitJournal(habit, year, month) {
     media.forEach((item) => {
       const element = document.createElement(item.type === "video" ? "video" : "img");
       setMediaSource(element, item);
-      if (item.type === "video") element.controls = true;
-      else element.alt = `${log.date} 的照片`;
-      mediaBox.appendChild(element);
+      if (item.type === "video") {
+        element.controls = true;
+        mediaBox.appendChild(element);
+        return;
+      }
+      element.alt = `${log.date} 的照片`;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "journal-photo";
+      button.appendChild(element);
+      mediaBox.appendChild(button);
     });
     if (!media.length) mediaBox.remove();
     entry.querySelector('[data-journal="edit"]').addEventListener("click", () => openRecordEditor({ habit, date: log.date }));
@@ -3470,6 +3578,7 @@ const settingsHabitFrequencyType = document.getElementById("settings-habit-frequ
 const settingsHabitWeekdayOptions = document.getElementById("settings-habit-weekday-options");
 const settingsHabitCustomField = document.getElementById("settings-habit-custom-frequency-field");
 const settingsHabitCustomInput = document.getElementById("settings-habit-custom-frequency");
+const syncSettingsSegments = [settingsHabitFrequencyType, settingsHabitTimeType].map(segmentSelect);
 const settingsPickers = setupHabitPickers(document.getElementById("settings-symbol-picker"), document.getElementById("settings-color-picker"));
 // 舊資料沒有 frequencyType，從文字推回來
 function getFrequencyType(habit) {
@@ -3507,6 +3616,7 @@ function openHabitSettings() {
     input.checked = (habit.weekdays || []).map(Number).includes(Number(input.value));
   });
   settingsHabitCustomInput.value = frequencyType === "custom" ? (habit.customFrequency || habit.frequency || "") : "";
+  syncSettingsSegments.forEach((sync) => sync());
   updateSettingsFrequencyFields();
   document.getElementById("settings-habit-hint").textContent = "改了頻率之後，以前的打卡紀錄和連續天數都會保留。";
   habitSettingsModal.classList.add("open");
@@ -3718,13 +3828,45 @@ const STARTER_HABITS = [
 function starterHtml() {
   return `<div class="starter"><div class="starter-head"><strong>從一個小習慣開始</strong><span>點一下就加入，之後隨時能改時間和頻率。</span></div><div class="starter-grid">${STARTER_HABITS.map((item, index) => `<button class="starter-item" type="button" data-starter="${index}"><span class="habit-icon ${item.icon}">${item.symbol}</span><span>${escapeHtml(item.name)}</span></button>`).join("")}</div><button class="text-btn starter-custom" type="button" data-starter-custom>＋ 自己建立習慣</button></div>`;
 }
+// 新增習慣視窗：名稱下面放幾個常見習慣，點一下就填好名稱和圖示，還是可以再改
+const habitSuggestions = document.getElementById("habit-suggestions");
+const habitNameInput = document.getElementById("habit-name");
+function suggestedHabits() {
+  const owned = new Set(appData.habits.map((habit) => habit.name));
+  return STARTER_HABITS.filter((item) => !owned.has(tr(item.name)) && !owned.has(item.name));
+}
+function syncHabitSuggestions() {
+  habitSuggestions.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(tr(button.dataset.name) === habitNameInput.value.trim())));
+}
+function openCreateHabit() {
+  const items = suggestedHabits();
+  habitSuggestions.hidden = !items.length;
+  habitSuggestions.innerHTML = items.map((item) => `<button type="button" data-name="${escapeHtml(item.name)}" aria-pressed="false"><span aria-hidden="true">${item.symbol}</span><span>${escapeHtml(item.name)}</span></button>`).join("");
+  habitSuggestions.scrollLeft = 0;
+  syncHabitSuggestions();
+  modal.classList.add("open");
+}
+habitSuggestions.addEventListener("click", (event) => {
+  const item = STARTER_HABITS.find((entry) => entry.name === event.target.closest("[data-name]")?.dataset.name);
+  if (!item) return;
+  habitNameInput.value = tr(item.name);
+  createPickers.set(item.symbol, item.icon);
+  updateHabitStylePreview();
+  popElement(habitStylePreview, 1.2);
+  syncHabitSuggestions();
+});
+habitNameInput.addEventListener("input", syncHabitSuggestions);
+// 剛建立習慣時最想找人一起：提示上直接放「邀請朋友」
+function inviteToastOptions(habit) {
+  return supabaseEnabled && supabaseUser ? { actions: [{ label: "邀請朋友", onClick: () => openInviteShare(habit) }] } : {};
+}
 document.addEventListener("click", (event) => {
   if (event.target.closest("[data-today-community]")) {
     showView("community");
     return;
   }
   if (event.target.closest("[data-starter-custom]")) {
-    modal.classList.add("open");
+    openCreateHabit();
     return;
   }
   const button = event.target.closest("[data-starter]");
@@ -3736,8 +3878,8 @@ document.addEventListener("click", (event) => {
     showToast("你已經有這個習慣了。");
     return;
   }
-  createHabitFromTemplate({ ...item, name, frequencyType: "daily", frequency: "每日", timeType: "all-day" });
-  showToast(`已加入「${item.name}」，今天就從這裡開始！`, "success");
+  const habit = createHabitFromTemplate({ ...item, name, frequencyType: "daily", frequency: "每日", timeType: "all-day" });
+  showToast(`已加入「${item.name}」，今天就從這裡開始！`, "success", inviteToastOptions(habit));
 });
 function renderHabitViews() {
   const todayList = document.querySelector(".habit-list");
@@ -5147,7 +5289,7 @@ function renderUserProfile() {
 function profilePostHtml(post) {
   const imageUrl = postImageUrl(post.image_path);
   const summary = post.body || (post.habit?.name ? `完成了「${post.habit.name}」` : post.image_path ? "分享了一張照片" : "");
-  return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="group-post-main"><span>${escapeHtml(summary)}</span><small class="post-stats"><span>${formatRelativeTime(post.created_at)}</span><span>♡ ${Number(post.like_count) || 0}</span><span>💬 ${Number(post.comment_count) || 0}</span></small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
+  return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="group-post-main"><span>${escapeHtml(summary)}</span><small class="post-stats"><span>${formatRelativeTime(post.created_at)}</span><span>${uiIcon("heart")} ${Number(post.like_count) || 0}</span><span>${uiIcon("comment")} ${Number(post.comment_count) || 0}</span></small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
 }
 function userPostsFooterHtml(data) {
   const count = data?.posts?.length || 0;
@@ -5453,12 +5595,13 @@ function openPostModal(habitId = "") {
   document.getElementById("post-author").textContent = profile.name || "我";
   postAvatar.innerHTML = avatarFace(profile, profile.name || "我");
   postAvatar.className = `avatar small ${avatarColors.includes(profile.color) ? profile.color : "avatar-indigo"}`;
+  // 上次寫到一半關掉的內容還在，接著寫就好（發佈後才清掉）
+  const keptHabit = habitId || postHabitSelect.value;
   postHabitSelect.innerHTML = '<option value="">不附上</option>' + appData.habits
     .map((habit) => `<option value="${escapeHtml(habit.id)}">${escapeHtml(habit.name)}（${escapeHtml(habit.frequency || "")}）</option>`)
     .join("");
-  postHabitSelect.value = habitId;
-  postBody.value = "";
-  clearPostPhoto();
+  postHabitSelect.value = appData.habits.some((habit) => habit.id === keptHabit) ? keptHabit : "";
+  updatePostComposer();
   postModal.classList.add("open");
   setTimeout(() => postBody.focus(), 50);
 }
@@ -5492,6 +5635,8 @@ submitPost.addEventListener("click", async () => {
     showToast(`分享失敗：${error.message}`, "error");
     return;
   }
+  postBody.value = "";
+  postHabitSelect.value = "";
   clearPostPhoto();
   postModal.classList.remove("open");
   showToast("已發佈到社群動態", "success");
@@ -5996,20 +6141,20 @@ function renderPostHtml(post) {
       ? `<button class="join-habit joined" type="button" disabled>${groupId ? "✓ 已加入" : "✓ 已在你的習慣裡"}</button>`
       : `<button class="join-habit" data-post-id="${escapeHtml(post.id)}" type="button">＋ 一起養成</button>`;
     const memberCount = Number(post.group_member_count) || 0;
-    const countLabel = `👥 ${memberCount} 人一起養成`;
+    const countLabel = `${memberCount} 人一起養成`;
     const groupCount = groupId && memberCount
-      ? (inGroup ? `<button class="group-count open-group" type="button" data-group-id="${escapeHtml(groupId)}">${countLabel} ›</button>` : `<span class="group-count">${countLabel}</span>`)
+      ? (inGroup ? `<button class="group-count open-group" type="button" data-group-id="${escapeHtml(groupId)}">${uiIcon("people")}<span>${countLabel} ›</span></button>` : `<span class="group-count">${uiIcon("people")}<span>${countLabel}</span></span>`)
       : "";
     habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">${escapeHtml(habitSymbol(habit))}</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span>${groupCount}</div>${joinButton}</div>`;
   }
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
   const commentsOpen = commentState.open.has(post.id);
-  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${avatarFace(post, name)}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span aria-hidden="true">💬</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${avatarFace(post, name)}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span class="comment-icon" aria-hidden="true">${uiIcon("comment")}</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
 }
 // 愛心和數字之外，螢幕閱讀器另外念「個讚」（按過沒按過由 aria-pressed 表示）
 function likeButtonInner(post) {
-  return `<span class="like-icon" aria-hidden="true">${post.liked ? "♥" : "♡"}</span> <span>${Number(post.like_count) || 0}</span><span class="sr-only"> 個讚</span>`;
+  return `<span class="like-icon" aria-hidden="true">${uiIcon("heart")}</span> <span>${Number(post.like_count) || 0}</span><span class="sr-only"> 個讚</span>`;
 }
 // 按讚只更新那一顆按鈕：不用整串重畫，照片不會閃、捲動位置也不會跳
 function updateLikeButton(post, { pop = false } = {}) {
@@ -6892,6 +7037,21 @@ document.querySelectorAll(".modal-backdrop:not(#reflection-modal):not(#avatar-cr
 reflectionModal.addEventListener("click", (event) => {
   if (event.target === reflectionModal) animateOnce(reflectionModal.querySelector(".modal"), [{ transform: "scale(1)" }, { transform: "scale(1.02)" }, { transform: "scale(1)" }], { duration: 260 });
 });
+// 點照片直接在 App 裡看大圖，不會跳到瀏覽器分頁
+const photoModal = document.getElementById("photo-modal");
+const photoModalImage = document.getElementById("photo-modal-image");
+document.getElementById("close-photo-modal").addEventListener("click", () => photoModal.classList.remove("open"));
+document.getElementById("photo-modal-stage").addEventListener("click", () => closeTopModal());
+document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const trigger = event.target.closest?.(".post-image, .journal-photo");
+  const image = trigger?.querySelector("img");
+  if (!image?.src) return;
+  event.preventDefault();
+  photoModalImage.src = image.src;
+  photoModalImage.alt = image.alt;
+  photoModal.classList.add("open");
+});
 // 有視窗開著時鎖住後面的頁面捲動；捲軸消失的寬度用 padding 補回來，版面不會左右跳
 const modalBackdrops = [...document.querySelectorAll(".modal-backdrop")];
 function syncModalLock() {
@@ -6901,7 +7061,10 @@ function syncModalLock() {
   if (locked) root.style.setProperty("--scrollbar-gap", `${Math.max(0, window.innerWidth - root.clientWidth)}px`);
   root.classList.toggle("modal-locked", locked);
 }
-const modalLockObserver = new MutationObserver(syncModalLock);
+const modalLockObserver = new MutationObserver(() => {
+  syncModalLock();
+  queueBackSync();
+});
 modalBackdrops.forEach((backdrop) => modalLockObserver.observe(backdrop, { attributes: true, attributeFilter: ["class"] }));
 
 // 把每個視窗的叉叉、小標與標題包進固定在頂端的標題列

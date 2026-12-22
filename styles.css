@@ -1050,3 +1050,46 @@ span.user-count{cursor:default}
 .today-done .secondary-btn{flex:none}
 
 .comment-more{width:32px;height:32px;margin:-6px -6px -6px auto;font-size:17px}
+
+/* 貼文的愛心、留言：線條圖示，按過讚填滿 */
+.post-actions .like-btn,.post-actions .comment-toggle{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-variant-numeric:tabular-nums}
+.like-icon,.comment-icon{display:inline-grid}
+.like-icon .icon-svg,.comment-icon .icon-svg{width:22px;height:22px;vertical-align:0}
+.like-btn.liked .icon-svg{fill:currentColor}
+.group-post-main .post-stats .icon-svg{width:13px;height:13px}
+.post-habit-main .group-count{display:flex;align-items:center;gap:4px}
+.post-habit-main .group-count .icon-svg{flex:none;width:15px;height:15px}
+.post-habit-main .group-count span{display:inline;margin:0;color:inherit;font-size:inherit}
+
+/* 新增習慣：常見習慣一排，可以左右滑 */
+.habit-suggestions{display:flex;gap:8px;margin:-4px -28px 0;padding:2px 28px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.habit-suggestions[hidden]{display:none}
+.habit-suggestions::-webkit-scrollbar{display:none}
+.habit-suggestions button{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:36px;padding:0 13px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:500 13px inherit;font-family:inherit;white-space:nowrap;cursor:pointer}
+.habit-suggestions button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-strong)}
+.dark-theme .habit-suggestions button[aria-pressed="true"]{color:#5cc0ff}
+@media(min-width:621px){.habit-suggestions{flex-wrap:wrap;margin:-4px 0 0;padding:0;overflow:visible}}
+.picker-field .status-picker{margin:0}
+
+/* 星期改成圓形按鈕，手指比較好點 */
+.modal .weekday-options{justify-content:space-between;gap:6px;margin:0 0 14px}
+.modal .weekday-options label{position:relative;display:grid;place-items:center;flex:1 1 0;min-width:0;max-width:40px;aspect-ratio:1;margin:0;border:1px solid var(--line);border-radius:50%;color:var(--ink);font-size:14px;font-weight:600}
+.modal .weekday-options.hidden{display:none}
+.modal .weekday-options input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.modal .weekday-options label:has(input:checked){border-color:var(--accent);background:var(--accent);color:#fff}
+.modal .weekday-options label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+
+/* 看大圖 */
+.journal-photo{padding:0;border:0;border-radius:8px;background:transparent;line-height:0;cursor:zoom-in}
+.post-image{cursor:zoom-in}
+#photo-modal{background:rgba(0,0,0,.94)}
+#photo-modal .photo-modal{display:flex;flex-direction:column;width:min(1100px,100%);padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;overflow:hidden}
+#photo-modal .modal-header{justify-content:flex-end;margin:0;padding:8px;background:transparent;border:0}
+#photo-modal .modal-header::before{display:none}
+#photo-modal .close-modal{width:44px;height:44px;margin:0;background:rgba(255,255,255,.16);color:#fff}
+.photo-modal-stage{flex:1;min-height:0;display:grid;place-items:center;cursor:zoom-out}
+.photo-modal-stage img{display:block;max-width:100%;max-height:calc(100dvh - 110px);object-fit:contain;border-radius:8px}
+@media(max-width:620px){
+  #photo-modal .photo-modal{height:100dvh;max-height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+  .photo-modal-stage img{max-height:calc(100dvh - 130px);border-radius:0}
+}
