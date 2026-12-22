@@ -2113,6 +2113,7 @@ function celebrateCheckin(habit, date, toastOptions = {}) {
     date === currentDateKey() ? document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`) : null,
     date === currentDateKey() ? document.querySelector(`.habit-item[data-habit-id="${id}"] .habit-check.done`) : null,
     date === selectedCalendarKey ? document.querySelector(`#day-panel .day-row[data-habit-id="${id}"] .habit-check.done`) : null,
+    selectedDetailsHabit === habit && date === currentDateKey() ? document.getElementById("habit-page-check") : null,
     selectedDetailsHabit === habit ? document.querySelector(`#habit-month-grid .hm-day[data-date="${date}"]`) : null
   ];
   targets.forEach((element) => {
@@ -2165,7 +2166,7 @@ function segmentSelect(select) {
   const sync = () => picker.querySelectorAll("input").forEach((input) => { input.checked = input.value === select.value; });
   picker.addEventListener("change", (event) => {
     select.value = event.target.value;
-    select.dispatchEvent(new Event("change"));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   select.after(picker);
   sync();
@@ -2600,6 +2601,24 @@ function selectCalendarDay(key) {
     if (top > window.innerHeight - 260) window.scrollTo({ top: window.scrollY + top - 90, behavior: reducedMotion.matches ? "auto" : "smooth" });
   }
 }
+// 月曆左右滑換月份：往左滑是下個月。從螢幕邊緣開始的不算，那是手機的返回手勢
+function bindSwipe(element, onStep) {
+  let start = null;
+  element?.addEventListener("touchstart", (event) => {
+    const touch = event.touches[0];
+    const inside = event.touches.length === 1 && touch.clientX > 24 && touch.clientX < window.innerWidth - 24;
+    start = inside ? { x: touch.clientX, y: touch.clientY, time: event.timeStamp } : null;
+  }, { passive: true });
+  element?.addEventListener("touchend", (event) => {
+    if (!start) return;
+    const dx = event.changedTouches[0].clientX - start.x;
+    const dy = event.changedTouches[0].clientY - start.y;
+    const quick = event.timeStamp - start.time < 700;
+    start = null;
+    if (quick && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.8) onStep(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  element?.addEventListener("touchcancel", () => { start = null; }, { passive: true });
+}
 function moveCalendarMonth(step) {
   calendarDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + step, 1);
   const now = new Date();
@@ -2608,6 +2627,7 @@ function moveCalendarMonth(step) {
   renderCalendar();
   animateCalendarSwap(Math.sign(step));
 }
+bindSwipe(calendarGrid, moveCalendarMonth);
 calendarGrid?.addEventListener("click", (event) => {
   const cell = event.target.closest(".calendar-cell[data-date]");
   if (cell) selectCalendarDay(cell.dataset.date);
@@ -3207,9 +3227,31 @@ function formatToday() {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) formatToday();
 });
+// 過了半夜 App 還開著：今天的清單、日程和共同習慣都要換成新的一天，不然會看到昨天的打卡
+let renderedDay = currentDateKey();
+function checkDayChange() {
+  const today = currentDateKey();
+  if (today === renderedDay) return;
+  if (selectedCalendarKey === renderedDay) {
+    selectedCalendarKey = today;
+    calendarDate = new Date();
+    calendarDate.setDate(1);
+  }
+  renderedDay = today;
+  formatToday();
+  applyProfile();
+  renderHabitViews();
+  renderHabitDetails();
+  renderCalendar();
+  loadGroups();
+}
+setInterval(checkDayChange, 30 * 1000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) checkDayChange();
+});
 document.getElementById("weekly-rate-info").addEventListener("click", () => {
   const first = weekStartDay() === 0 ? "日" : "一";
-  showToast(`本週完成率＝本週已完成的次數 ÷ 本週所有要做的次數（包含還沒到的日子），每週${first}重新計算。`);
+  showToast(`本週完成率＝本週到目前完成的次數 ÷ 該做的次數。今天還沒做的先不算，每週${first}重新計算。`);
 });
 
 // 頂部搜尋：找自己的習慣，點結果打開習慣紀錄（手機版沒有搜尋框）
@@ -3479,6 +3521,11 @@ function renderHabitDetails() {
   symbol.className = `habit-symbol large ${color}`;
   symbol.textContent = habitSymbol(habit);
   document.getElementById("habit-page-schedule").textContent = `${habit.frequency || "自訂頻率"} · ${habitTimeText(habit)}`;
+  const doneToday = stats.done.has(currentDateKey());
+  const checkToday = document.getElementById("habit-page-check");
+  checkToday.textContent = doneToday ? "✓ 今天已完成" : "今天打卡";
+  checkToday.classList.toggle("done", doneToday);
+  checkToday.classList.toggle("hidden", !doneToday && (isSkipped(habit, currentDateKey()) || !(isHabitDueOn(habit, currentDateKey()) || isCustomHabit(habit))));
   const start = keyToDate(habit.createdAt || currentDateKey());
   document.getElementById("habit-page-since").textContent = `${start.getFullYear()} 年 ${start.getMonth() + 1} 月 ${start.getDate()} 日開始 · 共完成 ${stats.total} 次`;
   const unit = streakUnit(habit);
@@ -3513,6 +3560,9 @@ document.getElementById("habit-month-grid").addEventListener("click", (event) =>
   if (!day || day.disabled || !selectedDetailsHabit) return;
   openRecordEditor({ habit: selectedDetailsHabit, date: day.dataset.date });
 });
+document.getElementById("habit-page-check").addEventListener("click", () => {
+  if (selectedDetailsHabit) quickComplete(selectedDetailsHabit, currentDateKey());
+});
 // 習慣頁換月份：月曆和心得往同一個方向滑進來
 function moveHabitMonth(step) {
   habitPageMonth = new Date(habitPageMonth.getFullYear(), habitPageMonth.getMonth() + step, 1);
@@ -3523,6 +3573,7 @@ function moveHabitMonth(step) {
 }
 document.getElementById("habit-month-prev").addEventListener("click", () => moveHabitMonth(-1));
 document.getElementById("habit-month-next").addEventListener("click", () => moveHabitMonth(1));
+bindSwipe(document.getElementById("habit-month-grid"), moveHabitMonth);
 // 分享紀錄時附上照片影片：雲端的檔案要先下載，超過 4 秒（例如大影片）就只分享文字
 async function collectShareFiles(habit, date, media) {
   const gather = (async () => {
@@ -3740,81 +3791,75 @@ function applyWeekStart() {
     });
   });
 }
+// 本週七天：每天一個圓圈，外圈是完成比例；點一下打開那天的日程，漏掉的可以補打卡
+const weeklyDays = document.getElementById("weekly-days");
 function renderWeeklyProgress() {
-  const bars = document.getElementById("weekly-progress-bars");
-  if (!bars) return;
-  const weekStart = getWeekStart(new Date());
-  const todayKey = currentDateKey();
-  // 已經有 7 根長條就沿用，只改高度，打卡後長條會平滑地長高
-  const reuse = bars.children.length === 7;
-  if (!reuse) bars.innerHTML = "";
-  for (let offset = 0; offset < 7; offset += 1) {
-    const date = new Date(weekStart);
-    date.setDate(weekStart.getDate() + offset);
-    const key = dateKey(date);
-    const due = habitsDueOn(key);
-    const completed = due.filter((habit) => isHabitCompletedOn(habit, key)).length;
-    const percentage = due.length ? Math.round((completed / due.length) * 100) : 0;
-    const day = reuse ? bars.children[offset] : document.createElement("div");
-    const bar = reuse ? day.querySelector("b") : document.createElement("b");
-    const label = reuse ? day.querySelector("span") : document.createElement("span");
-    bar.style.height = `${percentage}%`;
-    bar.classList.toggle("today", key === todayKey);
-    bar.title = `${completed} / ${due.length} 個習慣已完成`;
-    label.textContent = weekdayNames[date.getDay()];
-    if (!reuse) {
-      day.append(bar, label);
-      bars.appendChild(day);
-    }
+  if (!weeklyDays) return;
+  // 已經畫過就沿用，只改數字和外圈，打卡後外圈會平滑地長出來
+  if (weeklyDays.children.length !== 7) {
+    weeklyDays.innerHTML = '<button class="week-day" type="button"><span class="week-day-name"></span><span class="week-day-ring"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18"/><circle class="value" cx="20" cy="20" r="18" pathLength="100"/></svg><b></b></span><small></small></button>'.repeat(7);
   }
+  const start = dateKey(getWeekStart(new Date()));
+  const today = currentDateKey();
+  [...weeklyDays.children].forEach((day, offset) => {
+    const key = shiftKey(start, offset);
+    const date = keyToDate(key);
+    const due = habitsDueOn(key);
+    const done = due.filter((habit) => isHabitCompletedOn(habit, key)).length;
+    const allDone = due.length > 0 && done === due.length;
+    const upcoming = key > today;
+    day.dataset.date = key;
+    day.className = ["week-day", key === today ? "today" : "", upcoming ? "upcoming" : "", allDone ? "all-done" : "", done ? "" : "empty"].filter(Boolean).join(" ");
+    day.querySelector(".week-day-name").textContent = weekdayNames[date.getDay()];
+    day.querySelector("b").textContent = allDone ? "✓" : date.getDate();
+    day.querySelector("small").textContent = upcoming ? "" : due.length ? `${done}/${due.length}` : "–";
+    day.querySelector(".value").style.strokeDashoffset = String(due.length ? 100 - (done / due.length) * 100 : 100);
+    day.setAttribute("aria-label", `${formatDayTitle(key)}，${!due.length ? "這天沒有安排習慣" : upcoming ? `${due.length} 個習慣` : `已完成 ${done}/${due.length}`}`);
+  });
 }
+weeklyDays?.addEventListener("click", (event) => {
+  const day = event.target.closest(".week-day[data-date]");
+  if (!day) return;
+  showView("calendar");
+  selectCalendarDay(day.dataset.date);
+});
+// 本週完成率只算到今天為止；今天還沒做的先不算，不然一早打開就會看到數字往下掉
 function updateWeeklyCompletionRate() {
-  const start = getWeekStart(new Date());
-  let total = 0;
-  let completed = 0;
-  for (let offset = 0; offset < 7; offset += 1) {
-    const date = new Date(start);
-    date.setDate(start.getDate() + offset);
-    const key = dateKey(date);
+  const start = dateKey(getWeekStart(new Date()));
+  const today = currentDateKey();
+  let due = 0;
+  let done = 0;
+  let waiting = 0;
+  for (let key = start; key <= today; key = shiftKey(key, 1)) {
     habitsDueOn(key).forEach((habit) => {
-      total += 1;
-      if (isHabitCompletedOn(habit, key)) completed += 1;
+      if (isHabitCompletedOn(habit, key)) {
+        due += 1;
+        done += 1;
+      } else if (key === today) waiting += 1;
+      else due += 1;
     });
   }
-  const rate = total ? Math.round((completed / total) * 100) : 0;
+  const rate = due ? Math.round((done / due) * 100) : 0;
   setCount(document.getElementById("weekly-completion-rate").firstChild, rate);
   const progress = document.getElementById("weekly-completion-progress");
   progress.style.width = `${rate}%`;
   progress.setAttribute("aria-valuenow", String(rate));
-  document.getElementById("weekly-completion-foot").textContent = total ? `${completed} / ${total} 個習慣已完成` : "本週還沒有安排習慣";
-  updateWeeklyProgressNote(start);
+  document.getElementById("weekly-completion-foot").textContent = due ? `到目前完成 ${done}/${due} 次` : waiting ? "從今天的習慣開始" : "本週還沒有要做的習慣";
+  updateWeeklyProgressNote({ due, done, waiting });
   renderWeeklyProgress();
 }
-// 「本週進度」下面那句話跟著實際進度換：只算到今天為止該做的
-function updateWeeklyProgressNote(start) {
+// 「本週進度」下面那句話跟著實際進度換
+function updateWeeklyProgressNote({ due, done, waiting }) {
   const note = document.getElementById("weekly-progress-note");
   if (!note) return;
-  const today = currentDateKey();
-  let due = 0;
-  let done = 0;
-  for (let offset = 0; offset < 7; offset += 1) {
-    const date = new Date(start);
-    date.setDate(start.getDate() + offset);
-    const key = dateKey(date);
-    if (key > today) break;
-    habitsDueOn(key).forEach((habit) => {
-      due += 1;
-      if (isHabitCompletedOn(habit, key)) done += 1;
-    });
-  }
   const rate = due ? done / due : 0;
   let text;
   if (!appData.habits.length) text = "新增第一個習慣後，這裡會顯示每天的完成比例。";
-  else if (!due) text = "這週到今天還沒有要做的習慣。";
+  else if (!due && !waiting) text = "這週到今天還沒有要做的習慣。";
+  else if (!due) text = "新的一週開始了，從今天的第一個習慣做起。";
   else if (rate >= 0.8) text = "保持穩定，你做得很棒！";
   else if (rate >= 0.5) text = "進度不錯，再加把勁！";
-  else if (done > 0) text = "慢慢來，每完成一次都算數。";
-  else if (dateKey(start) === today) text = "新的一週開始了，從今天的第一個習慣做起。";
+  else if (done > 0) text = "慢慢來，漏掉的點那一天就能補打卡。";
   else text = "這週還沒有完成紀錄，今天就開始吧。";
   note.textContent = text;
 }
@@ -3942,6 +3987,7 @@ function applyLanguage() {
     flushPersist().catch(() => {}).finally(() => window.location.reload());
   }
 }
+const syncSettingSegments = ["setting-theme", "setting-week-start", "setting-language"].map((id) => segmentSelect(document.getElementById(id)));
 function openSettings() {
   document.getElementById("setting-notifications").checked = settings.notifications;
   document.getElementById("setting-notifications-hint").textContent = reminderHint();
@@ -3950,6 +3996,7 @@ function openSettings() {
   document.getElementById("setting-theme").value = settings.theme;
   document.getElementById("setting-week-start").value = settings.weekStart;
   document.getElementById("setting-language").value = settings.language === "en" ? "en" : "zh";
+  syncSettingSegments.forEach((sync) => sync());
   document.getElementById("setting-private").checked = settings.private;
   document.getElementById("setting-social-alerts").checked = Boolean(settings.socialAlerts) && browserNotificationsAllowed();
   document.getElementById("setting-social-alerts").closest(".setting-row").querySelector("span").textContent = socialAlertsHint();
@@ -5799,6 +5846,7 @@ function completedDaysSince(habit, since) {
 function queueGroupSync(habit) {
   if (!habit?.groupId || !supabaseEnabled || !supabaseUser) return;
   updateOwnGroupProgress(habit);
+  updateOpenGroupDetail(habit);
   clearTimeout(groupSyncTimers.get(habit.groupId));
   groupSyncTimers.set(habit.groupId, setTimeout(() => syncGroupCheckins(habit), 400));
 }
@@ -5812,6 +5860,21 @@ function updateOwnGroupProgress(habit) {
   me.done_today = done;
   group.done_today = Math.max(0, (Number(group.done_today) || 0) + (done ? 1 : -1));
   renderGroupSide();
+}
+// 共同習慣的視窗正開著：成員清單、最近打卡裡自己的今天也馬上跟著變
+function updateOpenGroupDetail(habit) {
+  const data = groupModalState.data;
+  const me = data?.id === habit.groupId ? data.members?.find((member) => member.is_me) : null;
+  if (!me) return;
+  const today = currentDateKey();
+  const done = isHabitCompletedOn(habit, today);
+  const days = (me.days || []).map(String);
+  if (days.includes(today) === done) return;
+  me.days = done ? [today, ...days] : days.filter((day) => day !== today);
+  me.total = Math.max(0, (Number(me.total) || 0) + (done ? 1 : -1));
+  const others = (data.checkins || []).filter((checkin) => !(checkin.is_me && checkin.day === today));
+  data.checkins = done ? [{ day: today, is_me: true, name: me.name, handle: me.handle, color: me.color, avatar_path: me.avatar_path }, ...others] : others;
+  renderGroupModal();
 }
 async function syncGroupCheckins(habit) {
   if (!habit?.groupId || !supabaseUser) return false;
@@ -6037,7 +6100,7 @@ function renderGroupModal() {
   const myTodayDone = localHabit ? isHabitCompletedOn(localHabit, dateKey(new Date())) : true;
   const cheer = doneCount >= total ? "全員到齊，太厲害了 🎉" : !myTodayDone ? "你今天還沒打卡，一起完成吧！" : "幫還沒打卡的夥伴加油";
   const progress = scheduledToday
-    ? `<div class="group-today"><div class="group-today-text"><strong>今天 ${doneCount}/${total} 人完成</strong><span>${cheer}</span></div><div class="group-today-bar"><i style="width:${Math.min(100, Math.round((doneCount / total) * 100))}%"></i></div></div>`
+    ? `<div class="group-today"><div class="group-today-text"><strong>今天 ${doneCount}/${total} 人完成</strong><span>${cheer}</span></div>${myTodayDone ? "" : '<button class="primary-btn small-btn" type="button" data-group-action="checkin">打卡</button>'}<div class="group-today-bar"><i style="width:${Math.min(100, Math.round((doneCount / total) * 100))}%"></i></div></div>`
     : '<div class="group-today rest"><div class="group-today-text"><strong>今天是休息日</strong><span>這個習慣今天不用做</span></div></div>';
   const unit = template.frequencyType === "daily" ? "天" : "次";
   const memberRows = members.map((member) => {
@@ -6055,7 +6118,7 @@ function renderGroupModal() {
     byDay.get(checkin.day).push(checkin);
   });
   const dayRows = [...byDay.entries()].slice(0, 7).map(([day, items]) => {
-    const names = items.map((item) => (item.is_me ? "你" : item.name || item.handle || "夥伴"));
+    const names = items.map((item) => (item.is_me ? tr("你") : item.name || item.handle || "夥伴"));
     const avatars = items.slice(0, 4).map((item) => `<span class="avatar ${safeAvatarColor(item.color)}">${avatarFace(item, item.name || item.handle || "?")}</span>`).join("");
     return `<div class="group-day"><span class="group-day-label">${escapeHtml(dayLabel(day))}</span><span class="avatar-stack">${avatars}</span><span class="group-day-text">${escapeHtml(names.slice(0, 3).join("、"))}${names.length > 3 ? ` 等 ${names.length} 人` : ""} 完成</span></div>`;
   }).join("") || '<p class="modal-help">還沒有人打卡，當第一個吧！</p>';
@@ -6092,7 +6155,9 @@ groupBody.addEventListener("click", async (event) => {
   const data = groupModalState.data;
   if (!action || !data) return;
   const localHabit = appData.habits.find((habit) => habit.groupId === data.id);
-  if (action === "invite" && localHabit) {
+  if (action === "checkin" && localHabit) {
+    quickComplete(localHabit, currentDateKey());
+  } else if (action === "invite" && localHabit) {
     groupModal.classList.remove("open");
     groupModalState.groupId = null;
     openInviteShare(localHabit);
@@ -6410,7 +6475,8 @@ async function loadFeed() {
   feedState.loadingMore = false;
   if (error) {
     console.warn("無法載入社群動態：", error.message);
-    feedState.error = error.message;
+    // 已經有動態時留著舊的，不要因為一時沒網路就整頁換成錯誤訊息
+    if (!feedState.posts.length) feedState.error = error.message;
   } else {
     const fresh = Array.isArray(data) ? data : [];
     const oldest = fresh[fresh.length - 1];
@@ -6422,7 +6488,79 @@ async function loadFeed() {
   }
   renderFeed();
   updateFeedMore();
+  return !error;
 }
+// 離開一分鐘以上再回來：動態和夥伴的進度自動更新。正在往下看的話先不動，免得貼文突然跳走
+let hiddenSince = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    hiddenSince = Date.now();
+    return;
+  }
+  if (!supabaseUser || !hiddenSince || Date.now() - hiddenSince < 60000) return;
+  loadGroups();
+  if (currentViewId !== "community" || window.scrollY < 200) loadFeed();
+});
+// 手機在社群頁最上面往下拉，放手就更新
+const PULL_REFRESH_DISTANCE = 64;
+const communityView = document.getElementById("community");
+const pullRefresh = document.createElement("div");
+pullRefresh.className = "pull-refresh";
+pullRefresh.setAttribute("aria-hidden", "true");
+pullRefresh.innerHTML = '<svg class="icon-svg" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.5 3v4.5H16"/></svg>';
+communityView.prepend(pullRefresh);
+let pull = null;
+let pullLoading = false;
+function setPull(distance) {
+  pullRefresh.style.height = `${distance}px`;
+  pullRefresh.style.setProperty("--pull", String(Math.min(1, distance / PULL_REFRESH_DISTANCE)));
+}
+async function refreshCommunity() {
+  if (pullLoading) return;
+  pullLoading = true;
+  pullRefresh.classList.add("loading");
+  setPull(52);
+  const [ok] = await Promise.all([loadFeed(), loadSocialState(), loadGroups(), loadNotifications(), new Promise((resolve) => setTimeout(resolve, 500))]).catch(() => [false]);
+  pullLoading = false;
+  pullRefresh.classList.remove("loading");
+  setPull(0);
+  if (ok === false) showToast("動態更新失敗，請檢查網路後再試一次。", "error");
+}
+communityView.addEventListener("touchstart", (event) => {
+  pull = null;
+  if (pullLoading || !supabaseUser || event.touches.length !== 1 || window.scrollY > 0) return;
+  if (event.target.closest("input,textarea")) return;
+  pull = { x: event.touches[0].clientX, y: event.touches[0].clientY, active: false, distance: 0 };
+}, { passive: true });
+communityView.addEventListener("touchmove", (event) => {
+  if (!pull) return;
+  const dx = event.touches[0].clientX - pull.x;
+  const dy = event.touches[0].clientY - pull.y;
+  if (!pull.active) {
+    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+    if (dy <= Math.abs(dx) || event.touches.length !== 1 || window.scrollY > 0) {
+      pull = null;
+      return;
+    }
+    pull.active = true;
+    pullRefresh.classList.add("pulling");
+  }
+  if (event.cancelable) event.preventDefault();
+  // 越拉越緊
+  pull.distance = Math.min(96, Math.max(0, dy) * 0.5);
+  setPull(pull.distance);
+}, { passive: false });
+const endPull = (event) => {
+  const distance = pull?.active ? pull.distance : 0;
+  const active = Boolean(pull?.active);
+  pull = null;
+  if (!active) return;
+  pullRefresh.classList.remove("pulling");
+  if (event.type === "touchend" && distance >= PULL_REFRESH_DISTANCE) refreshCommunity();
+  else setPull(0);
+};
+communityView.addEventListener("touchend", endPull);
+communityView.addEventListener("touchcancel", endPull);
 let feedMorePromise = null;
 function loadMoreFeed() {
   if (feedMorePromise) return feedMorePromise;
