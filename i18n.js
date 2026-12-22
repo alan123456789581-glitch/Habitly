@@ -421,6 +421,11 @@
     "還沒有人打卡，當第一個吧！": "No one has checked in yet — be the first!",
     "邀請朋友一起養成": "Invite friends to join",
     "追蹤": "Follow",
+    "改了就會自動儲存。": "Changes are saved automatically.",
+    "檢舉貼文": "Report post",
+    "已改成私人帳號，只有粉絲看得到你的貼文和習慣": "Your account is now private. Only followers can see your posts and habits",
+    "已改成公開帳號，所有人都看得到你的貼文和習慣": "Your account is now public. Everyone can see your posts and habits",
+    "你們會看不到彼此的貼文和個人頁，也會取消追蹤。對方不會收到通知。": "You won't see each other's posts or profiles, and any follows will be removed. They won't be notified.",
     "刪除帳號": "Delete account",
     "刪除後無法復原，以下資料都會永久刪除：": "This can't be undone. The following will be permanently deleted:",
     "個人檔案、習慣和打卡紀錄": "Your profile, habits and check-ins",
@@ -910,6 +915,8 @@
     [/^查看全部 (\d+) 人$/, (_, n) => `See all ${n}`],
     [/^已加入「(.+)」，今天就從這裡開始！$/, (_, name) => `Added "${translateCore(name)}" — start today!`],
     [/^輸入你的使用者 ID「(.+)」確認$/, (_, h) => `Type your user ID "${h}" to confirm`],
+    [/^封鎖 @(\S+)$/, (_, h) => `Block @${h}`],
+    [/^要封鎖 @(\S+) 嗎？$/, (_, h) => `Block @${h}?`],
     [/^也在養成「(.+)」$/, (_, name) => `Also building "${name}"`],
     [/^和你一起養成 (\d+) 個習慣$/, (_, n) => `Building ${plural(n, "habit")} with you`],
     [/^找不到「(.+)」，換個 ID 或暱稱試試。$/, (_, q) => `No one found for "${q}". Try another ID or name.`],
@@ -919,7 +926,7 @@
     [/^要把 @(\S+) 從你的粉絲移除嗎？$/, (_, h) => `Remove @${h} from your followers?`],
     [/^(\d+) 人一起養成$/, (_, n) => `${plural(n, "person", "people")} building this together`],
     [/^今天 (\d+)\/(\d+) 人?完成$/, (_, a, b) => `Today ${a}/${b} done`],
-    [/^你和 (.+?)(?: 等 (\d+) 人)?$/, (_, names, total) => (total ? `You, ${names.replace(/、/g, ", ")} and others (${total} people)` : `You and ${names.replace(/、/g, ", ")}`)],
+    [/^你和 ([^·]+?)(?: 等 (\d+) 人)?$/, (_, names, total) => (total ? `You, ${names.replace(/、/g, ", ")} and others (${total} people)` : `You and ${names.replace(/、/g, ", ")}`)],
     // 登入、帳號與安全
     [/^你剛剛用 (.+?) 登入，但它還沒連結到任何 Habitly 帳號。確認原本帳號的密碼後，.+$/, (_, label) => {
       const name = label === "第三方帳號" ? "that login" : label;

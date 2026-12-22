@@ -68,6 +68,12 @@ function setCount(node, value) {
 }
 // iOS Safari 要有 touchstart 監聽，按鈕的 :active 按壓效果才會出現
 document.addEventListener("touchstart", () => {}, { passive: true });
+// 不讓頁面放大縮小：iPhone 的 Safari 會忽略 viewport 的 user-scalable，要擋兩指縮放的手勢事件；
+// 電腦觸控板兩指縮放和 Ctrl＋滾輪會變成帶 ctrlKey 的 wheel 事件
+["gesturestart", "gesturechange"].forEach((type) => document.addEventListener(type, (event) => event.preventDefault(), { passive: false }));
+document.addEventListener("wheel", (event) => {
+  if (event.ctrlKey) event.preventDefault();
+}, { passive: false });
 
 // 提示訊息：取代大部分的 alert，不會擋住操作；tone 是 success / error / info
 const toastRegion = document.createElement("div");
@@ -3554,7 +3560,11 @@ function renderHabitViews() {
       ? '<div class="empty-state compact today-empty"><span>今天沒有要做的習慣，好好休息吧。</span></div>'
       : starterHtml();
   }
-  document.getElementById("today-habit-count").textContent = todayHabits.length;
+  const todayDone = todayHabits.filter((habit) => isHabitCompletedOn(habit, today)).length;
+  const todayCount = document.getElementById("today-habit-count");
+  todayCount.textContent = `${todayDone}/${todayHabits.length}`;
+  todayCount.hidden = !todayHabits.length;
+  todayCount.classList.toggle("all-done", todayDone > 0 && todayDone === todayHabits.length);
   renderHabitLibrary();
   updateWeeklyCompletionRate();
 }
@@ -3612,40 +3622,73 @@ document.getElementById("close-settings-modal").addEventListener("click", () => 
 document.getElementById("setting-sounds").addEventListener("change", (event) => {
   if (event.target.checked) playCompleteSound(true);
 });
-document.getElementById("save-settings").addEventListener("click", () => {
-  const wasReminding = settings.notifications;
-  settings.notifications = document.getElementById("setting-notifications").checked;
-  settings.sounds = document.getElementById("setting-sounds").checked;
-  settings.theme = document.getElementById("setting-theme").value;
-  settings.weekStart = document.getElementById("setting-week-start").value;
-  settings.language = document.getElementById("setting-language").value === "en" ? "en" : "zh";
-  settings.private = document.getElementById("setting-private").checked;
-  settings.socialAlerts = document.getElementById("setting-social-alerts").checked;
-  // 社群通知和習慣提醒都用瀏覽器通知；沒有允許的話，提醒改成只在 App 畫面上顯示
-  const fallbackText = settings.socialAlerts ? "App 內的通知列表仍然可以使用。" : "習慣提醒只會顯示在 App 畫面上。";
-  if ((settings.socialAlerts || settings.notifications) && "Notification" in window && Notification.permission === "default") {
-    Notification.requestPermission().then((permission) => {
-      if (permission !== "granted") showToast(`瀏覽器沒有允許通知，${fallbackText}`);
-      else setupReminderPush();
-    });
-  } else if ((settings.socialAlerts || (settings.notifications && !wasReminding)) && !browserNotificationsAllowed()) {
+// 設定一改就儲存並生效，不用再按「儲存」
+// 開啟通知時才需要瀏覽器的權限：習慣提醒沒有權限還能在 App 畫面上顯示，社群通知沒有權限就等於沒開，開關退回去
+async function askNotificationPermission(kind) {
+  const social = kind === "social";
+  const fallbackText = social ? "App 內的通知列表仍然可以使用。" : "習慣提醒只會顯示在 App 畫面上。";
+  let allowed = browserNotificationsAllowed();
+  if (!allowed && "Notification" in window && Notification.permission === "default") {
+    allowed = await Notification.requestPermission() === "granted";
+    if (!allowed) showToast(`瀏覽器沒有允許通知，${fallbackText}`);
+  } else if (!allowed) {
     showToast(`這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。${fallbackText}`);
-  } else {
-    setupReminderPush();
   }
+  return allowed;
+}
+function saveSettings() {
   appData.settings = { ...appData.settings, ...settings };
   safeSetItem("habitly-settings", JSON.stringify(settings));
   persistCurrentData();
-  applyTheme({ animate: true });
-  applyWeekStart();
-  applyLanguage();
-  renderHabitViews();
-  renderHabitDetails();
-  renderCalendar();
-  checkHabitReminders();
-  settingsModal.classList.remove("open");
-  showToast("已儲存設定", "success");
-});
+}
+const settingHandlers = {
+  "setting-notifications": async (input) => {
+    settings.notifications = input.checked;
+    saveSettings();
+    if (input.checked) await askNotificationPermission("habit");
+    document.getElementById("setting-notifications-hint").textContent = reminderHint();
+    setupReminderPush();
+    checkHabitReminders();
+  },
+  "setting-sounds": (input) => {
+    settings.sounds = input.checked;
+    saveSettings();
+  },
+  "setting-theme": (input) => {
+    settings.theme = input.value;
+    saveSettings();
+    applyTheme({ animate: true });
+  },
+  "setting-week-start": (input) => {
+    settings.weekStart = input.value;
+    saveSettings();
+    applyWeekStart();
+    renderHabitViews();
+    renderHabitDetails();
+    renderCalendar();
+  },
+  "setting-language": (input) => {
+    settings.language = input.value === "en" ? "en" : "zh";
+    saveSettings();
+    applyLanguage();
+    renderHabitViews();
+    renderHabitDetails();
+    renderCalendar();
+  },
+  "setting-private": (input) => {
+    settings.private = input.checked;
+    saveSettings();
+    showToast(input.checked ? "已改成私人帳號，只有粉絲看得到你的貼文和習慣" : "已改成公開帳號，所有人都看得到你的貼文和習慣", "success");
+  },
+  "setting-social-alerts": async (input) => {
+    const wanted = input.checked;
+    settings.socialAlerts = wanted && await askNotificationPermission("social");
+    input.checked = settings.socialAlerts;
+    saveSettings();
+    if (settings.socialAlerts) setupReminderPush();
+  }
+};
+settingsModal.addEventListener("change", (event) => settingHandlers[event.target.id]?.(event.target));
 document.getElementById("reset-account").addEventListener("click", () => {
   if (!window.confirm("確定要清除所有習慣、日程與打卡紀錄（包含照片和影片）嗎？粉絲和追蹤名單不會被刪除。")) return;
   removeAllCheckinMedia();
@@ -5692,9 +5735,7 @@ function hasHabitNamed(name) {
 function renderPostHtml(post) {
   const name = post.name || post.handle || "使用者";
   const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
-  const menu = post.is_mine
-    ? `<button class="edit-post" type="button" data-post-id="${escapeHtml(post.id)}" title="編輯貼文">編輯</button><button class="delete-post" data-post-id="${escapeHtml(post.id)}" title="刪除貼文">刪除</button>`
-    : `<button class="report-btn" type="button" data-report-kind="post" data-report-id="${escapeHtml(post.id)}" data-report-handle="${escapeHtml(post.handle || "")}" title="檢舉或封鎖">檢舉</button>`;
+  const menu = supabaseEnabled ? `<button class="post-more" type="button" data-post-id="${escapeHtml(post.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="更多選項" title="更多選項">⋯</button>` : "";
   const habit = post.habit && post.habit.name ? post.habit : null;
   let habitCard = "";
   if (habit) {
@@ -6204,10 +6245,14 @@ feedList.addEventListener("click", async (event) => {
     }
     return;
   }
-  const editButton = event.target.closest(".edit-post[data-post-id], .edit-comment[data-comment-id]");
+  const moreButton = event.target.closest(".post-more[data-post-id]");
+  if (moreButton) {
+    openPostMenu(moreButton);
+    return;
+  }
+  const editButton = event.target.closest(".edit-comment[data-comment-id]");
   if (editButton) {
-    if (editButton.classList.contains("edit-post")) startEdit("post", editButton.dataset.postId, editButton.dataset.postId);
-    else startEdit("comment", editButton.dataset.commentId, editButton.dataset.postId);
+    startEdit("comment", editButton.dataset.commentId, editButton.dataset.postId);
     return;
   }
   if (event.target.closest(".edit-cancel")) {
@@ -6280,32 +6325,106 @@ feedList.addEventListener("click", async (event) => {
     }
     return;
   }
-  const deleteButton = event.target.closest(".delete-post[data-post-id]");
-  if (deleteButton) {
-    if (!window.confirm("確定要刪除這則貼文嗎？")) return;
-    const { data, error } = await supabaseClient.from("habitly_posts").delete().eq("id", deleteButton.dataset.postId).eq("user_id", supabaseUser.id).select("id");
-    if (error || !data?.length) {
-      showToast(`刪除失敗：${error?.message || "沒有刪除權限，請確認已在 Supabase 執行最新的 SQL。"}`, "error");
-      return;
-    }
-    const postId = deleteButton.dataset.postId;
-    const removed = feedState.posts.find((item) => item.id === postId);
-    if (removed?.image_path) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([removed.image_path]);
-    feedState.posts = feedState.posts.filter((item) => item.id !== postId);
-    // 貼文先淡出、高度收起來，下面的貼文順順地往上補；只拿掉這一則，其他貼文和照片不用重畫
-    const article = feedList.querySelector(`.post[data-post="${CSS.escape(postId)}"]`);
-    invalidateFeedHtml();
-    const collapse = article ? collapseElement(article) : null;
-    if (collapse) await collapse.finished.catch(() => {});
-    if (article?.isConnected && feedState.posts.length) {
-      article.remove();
-      renderOverviewFeed();
-    } else {
-      renderFeed();
-    }
-    showToast("已刪除貼文", "success");
+});
+async function deletePost(postId) {
+  if (!window.confirm("確定要刪除這則貼文嗎？")) return;
+  const { data, error } = await supabaseClient.from("habitly_posts").delete().eq("id", postId).eq("user_id", supabaseUser.id).select("id");
+  if (error || !data?.length) {
+    showToast(`刪除失敗：${error?.message || "沒有刪除權限，請確認已在 Supabase 執行最新的 SQL。"}`, "error");
+    return;
+  }
+  const removed = feedState.posts.find((item) => item.id === postId);
+  if (removed?.image_path) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([removed.image_path]);
+  feedState.posts = feedState.posts.filter((item) => item.id !== postId);
+  // 貼文先淡出、高度收起來，下面的貼文順順地往上補；只拿掉這一則，其他貼文和照片不用重畫
+  const article = feedList.querySelector(`.post[data-post="${CSS.escape(postId)}"]`);
+  invalidateFeedHtml();
+  const collapse = article ? collapseElement(article) : null;
+  if (collapse) await collapse.finished.catch(() => {});
+  if (article?.isConnected && feedState.posts.length) {
+    article.remove();
+    renderOverviewFeed();
+  } else {
+    renderFeed();
+  }
+  showToast("已刪除貼文", "success");
+}
+// 貼文右上角「⋯」的選單：自己的貼文可以編輯、刪除；別人的可以檢舉、封鎖
+// 選單放在 body 裡（不在動態列表裡），動態重新整理時不會被一起換掉
+const postMenu = document.createElement("div");
+postMenu.className = "post-menu";
+postMenu.setAttribute("role", "menu");
+postMenu.hidden = true;
+document.body.appendChild(postMenu);
+const postMenuState = { postId: "", button: null };
+function openPostMenu(button) {
+  if (!postMenu.hidden && postMenuState.button === button) {
+    closePostMenu();
+    return;
+  }
+  closePostMenu();
+  const post = feedState.posts.find((item) => item.id === button.dataset.postId);
+  if (!post) return;
+  const handle = cleanHandle(post.handle);
+  const items = post.is_mine
+    ? [["edit", "編輯貼文"], ["delete", "刪除貼文", true]]
+    : [["report", "檢舉貼文", true], ...(handle ? [["block", `封鎖 @${handle}`, true]] : [])];
+  postMenu.innerHTML = items.map(([action, label, danger]) => `<button type="button" role="menuitem" tabindex="-1" class="${danger ? "danger" : ""}" data-post-action="${action}">${escapeHtml(label)}</button>`).join("");
+  Object.assign(postMenuState, { postId: post.id, button });
+  postMenu.hidden = false;
+  // 靠齊按鈕右邊；下面放不下就往上開
+  const rect = button.getBoundingClientRect();
+  const height = postMenu.offsetHeight;
+  const up = rect.bottom + height + 12 > window.innerHeight && rect.top - height - 6 > 0;
+  postMenu.style.top = `${up ? rect.top - height - 6 : rect.bottom + 6}px`;
+  postMenu.style.left = `${Math.max(8, Math.min(rect.right, document.documentElement.clientWidth - 8) - postMenu.offsetWidth)}px`;
+  postMenu.classList.toggle("up", up);
+  button.setAttribute("aria-expanded", "true");
+  postMenu.querySelector("button").focus({ preventScroll: true });
+}
+function closePostMenu({ refocus = false } = {}) {
+  if (postMenu.hidden) return;
+  postMenu.hidden = true;
+  const { button } = postMenuState;
+  button?.setAttribute("aria-expanded", "false");
+  if (refocus && button?.isConnected) button.focus({ preventScroll: true });
+  Object.assign(postMenuState, { postId: "", button: null });
+}
+postMenu.addEventListener("click", async (event) => {
+  const item = event.target.closest("[data-post-action]");
+  if (!item) return;
+  const post = feedState.posts.find((entry) => entry.id === postMenuState.postId);
+  closePostMenu();
+  if (!post) return;
+  const action = item.dataset.postAction;
+  if (action === "edit") startEdit("post", post.id, post.id);
+  else if (action === "delete") deletePost(post.id);
+  else if (action === "report") openReportModal({ kind: "post", id: post.id, handle: post.handle });
+  else if (action === "block") {
+    const handle = cleanHandle(post.handle);
+    if (!window.confirm(`要封鎖 @${handle} 嗎？\n你們會看不到彼此的貼文和個人頁，也會取消追蹤。對方不會收到通知。`)) return;
+    if (await blockUser(handle)) showToast("已封鎖這個人", "success");
   }
 });
+postMenu.addEventListener("keydown", (event) => {
+  const items = [...postMenu.querySelectorAll("button")];
+  const index = items.indexOf(document.activeElement);
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closePostMenu({ refocus: true });
+  } else if (event.key === "Tab") {
+    closePostMenu({ refocus: true });
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+  }
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!postMenu.hidden && !postMenu.contains(event.target) && !postMenuState.button?.contains(event.target)) closePostMenu();
+}, true);
+window.addEventListener("scroll", () => closePostMenu(), { passive: true });
+window.addEventListener("resize", () => closePostMenu());
 // 檢舉與封鎖：貼文、留言、個人頁都打開同一個視窗
 // 檢舉送到資料庫（只有管理者看得到），送出後那則內容就不再顯示給自己；勾選封鎖時一起封鎖作者
 const reportModal = document.getElementById("report-modal");
@@ -6557,3 +6676,70 @@ document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
   modal.prepend(header);
   modal.addEventListener("scroll", () => modal.classList.toggle("scrolled", modal.scrollTop > 4), { passive: true });
 });
+
+// ───────────── 手機的底部視窗 ─────────────
+// 窄螢幕的視窗貼在底部（樣式在 styles.css）：從標題列、或內容捲到最上面時往下滑，就能關閉
+const sheetLayout = window.matchMedia("(max-width:620px)");
+const SHEET_CLOSE_DISTANCE = 110;
+document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
+  const backdrop = modal.closest(".modal-backdrop");
+  // 寫心得的視窗不能滑掉，避免弄丟還沒儲存的筆記（和點背景不關閉一致）
+  if (backdrop.id === "reflection-modal") return;
+  let drag = null;
+  modal.addEventListener("touchstart", (event) => {
+    drag = null;
+    if (!sheetLayout.matches || event.touches.length !== 1) return;
+    const target = event.target instanceof Element ? event.target : modal;
+    const inHeader = Boolean(target.closest(".modal-header"));
+    if (!inHeader) {
+      if (target.closest("input,textarea,select")) return;
+      for (let node = target; node && node !== backdrop; node = node.parentElement) if (node.scrollTop > 0) return;
+    }
+    const touch = event.touches[0];
+    drag = { x: touch.clientX, y: touch.clientY, time: event.timeStamp, active: false, distance: 0 };
+  }, { passive: true });
+  modal.addEventListener("touchmove", (event) => {
+    if (!drag) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - drag.x;
+    const dy = touch.clientY - drag.y;
+    if (!drag.active) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      // 往上捲或左右滑：交還給瀏覽器
+      if (dy <= Math.abs(dx) || event.touches.length !== 1) {
+        drag = null;
+        return;
+      }
+      drag.active = true;
+      modal.classList.add("dragging");
+    }
+    if (event.cancelable) event.preventDefault();
+    drag.distance = Math.max(0, dy);
+    modal.style.transform = `translateY(${drag.distance}px)`;
+  }, { passive: false });
+  const finish = (event) => {
+    if (!drag?.active) {
+      drag = null;
+      return;
+    }
+    const speed = drag.distance / Math.max(1, event.timeStamp - drag.time);
+    const close = event.type === "touchend" && (drag.distance > SHEET_CLOSE_DISTANCE || (drag.distance > 40 && speed > 0.6));
+    drag = null;
+    modal.classList.remove("dragging");
+    // 拿掉位移：沒關的話彈回原位，關掉的話從放手的位置繼續往下收
+    if (close) modal.querySelector(".close-modal")?.click();
+    modal.style.transform = "";
+  };
+  modal.addEventListener("touchend", finish);
+  modal.addEventListener("touchcancel", finish);
+});
+// 手機鍵盤打開時，把底部視窗往上推到鍵盤上面，輸入框和按鈕才不會被蓋住
+if (window.visualViewport) {
+  const syncKeyboardInset = () => {
+    const view = window.visualViewport;
+    const inset = view.scale > 1.01 ? 0 : Math.max(0, window.innerHeight - view.height - view.offsetTop);
+    document.documentElement.style.setProperty("--keyboard-inset", `${inset > 80 ? Math.round(inset) : 0}px`);
+  };
+  window.visualViewport.addEventListener("resize", syncKeyboardInset);
+  window.visualViewport.addEventListener("scroll", syncKeyboardInset);
+}
