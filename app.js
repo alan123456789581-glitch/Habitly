@@ -5288,9 +5288,13 @@ function renderUserProfile() {
   userBody.innerHTML = `${head}<h3 class="group-section-title">${isMe ? "我的共同習慣" : "一起養成中"}</h3><div class="group-members">${groups || `<p class="modal-help">${emptyGroups}</p>`}</div><h3 class="group-section-title">${isMe ? "我的貼文" : "動態"}</h3><div class="group-posts" id="user-posts">${posts || `<p class="modal-help">${emptyPosts}</p>`}</div>${userPostsFooterHtml(data)}`;
   observeUserPostsMore();
 }
+// 貼文的一行摘要：直接用貼文內容。附上習慣不代表已經完成（可能只是邀請別人一起養成），所以不能寫「完成了」
+function postSummary(post) {
+  return post.body?.trim() || (post.habit?.name ? `正在養成「${post.habit.name}」` : post.image_path ? "分享了一張照片" : "");
+}
 function profilePostHtml(post) {
   const imageUrl = postImageUrl(post.image_path);
-  const summary = post.body || (post.habit?.name ? `完成了「${post.habit.name}」` : post.image_path ? "分享了一張照片" : "");
+  const summary = postSummary(post);
   return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="group-post-main"><span>${escapeHtml(summary)}</span><small class="post-stats"><span>${formatRelativeTime(post.created_at)}</span><span>${uiIcon("heart")} ${Number(post.like_count) || 0}</span><span>${uiIcon("comment")} ${Number(post.comment_count) || 0}</span></small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
 }
 function userPostsFooterHtml(data) {
@@ -6256,7 +6260,7 @@ function renderOverviewFeed() {
     ? posts.map((post) => {
       const name = post.name || post.handle || "使用者";
       const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
-      const summary = post.habit?.name ? `完成了「${post.habit.name}」` : (post.body || (post.image_path ? "分享了一張照片" : ""));
+      const summary = postSummary(post);
       return `<button class="overview-post" type="button" data-view-target="community"><span class="avatar ${color}">${avatarFace(post, name)}</span><span class="overview-post-text"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(summary)}</span></span><small>${formatRelativeTime(post.created_at)}</small></button>`;
     }).join("")
     : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';

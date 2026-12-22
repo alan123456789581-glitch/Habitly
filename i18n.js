@@ -922,7 +922,7 @@
     [/^@(\S*) 邀請你成為好友$/, (_, handle) => `@${handle} sent you a friend request`],
     [/^留言：「(.*)」$/, (_, text) => `commented: "${text}"`],
     [/^加入了你的習慣「(.+)」，一起養成$/, (_, name) => `joined your habit "${name}"`],
-    [/^完成了「(.+)」$/, (_, name) => `completed "${name}"`],
+    [/^正在養成「(.+)」$/, (_, name) => `Building "${name}"`],
     [/^今天完成了「(.+)」！$/, (_, name) => `Completed "${name}" today!`],
     [/^我正在養成「(.+)」，一起來吧！$/, (_, name) => `I'm building "${name}" — join me!`],
     [/^已把你的「(.+)」接上共同習慣，和大家一起養成！$/, (_, name) => `Linked your "${name}" to the shared habit — building it together!`],
