@@ -2759,7 +2759,7 @@ document.querySelectorAll(".color-choice").forEach((choice) => {
     popElement(choice, 1.15);
   });
 });
-// 上傳大頭貼：裁成正中間的正方形、縮到 400px，換掉或恢復預設時把舊照片刪掉
+// 上傳大頭貼：選好範圍後裁成正方形、縮到 400px，換掉或恢復預設時把舊照片刪掉
 const avatarPhotoInput = document.getElementById("avatar-photo-input");
 const pickAvatarPhoto = document.getElementById("pick-avatar-photo");
 const resetAvatarPhoto = document.getElementById("reset-avatar-photo");
@@ -2773,31 +2773,154 @@ function updateAvatarPhotoControls(message = "") {
   resetAvatarPhoto.disabled = avatarPhotoBusy;
   avatarPhotoHint.textContent = message || (hasPhoto ? "沒有照片時，會用下面的顏色加暱稱第一個字" : "可以用自己的照片，或選下面的顏色");
 }
-async function squareAvatarBlob(file, size = 400) {
-  const sourceUrl = URL.createObjectURL(file);
-  try {
-    const image = await new Promise((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error("無法讀取這張照片，請換一張 JPG 或 PNG。"));
-      element.src = sourceUrl;
-    });
-    const side = Math.min(image.naturalWidth, image.naturalHeight);
-    const output = Math.max(1, Math.min(size, side));
-    const canvas = document.createElement("canvas");
-    canvas.width = output;
-    canvas.height = output;
-    const context = canvas.getContext("2d");
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, output, output);
-    context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, output, output);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
-    if (!blob) throw new Error("照片處理失敗，請再試一次。");
-    return blob;
-  } finally {
-    URL.revokeObjectURL(sourceUrl);
-  }
+// ── 裁切大頭貼：拖曳移動、滑桿／滾輪／兩指縮放，圓框裡就是大頭貼 ──
+const avatarCropModal = document.getElementById("avatar-crop-modal");
+const avatarCropStage = document.getElementById("avatar-crop-stage");
+const avatarCropFrame = document.getElementById("avatar-crop-frame");
+const avatarCropImage = document.getElementById("avatar-crop-image");
+const avatarCropZoom = document.getElementById("avatar-crop-zoom");
+const saveAvatarCrop = document.getElementById("save-avatar-crop");
+const AVATAR_SIZE = 400;
+// cx、cy：圓框中心對到照片的哪一點（照片像素）；zoom：1 是剛好填滿圓框
+let avatarCrop = null;
+const cropPointers = new Map();
+function loadAvatarImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("無法讀取這張照片，請換一張 JPG 或 PNG。"));
+    image.src = url;
+  });
 }
+// 圓框涵蓋照片上多大的正方形（照片像素）
+function cropSide() {
+  return Math.min(avatarCrop.width, avatarCrop.height) / avatarCrop.zoom;
+}
+// 照片 1 像素在畫面上多大
+function cropScale() {
+  return avatarCropFrame.clientWidth / cropSide();
+}
+function renderAvatarCrop() {
+  if (!avatarCrop || !avatarCropFrame.clientWidth) return;
+  // 照片一定要蓋滿圓框，不會露出空白
+  const half = cropSide() / 2;
+  avatarCrop.cx = Math.min(avatarCrop.width - half, Math.max(half, avatarCrop.cx));
+  avatarCrop.cy = Math.min(avatarCrop.height - half, Math.max(half, avatarCrop.cy));
+  const scale = cropScale();
+  const center = avatarCropStage.clientWidth / 2;
+  avatarCropImage.style.width = `${avatarCrop.width * scale}px`;
+  avatarCropImage.style.height = `${avatarCrop.height * scale}px`;
+  avatarCropImage.style.transform = `translate(${center - avatarCrop.cx * scale}px, ${center - avatarCrop.cy * scale}px)`;
+  avatarCropZoom.value = String(avatarCrop.zoom);
+}
+function moveAvatarCrop(dx, dy) {
+  const scale = cropScale();
+  avatarCrop.cx -= dx / scale;
+  avatarCrop.cy -= dy / scale;
+  renderAvatarCrop();
+}
+// 以畫面上的某一點為中心縮放：那一點底下的照片位置不變（x、y 是離圓框中心的距離）
+function zoomAvatarCrop(zoom, x = 0, y = 0) {
+  const before = cropScale();
+  avatarCrop.zoom = Math.min(avatarCrop.maxZoom, Math.max(1, zoom));
+  const after = cropScale();
+  avatarCrop.cx += x / before - x / after;
+  avatarCrop.cy += y / before - y / after;
+  renderAvatarCrop();
+}
+function cropPoint(event) {
+  const rect = avatarCropStage.getBoundingClientRect();
+  return { x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 };
+}
+function closeAvatarCrop() {
+  avatarCropModal.classList.remove("open");
+  cropPointers.clear();
+  if (!avatarCrop) return;
+  URL.revokeObjectURL(avatarCrop.url);
+  avatarCrop = null;
+}
+async function openAvatarCrop(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = await loadAvatarImage(url);
+    const width = image.naturalWidth;
+    const height = image.naturalHeight;
+    if (!width || !height) throw new Error("無法讀取這張照片，請換一張 JPG 或 PNG。");
+    closeAvatarCrop();
+    // 最多放大 5 倍；小照片放太大會糊，至少保留 100 像素
+    const maxZoom = Math.min(5, Math.max(1, Math.min(width, height) / 100));
+    avatarCrop = { url, image, width, height, zoom: 1, maxZoom, cx: width / 2, cy: height / 2 };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+  avatarCropImage.src = url;
+  avatarCropZoom.max = String(avatarCrop.maxZoom);
+  avatarCropZoom.disabled = avatarCrop.maxZoom <= 1;
+  avatarCropModal.classList.add("open");
+  renderAvatarCrop();
+}
+async function avatarCropBlob() {
+  const side = cropSide();
+  const output = Math.max(1, Math.round(Math.min(AVATAR_SIZE, side)));
+  const canvas = document.createElement("canvas");
+  canvas.width = output;
+  canvas.height = output;
+  const context = canvas.getContext("2d");
+  context.imageSmoothingQuality = "high";
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, output, output);
+  context.drawImage(avatarCrop.image, avatarCrop.cx - side / 2, avatarCrop.cy - side / 2, side, side, 0, 0, output, output);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+  if (!blob) throw new Error("照片處理失敗，請再試一次。");
+  return blob;
+}
+avatarCropStage.addEventListener("pointerdown", (event) => {
+  if (!avatarCrop || avatarPhotoBusy || (event.pointerType === "mouse" && event.button !== 0)) return;
+  avatarCropStage.setPointerCapture(event.pointerId);
+  cropPointers.set(event.pointerId, cropPoint(event));
+});
+avatarCropStage.addEventListener("pointermove", (event) => {
+  const previous = cropPointers.get(event.pointerId);
+  if (!avatarCrop || avatarPhotoBusy || !previous) return;
+  const point = cropPoint(event);
+  const other = [...cropPointers].find(([id]) => id !== event.pointerId)?.[1];
+  cropPointers.set(event.pointerId, point);
+  if (!other) {
+    moveAvatarCrop(point.x - previous.x, point.y - previous.y);
+    return;
+  }
+  // 兩指：照片跟著兩指的中點移動，再依兩指距離縮放
+  moveAvatarCrop((point.x - previous.x) / 2, (point.y - previous.y) / 2);
+  const distance = Math.hypot(previous.x - other.x, previous.y - other.y);
+  if (distance > 0) zoomAvatarCrop(avatarCrop.zoom * (Math.hypot(point.x - other.x, point.y - other.y) / distance), (point.x + other.x) / 2, (point.y + other.y) / 2);
+});
+["pointerup", "pointercancel", "lostpointercapture"].forEach((type) => avatarCropStage.addEventListener(type, (event) => cropPointers.delete(event.pointerId)));
+avatarCropStage.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  if (!avatarCrop || avatarPhotoBusy) return;
+  const point = cropPoint(event);
+  // Firefox 的滾輪以「行」計算，換算成差不多的像素
+  const delta = event.deltaMode === 1 ? event.deltaY * 30 : event.deltaY;
+  zoomAvatarCrop(avatarCrop.zoom * Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.0015)), point.x, point.y);
+}, { passive: false });
+avatarCropStage.addEventListener("keydown", (event) => {
+  if (!avatarCrop || avatarPhotoBusy) return;
+  const step = event.shiftKey ? 30 : 8;
+  const moves = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+  if (moves[event.key]) moveAvatarCrop(...moves[event.key]);
+  else if (event.key === "+" || event.key === "=") zoomAvatarCrop(avatarCrop.zoom * 1.1);
+  else if (event.key === "-") zoomAvatarCrop(avatarCrop.zoom / 1.1);
+  else return;
+  event.preventDefault();
+});
+avatarCropZoom.addEventListener("input", () => {
+  if (avatarCrop && !avatarPhotoBusy) zoomAvatarCrop(Number(avatarCropZoom.value));
+});
+// 轉動手機、改變視窗大小時重新對齊
+new ResizeObserver(renderAvatarCrop).observe(avatarCropStage);
+document.getElementById("close-avatar-crop-modal").addEventListener("click", closeAvatarCrop);
+document.getElementById("cancel-avatar-crop").addEventListener("click", closeAvatarCrop);
 function removeAvatarFile(path) {
   if (!supabaseUser || !AVATAR_PATH_PATTERN.test(path || "") || !path.startsWith(`${supabaseUser.id}/`)) return;
   supabaseClient.storage.from(AVATAR_BUCKET).remove([path]).then(({ error }) => {
@@ -2840,22 +2963,34 @@ avatarPhotoInput.addEventListener("change", async () => {
     showToast("照片太大了（超過 20 MB），請換一張。", "error");
     return;
   }
+  try {
+    await openAvatarCrop(file);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+});
+saveAvatarCrop.addEventListener("click", async () => {
+  if (!avatarCrop || avatarPhotoBusy || !supabaseUser) return;
   avatarPhotoBusy = true;
+  setBusy(saveAvatarCrop, true);
   updateAvatarPhotoControls("上傳照片中…");
   try {
-    const blob = await squareAvatarBlob(file);
+    const blob = await avatarCropBlob();
     const path = `${supabaseUser.id}/avatar-${Date.now()}.jpg`;
     const { error } = await supabaseClient.storage.from(AVATAR_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
     if (error) throw new Error(`上傳失敗：${error.message}`);
     const previous = profile.avatar;
     setProfileAvatar(path);
     if (previous && previous !== path) removeAvatarFile(previous);
+    closeAvatarCrop();
     popElement(document.getElementById("profile-preview-avatar"), 1.08);
     showToast("已更新大頭貼", "success");
   } catch (error) {
+    // 裁切畫面留著，選好的範圍不會不見，可以直接再按一次
     showToast(error.message || "上傳失敗，請稍後再試。", "error");
   } finally {
     avatarPhotoBusy = false;
+    setBusy(saveAvatarCrop, false);
     updateAvatarPhotoControls();
   }
 });
@@ -6747,8 +6882,8 @@ function closeTopModal() {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && closeTopModal()) event.preventDefault();
 });
-// 寫心得的視窗不用點背景關閉，避免手滑弄丟還沒儲存的筆記
-document.querySelectorAll(".modal-backdrop:not(#reflection-modal)").forEach((backdrop) => {
+// 寫心得的視窗不用點背景關閉，避免手滑弄丟還沒儲存的筆記；裁切大頭貼時拖曳容易拖到視窗外，也一樣
+document.querySelectorAll(".modal-backdrop:not(#reflection-modal):not(#avatar-crop-modal)").forEach((backdrop) => {
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) closeTopModal();
   });
@@ -6804,7 +6939,7 @@ document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
     const target = event.target instanceof Element ? event.target : modal;
     const inHeader = Boolean(target.closest(".modal-header"));
     if (!inHeader) {
-      if (target.closest("input,textarea,select")) return;
+      if (target.closest("input,textarea,select,.avatar-crop-stage")) return;
       for (let node = target; node && node !== backdrop; node = node.parentElement) if (node.scrollTop > 0) return;
     }
     const touch = event.touches[0];
