@@ -1555,10 +1555,12 @@ function syncBackDepth() {
     history.pushState({ ...history.state, habitlyDepth: backDepth }, "");
   }
 }
-// 關掉一個視窗又馬上開另一個時，等都換好了再算
+// 多開一層要馬上記下來，手機比較慢時立刻按返回也不會離開 App；
+// 關掉的先等一下，可能馬上又開另一個視窗
 function queueBackSync() {
   clearTimeout(backSyncTimer);
-  backSyncTimer = setTimeout(syncBackDepth, 0);
+  if (wantedBackDepth() > backDepth) syncBackDepth();
+  else backSyncTimer = setTimeout(syncBackDepth, 0);
 }
 function goBackOneLayer() {
   if (postMenuState.button) closePostMenu();
