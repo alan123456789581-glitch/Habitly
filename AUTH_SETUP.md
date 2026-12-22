@@ -209,6 +209,21 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 通知文字要和 App 的 `notificationText` 一致，新增通知種類時兩邊都要改。
 - 改了雲端函式要重新部署（`verify_jwt` 要關，函式自己會檢查排程暗號）。要先跑 SQL 再部署。
 
+## 17. 每天自動備份（2026-12-22 已套用）
+
+遷移檔：`supabase-migration-2026-12-22-backup.sql`
+
+- Supabase 免費方案沒有內建備份，所以用排程 `habitly-daily-backup` 每天台灣時間 04:15 存一份快照到 `habitly_backup.snapshots`，保留 14 天。內容是帳號（`auth.users`、`identities`、`mfa_factors`）和所有 `habitly_` 資料表（`habitly_push_sent` 除外），之後新增的 `habitly_` 資料表會自動包含。
+- 快照裡有 Email、密碼雜湊和兩步驟驗證的金鑰，所以網站和 API 的角色（`anon`、`authenticated`、`service_role`）都讀不到，只能從 SQL Editor 用。不要把 `habitly_backup` 加進 API 的 Exposed schemas，也不要把內容貼到公開的地方。
+- 在 SQL Editor 還原：
+  1. 看有哪些備份：`select * from habitly_backup.list();`
+  2. 先試算缺了什麼（不會改資料）：`select * from habitly_backup.restore('備份時間');`
+  3. 確認後補回來：`select * from habitly_backup.restore('備份時間', p_apply => true);`，可以加 `p_table => 'habitly_posts'` 只補一張表，或 `p_user => '使用者 uuid'` 只補一個人。
+- 還原只補回「現在不見了」的資料，不會覆蓋還在的。沒指定範圍時，使用者自己刪掉的貼文、留言也會一起回來，所以盡量指定資料表或使用者。
+- 只補一個人時，別人在他貼文上的讚和留言要另外用 `p_table` 補。
+- 做大改動之前，可以先執行 `select habitly_backup.take();` 多存一份。
+- **還沒涵蓋：** 照片和影片的檔案；以及整個 Supabase 專案不見的情況，因為快照和資料放在同一個資料庫。這兩種要另外備份到 Supabase 外面。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**
