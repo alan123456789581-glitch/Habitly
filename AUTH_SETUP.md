@@ -234,6 +234,15 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 邀請存在 `habitly_notifications`（`type = 'invite'`、`group_id` 是哪個共同習慣），共同習慣刪掉時會一起刪。
 - 有開「社群通知」的人，App 關著也會收到邀請，點了會打開 `?join=`。推播文字在 `habitly-reminders/social.js`，改了要重新部署函式。
 
+## 19. 改密碼前確認目前密碼（2026-12-23 已套用）
+
+遷移檔：`supabase-migration-2026-12-23-has-password.sql`
+
+- 「編輯個人檔案 → 更改密碼」會先問資料庫函式 `habitly_has_password()` 這個帳號有沒有密碼。有密碼就一定要填目前密碼；只用 Google / Facebook 登入、沒設過密碼的帳號，畫面會寫「設定密碼」，不用填。
+- 函式只回答自己的帳號「有」或「沒有」，沒登入的訪客不能呼叫。
+- 目前密碼是 App 確認的：用另一個不存登入狀態的連線試登入，密碼錯就不會更新。
+- 想讓伺服器也強制檢查（擋住不經過 App、直接呼叫 API 的情況）：Supabase 後台 → **Authentication → Sign In / Providers → Email**，打開 **Require current password when updating**。App 已經會把目前密碼一起送出，打開後不用改程式，「忘記密碼」的信也照常能用。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**
