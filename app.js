@@ -148,6 +148,7 @@ const initialAppData = {
     handle: "anlin",
     bio: "每天進步一點點，讓好習慣成為生活的一部分。",
     color: "avatar-indigo",
+    avatar: "",
     bestStreak: 0,
     currentStreak: 0
   },
@@ -2588,11 +2589,28 @@ function updateHandleChangeHint() {
   document.getElementById("handle-change-hint").textContent = `30 天內最多可更改 2 次，目前剩餘 ${remaining} 次`;
 }
 
+// 大頭貼照片：路徑是「使用者 id/avatar-時間.jpg」，放在公開的貼文照片空間。
+// 照片疊在名字第一個字上面；讀不到照片時拿掉照片，退回顏色加第一個字。
+const AVATAR_BUCKET = "habitly-post-images";
+const AVATAR_PATH_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/avatar-\d{10,16}\.jpg$/;
+function avatarUrl(path) {
+  if (typeof path !== "string" || !AVATAR_PATH_PATTERN.test(path) || !supabaseClient) return "";
+  return supabaseClient.storage.from(AVATAR_BUCKET).getPublicUrl(path).data?.publicUrl || "";
+}
+function avatarFace(person, name) {
+  const initial = escapeHtml(String(name || "?").slice(0, 1));
+  const url = avatarUrl(person?.avatar);
+  return url ? `${initial}<img class="avatar-img" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async" />` : initial;
+}
+document.addEventListener("error", (event) => {
+  if (event.target instanceof HTMLImageElement && event.target.classList.contains("avatar-img")) event.target.remove();
+}, true);
+
 function applyProfile() {
   document.querySelectorAll(".profile-name").forEach((element) => { element.textContent = profile.name; });
   document.querySelectorAll(".profile-handle").forEach((element) => { element.textContent = `@${profile.handle}`; });
   document.querySelectorAll(".profile-avatar").forEach((element) => {
-    element.textContent = profile.name.slice(0, 1);
+    element.innerHTML = avatarFace(profile, profile.name);
     element.classList.remove("avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple");
     element.classList.add(profile.color);
   });
@@ -2665,6 +2683,7 @@ function openProfileModal() {
   updateHandleChangeHint();
   document.querySelectorAll(".color-choice").forEach((choice) => choice.classList.toggle("selected", choice.dataset.color === profile.color));
   document.querySelectorAll(".color-choice").forEach((choice) => { choice.textContent = (profile.name || "我").slice(0, 1); });
+  updateAvatarPhotoControls();
   profileModal.classList.add("open");
 }
 
@@ -2682,6 +2701,114 @@ document.querySelectorAll(".color-choice").forEach((choice) => {
     preview.classList.add(profile.color);
     popElement(choice, 1.15);
   });
+});
+// 上傳大頭貼：裁成正中間的正方形、縮到 400px，換掉或恢復預設時把舊照片刪掉
+const avatarPhotoInput = document.getElementById("avatar-photo-input");
+const pickAvatarPhoto = document.getElementById("pick-avatar-photo");
+const resetAvatarPhoto = document.getElementById("reset-avatar-photo");
+const avatarPhotoHint = document.getElementById("avatar-photo-hint");
+let avatarPhotoBusy = false;
+function updateAvatarPhotoControls(message = "") {
+  const hasPhoto = Boolean(avatarUrl(profile.avatar));
+  pickAvatarPhoto.textContent = hasPhoto ? "更換照片" : "上傳照片";
+  resetAvatarPhoto.hidden = !hasPhoto;
+  pickAvatarPhoto.disabled = avatarPhotoBusy;
+  resetAvatarPhoto.disabled = avatarPhotoBusy;
+  avatarPhotoHint.textContent = message || (hasPhoto ? "沒有照片時，會用下面的顏色加暱稱第一個字" : "可以用自己的照片，或選下面的顏色");
+}
+async function squareAvatarBlob(file, size = 400) {
+  const sourceUrl = URL.createObjectURL(file);
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error("無法讀取這張照片，請換一張 JPG 或 PNG。"));
+      element.src = sourceUrl;
+    });
+    const side = Math.min(image.naturalWidth, image.naturalHeight);
+    const output = Math.max(1, Math.min(size, side));
+    const canvas = document.createElement("canvas");
+    canvas.width = output;
+    canvas.height = output;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, output, output);
+    context.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, 0, 0, output, output);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+    if (!blob) throw new Error("照片處理失敗，請再試一次。");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(sourceUrl);
+  }
+}
+function removeAvatarFile(path) {
+  if (!supabaseUser || !AVATAR_PATH_PATTERN.test(path || "") || !path.startsWith(`${supabaseUser.id}/`)) return;
+  supabaseClient.storage.from(AVATAR_BUCKET).remove([path]).then(({ error }) => {
+    if (error) console.warn("舊的大頭貼刪除失敗：", error.message);
+  });
+}
+function setProfileAvatar(path) {
+  profile.avatar = path;
+  appData.user = { ...appData.user, avatar: path };
+  safeSetItem("habitly-profile", JSON.stringify(profile));
+  persistCurrentData();
+  flushPersist();
+  applyProfile();
+  // 畫面上自己的貼文和個人頁先換掉，不用等重新整理
+  feedState.posts.forEach((post) => { if (post.is_mine) post.avatar = path; });
+  invalidateFeedHtml();
+  renderFeed();
+  renderCommunityStrip();
+  if (userModal.classList.contains("open") && userModalState.data && (userModalState.data.is_me || userModalState.data.relation === "me")) {
+    userModalState.data.avatar = path;
+    renderUserProfile();
+  }
+}
+pickAvatarPhoto.addEventListener("click", () => {
+  if (!supabaseEnabled || !supabaseUser) {
+    showToast("請先登入雲端帳號，才能上傳大頭貼。");
+    return;
+  }
+  avatarPhotoInput.click();
+});
+avatarPhotoInput.addEventListener("change", async () => {
+  const file = avatarPhotoInput.files?.[0];
+  avatarPhotoInput.value = "";
+  if (!file || !supabaseUser) return;
+  if (!file.type.startsWith("image/")) {
+    showToast("請選擇照片檔案。", "error");
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showToast("照片太大了（超過 20 MB），請換一張。", "error");
+    return;
+  }
+  avatarPhotoBusy = true;
+  updateAvatarPhotoControls("上傳照片中…");
+  try {
+    const blob = await squareAvatarBlob(file);
+    const path = `${supabaseUser.id}/avatar-${Date.now()}.jpg`;
+    const { error } = await supabaseClient.storage.from(AVATAR_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
+    if (error) throw new Error(`上傳失敗：${error.message}`);
+    const previous = profile.avatar;
+    setProfileAvatar(path);
+    if (previous && previous !== path) removeAvatarFile(previous);
+    popElement(document.getElementById("profile-preview-avatar"), 1.08);
+    showToast("已更新大頭貼", "success");
+  } catch (error) {
+    showToast(error.message || "上傳失敗，請稍後再試。", "error");
+  } finally {
+    avatarPhotoBusy = false;
+    updateAvatarPhotoControls();
+  }
+});
+resetAvatarPhoto.addEventListener("click", () => {
+  if (!profile.avatar) return;
+  const previous = profile.avatar;
+  setProfileAvatar("");
+  removeAvatarFile(previous);
+  updateAvatarPhotoControls();
+  showToast("已恢復預設大頭貼", "success");
 });
 document.getElementById("save-profile").addEventListener("click", () => {
   const name = profileNameInput.value.trim();
@@ -4069,7 +4196,7 @@ function renderActivity() {
     activityList.innerHTML = notificationState.items.map((item) => {
       const name = item.name || item.handle || "使用者";
       const color = avatarColors.includes(item.color) ? item.color : "avatar-indigo";
-      return `<button class="activity-item${item.read ? "" : " unread"}" type="button" data-notification-type="${escapeHtml(item.type)}" data-handle="${escapeHtml(item.handle || "")}" data-post-id="${escapeHtml(item.post_id || "")}"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><span class="activity-text"><span><strong>${escapeHtml(name)}</strong> ${notificationText(item)}</span><small>${formatRelativeTime(item.created_at)}</small></span></button>`;
+      return `<button class="activity-item${item.read ? "" : " unread"}" type="button" data-notification-type="${escapeHtml(item.type)}" data-handle="${escapeHtml(item.handle || "")}" data-post-id="${escapeHtml(item.post_id || "")}"><span class="avatar ${color}">${avatarFace(item, name)}</span><span class="activity-text"><span><strong>${escapeHtml(name)}</strong> ${notificationText(item)}</span><small>${formatRelativeTime(item.created_at)}</small></span></button>`;
     }).join("");
   } else if (notificationState.error) {
     activityList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(notificationState.error))}</p>`;
@@ -4169,7 +4296,7 @@ function followButtonHtml(card, { compact = false } = {}) {
 }
 function personRowHtml(card, { note = "", extra = "", compact = false } = {}) {
   const name = card.name || card.handle || "使用者";
-  return `<div class="person-row"><button class="person-main" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${escapeHtml(name.slice(0, 1))}</span><span class="person-text"><strong>${escapeHtml(name)}${card.is_me ? "（你）" : ""}</strong><small>@${escapeHtml(card.handle || "")}</small>${note ? `<small class="person-note">${escapeHtml(note)}</small>` : ""}</span></button>${followButtonHtml(card, { compact })}${extra}</div>`;
+  return `<div class="person-row"><button class="person-main" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${avatarFace(card, name)}</span><span class="person-text"><strong>${escapeHtml(name)}${card.is_me ? "（你）" : ""}</strong><small>@${escapeHtml(card.handle || "")}</small>${note ? `<small class="person-note">${escapeHtml(note)}</small>` : ""}</span></button>${followButtonHtml(card, { compact })}${extra}</div>`;
 }
 const renderSocialState = () => {
   updateNotificationBadge();
@@ -4201,8 +4328,8 @@ function renderCommunityStrip() {
   const myHandle = escapeHtml(me.handle || "");
   const people = socialState.following.filter((card) => (card.status || "accepted") === "accepted");
   communityStrip.hidden = false;
-  communityStrip.innerHTML = `<div class="strip-counts"><button class="strip-me" type="button" data-user-handle="${myHandle}"><span class="avatar ${safeAvatarColor(me.color)}">${escapeHtml((me.name || "我").slice(0, 1))}</span><span>我的個人頁</span></button><button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong> 粉絲</button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong> 追蹤中</button></div>${people.length
-    ? `<div class="strip-people">${people.map((card) => `<button class="strip-person" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${escapeHtml((card.name || card.handle || "?").slice(0, 1))}</span><span>${escapeHtml(card.name || card.handle || "")}</span></button>`).join("")}</div>`
+  communityStrip.innerHTML = `<div class="strip-counts"><button class="strip-me" type="button" data-user-handle="${myHandle}"><span class="avatar ${safeAvatarColor(me.color)}">${avatarFace(me, me.name || "我")}</span><span>我的個人頁</span></button><button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong> 粉絲</button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong> 追蹤中</button></div>${people.length
+    ? `<div class="strip-people">${people.map((card) => `<button class="strip-person" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${avatarFace(card, card.name || card.handle || "?")}</span><span>${escapeHtml(card.name || card.handle || "")}</span></button>`).join("")}</div>`
     : ""}`;
 }
 communityStrip.addEventListener("click", (event) => {
@@ -4453,7 +4580,7 @@ function inviteSummaryHtml(data) {
   const inviter = data.inviter;
   const inviterName = inviter ? inviter.name || inviter.handle || "朋友" : "";
   const from = inviter
-    ? `<div class="invite-from"><span class="avatar ${safeAvatarColor(inviter.color)}">${escapeHtml(inviterName.slice(0, 1))}</span><span><strong>${escapeHtml(inviterName)}</strong> 邀請你一起養成</span></div>`
+    ? `<div class="invite-from"><span class="avatar ${safeAvatarColor(inviter.color)}">${avatarFace(inviter, inviterName)}</span><span><strong>${escapeHtml(inviterName)}</strong> 邀請你一起養成</span></div>`
     : '<div class="invite-from"><span>朋友邀請你一起養成</span></div>';
   const schedule = habitScheduleText(template);
   return `${from}<div class="group-summary invite-habit"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(habitSymbol(template))}</span><div><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${escapeHtml([schedule, `${Number(data.member_count) || 1} 人一起養成`].filter(Boolean).join(" · "))}</span></div></div>`;
@@ -4705,7 +4832,7 @@ function renderUserProfile() {
   const request = !isMe && !data.blocked && card.follows_me === "pending" && data.request_id
     ? `<div class="user-request"><span><strong>${escapeHtml(name)}</strong> 想要追蹤你</span><div><button class="primary-btn" type="button" data-user-action="accept" data-request-id="${escapeHtml(data.request_id)}">確認</button><button class="secondary-btn" type="button" data-user-action="decline" data-request-id="${escapeHtml(data.request_id)}">刪除</button></div></div>`
     : "";
-  const head = `<div class="user-head"><span class="avatar ${safeAvatarColor(data.color)}">${escapeHtml(name.slice(0, 1))}</span><div class="user-head-main"><span>@${handle}</span>${badges ? `<span class="user-badges">${badges}</span>` : ""}</div></div>${counts}${actions}${request}`;
+  const head = `<div class="user-head"><span class="avatar ${safeAvatarColor(isMe ? profile.color : data.color)}">${avatarFace(isMe ? profile : data, name)}</span><div class="user-head-main"><span>@${handle}</span>${badges ? `<span class="user-badges">${badges}</span>` : ""}</div></div>${counts}${actions}${request}`;
   if (data.blocked) {
     userBody.innerHTML = `${head}<div class="user-locked">🚫 你已封鎖這個人。對方看不到你的貼文和個人頁，你也不會看到對方的內容。</div>`;
     return;
@@ -4903,6 +5030,7 @@ async function removeMyStorageFiles() {
   // 貼文照片：從自己的貼文找出檔案路徑
   const { data: posts } = await supabaseClient.from("habitly_posts").select("image_path").eq("user_id", uid);
   const paths = (posts || []).map((post) => post.image_path).filter((path) => typeof path === "string" && path.startsWith(`${uid}/`));
+  if (AVATAR_PATH_PATTERN.test(profile.avatar || "") && profile.avatar.startsWith(`${uid}/`)) paths.push(profile.avatar);
   for (let index = 0; index < paths.length; index += 100) {
     const { error } = await supabaseClient.storage.from(POST_IMAGE_BUCKET).remove(paths.slice(index, index + 100));
     if (error) console.warn("貼文照片刪除失敗：", error.message);
@@ -5042,7 +5170,7 @@ function openPostModal(habitId = "") {
   }
   const postAvatar = document.getElementById("post-avatar");
   document.getElementById("post-author").textContent = profile.name || "我";
-  postAvatar.textContent = (profile.name || "我").slice(0, 1);
+  postAvatar.innerHTML = avatarFace(profile, profile.name || "我");
   postAvatar.className = `avatar small ${avatarColors.includes(profile.color) ? profile.color : "avatar-indigo"}`;
   postHabitSelect.innerHTML = '<option value="">不附上</option>' + appData.habits
     .map((habit) => `<option value="${escapeHtml(habit.id)}">${escapeHtml(habit.name)}（${escapeHtml(habit.frequency || "")}）</option>`)
@@ -5343,7 +5471,7 @@ function buildGroupTag(habit) {
     others.forEach((member) => {
       const avatar = document.createElement("span");
       avatar.className = `avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}`;
-      avatar.textContent = (member.name || member.handle || "?").slice(0, 1);
+      avatar.innerHTML = avatarFace(member, member.name || member.handle || "?");
       stack.appendChild(avatar);
     });
     tag.appendChild(stack);
@@ -5375,7 +5503,7 @@ function renderGroupSide() {
   } else {
     body = `<div class="group-side-list">${groups.map((group) => {
       const avatars = (group.members || []).filter((member) => !member.is_me).slice(0, 3)
-        .map((member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${escapeHtml((member.name || member.handle || "?").slice(0, 1))}</span>`)
+        .map((member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${avatarFace(member, member.name || member.handle || "?")}</span>`)
         .join("");
       return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">${escapeHtml(groupSymbol(group))}</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
     }).join("")}</div>`;
@@ -5475,7 +5603,7 @@ function renderGroupModal() {
     const streakText = template.frequencyType === "custom"
       ? `累積 ${Number(member.total) || 0} 次`
       : `連續 ${member.stats.streak > GROUP_HISTORY_DAYS ? `${GROUP_HISTORY_DAYS}+` : member.stats.streak} ${unit}`;
-    return `<button class="group-member" type="button" data-user-handle="${escapeHtml(member.handle || "")}"><span class="avatar ${safeAvatarColor(member.color)}">${escapeHtml(name.slice(0, 1))}</span><div class="group-member-main"><strong>${escapeHtml(name)}${member.is_me ? "（你）" : ""}</strong><span>${streakText} · 本週 ${member.stats.week} 次</span></div>${status}</button>`;
+    return `<button class="group-member" type="button" data-user-handle="${escapeHtml(member.handle || "")}"><span class="avatar ${safeAvatarColor(member.color)}">${avatarFace(member, name)}</span><div class="group-member-main"><strong>${escapeHtml(name)}${member.is_me ? "（你）" : ""}</strong><span>${streakText} · 本週 ${member.stats.week} 次</span></div>${status}</button>`;
   }).join("");
   const byDay = new Map();
   (data.checkins || []).forEach((checkin) => {
@@ -5484,13 +5612,13 @@ function renderGroupModal() {
   });
   const dayRows = [...byDay.entries()].slice(0, 7).map(([day, items]) => {
     const names = items.map((item) => (item.is_me ? "你" : item.name || item.handle || "夥伴"));
-    const avatars = items.slice(0, 4).map((item) => `<span class="avatar ${safeAvatarColor(item.color)}">${escapeHtml((item.name || item.handle || "?").slice(0, 1))}</span>`).join("");
+    const avatars = items.slice(0, 4).map((item) => `<span class="avatar ${safeAvatarColor(item.color)}">${avatarFace(item, item.name || item.handle || "?")}</span>`).join("");
     return `<div class="group-day"><span class="group-day-label">${escapeHtml(dayLabel(day))}</span><span class="avatar-stack">${avatars}</span><span class="group-day-text">${escapeHtml(names.slice(0, 3).join("、"))}${names.length > 3 ? ` 等 ${names.length} 人` : ""} 完成</span></div>`;
   }).join("") || '<p class="modal-help">還沒有人打卡，當第一個吧！</p>';
   const posts = (data.posts || []).slice(0, 5).map((post) => {
     const name = post.name || post.handle || "使用者";
     const imageUrl = postImageUrl(post.image_path);
-    return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="avatar ${safeAvatarColor(post.color)}">${escapeHtml(name.slice(0, 1))}</span><span class="group-post-main"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(post.body || (post.image_path ? "分享了一張照片" : ""))}</span><small>${formatRelativeTime(post.created_at)}</small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
+    return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="avatar ${safeAvatarColor(post.color)}">${avatarFace(post, name)}</span><span class="group-post-main"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(post.body || (post.image_path ? "分享了一張照片" : ""))}</span><small>${formatRelativeTime(post.created_at)}</small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
   }).join("");
   const mainAction = localHabit
     ? '<button class="primary-btn" type="button" data-group-action="invite">邀請朋友一起養成</button>'
@@ -5586,7 +5714,7 @@ function renderPostHtml(post) {
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
   const commentsOpen = commentState.open.has(post.id);
-  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${escapeHtml(name.slice(0, 1))}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span aria-hidden="true">💬</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${avatarFace(post, name)}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span aria-hidden="true">💬</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
 }
 // 愛心和數字之外，螢幕閱讀器另外念「個讚」（按過沒按過由 aria-pressed 表示）
 function likeButtonInner(post) {
@@ -5618,7 +5746,7 @@ function renderCommentsHtml(post) {
     const remove = comment.can_delete ? `<button class="delete-comment" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}">刪除</button>` : "";
     const edit = comment.is_mine ? `<button class="edit-comment" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}">編輯</button>` : "";
     const report = comment.is_mine ? "" : `<button class="report-btn" type="button" data-report-kind="comment" data-report-id="${escapeHtml(comment.id)}" data-report-handle="${escapeHtml(comment.handle || "")}" data-post-id="${escapeHtml(post.id)}">檢舉</button>`;
-    return `<div class="comment"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}${comment.edited_at ? " · 已編輯" : ""}</small>${report}${edit}${remove}</div>${isEditing("comment", comment.id) ? editFormHtml("comment", comment.id, post.id) : `<p>${escapeHtml(comment.body)}</p>`}</div></div>`;
+    return `<div class="comment"><span class="avatar ${color}">${avatarFace(comment, name)}</span><div class="comment-main"><div class="comment-meta"><strong>${escapeHtml(name)}</strong><small>${formatRelativeTime(comment.created_at)}${comment.edited_at ? " · 已編輯" : ""}</small>${report}${edit}${remove}</div>${isEditing("comment", comment.id) ? editFormHtml("comment", comment.id, post.id) : `<p>${escapeHtml(comment.body)}</p>`}</div></div>`;
   }).join("");
   const draft = commentState.drafts.get(post.id) || "";
   const sending = commentSending.has(post.id);
@@ -5693,7 +5821,7 @@ function renderOverviewFeed() {
       const name = post.name || post.handle || "使用者";
       const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
       const summary = post.habit?.name ? `完成了「${post.habit.name}」` : (post.body || (post.image_path ? "分享了一張照片" : ""));
-      return `<button class="overview-post" type="button" data-view-target="community"><span class="avatar ${color}">${escapeHtml(name.slice(0, 1))}</span><span class="overview-post-text"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(summary)}</span></span><small>${formatRelativeTime(post.created_at)}</small></button>`;
+      return `<button class="overview-post" type="button" data-view-target="community"><span class="avatar ${color}">${avatarFace(post, name)}</span><span class="overview-post-text"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(summary)}</span></span><small>${formatRelativeTime(post.created_at)}</small></button>`;
     }).join("")
     : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';
 }
@@ -6292,7 +6420,7 @@ async function loadBlocks() {
   blocksList.innerHTML = items.length
     ? items.map((item) => {
       const name = item.name || item.handle || "使用者";
-      return `<div class="block-item"><span class="avatar ${safeAvatarColor(item.color)}">${escapeHtml(name.slice(0, 1))}</span><div class="block-item-main"><strong>${escapeHtml(name)}</strong><span>@${escapeHtml(item.handle || "")}</span></div><button class="secondary-btn small-btn" type="button" data-unblock="${escapeHtml(item.handle || "")}">解除封鎖</button></div>`;
+      return `<div class="block-item"><span class="avatar ${safeAvatarColor(item.color)}">${avatarFace(item, name)}</span><div class="block-item-main"><strong>${escapeHtml(name)}</strong><span>@${escapeHtml(item.handle || "")}</span></div><button class="secondary-btn small-btn" type="button" data-unblock="${escapeHtml(item.handle || "")}">解除封鎖</button></div>`;
     }).join("")
     : '<p class="modal-help">你沒有封鎖任何人。</p>';
 }

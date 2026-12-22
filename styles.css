@@ -970,3 +970,5 @@ span.user-count{cursor:default}
 .edit-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
 .feed-end{margin:16px 0 4px;text-align:center;color:var(--muted);font-size:12px}
 .feed-end[hidden]{display:none}
+.avatar{position:relative;overflow:hidden}.avatar-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
+.avatar-photo-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.avatar-photo-row .text-btn{padding:0}.avatar-photo-hint{display:block;color:var(--muted);font-size:11px;margin-top:6px}
