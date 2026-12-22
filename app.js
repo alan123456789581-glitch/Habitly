@@ -6227,9 +6227,12 @@ feedList.addEventListener("click", async (event) => {
   const deleteComment = event.target.closest(".delete-comment[data-comment-id]");
   if (deleteComment) {
     if (!window.confirm("確定要刪除這則留言嗎？")) return;
-    const { data, error } = await supabaseClient.from("habitly_post_comments").delete().eq("id", deleteComment.dataset.commentId).select("id");
-    if (error || !data?.length) {
-      showToast(`刪除失敗：${error?.message || "沒有刪除權限"}`, "error");
+    // 用伺服器函式刪：貼文主人直接讀資料表看不到別人的留言，會刪到 0 筆
+    deleteComment.disabled = true;
+    const { error } = await supabaseClient.rpc("delete_habitly_comment", { target_comment: deleteComment.dataset.commentId });
+    if (error) {
+      deleteComment.disabled = false;
+      showToast(`刪除失敗：${friendlyError(error.message)}`, "error");
       return;
     }
     await loadComments(deleteComment.dataset.postId);

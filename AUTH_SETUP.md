@@ -191,6 +191,13 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 會回傳 `color` 的伺服器函式都多回傳 `avatar`，只接受上面那種格式的路徑（`habitly_avatar_path`），所以不能塞外部網址。之後新增回傳使用者資料的函式，記得也加上 `'avatar', public.habitly_avatar_path(p.data)`。
 - 照片讀不到時，畫面會自動退回顏色加第一個字。
 
+## 15. 刪除留言（2026-12-22 已套用）
+
+遷移檔：`supabase-migration-2026-12-22-delete-comment.sql`
+
+- 留言的人和貼文主人都能刪留言，App 一律透過 `delete_habitly_comment` 刪。
+- 不要改回直接對 `habitly_post_comments` 下 delete：讀取政策只看得到自己的留言，貼文主人會刪到 0 筆。也不要為此放寬讀取政策，不然會繞過封鎖和檢舉的隱藏規則。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**
