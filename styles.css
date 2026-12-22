@@ -544,7 +544,8 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
    ========================================================================== */
 :root{--ease-out:cubic-bezier(.22,1,.36,1);--ease-in:cubic-bezier(.4,0,1,1);--dur-fast:.14s;--dur:.22s;--dur-slow:.32s}
 html{-webkit-tap-highlight-color:transparent}
-button,a,label,select,.habit-card,.habit-item,.calendar-cell{touch-action:manipulation}
+/* 只允許捲動，不能用兩指或點兩下放大頁面 */
+html,body,button,a,label,select,.habit-card,.habit-item,.calendar-cell{touch-action:pan-x pan-y}
 
 /* 顏色、邊框、陰影的變化都用同一組節奏淡入淡出，不再瞬間跳色 */
 button,input,select,textarea,.handle-input,.search,.nav-item,.habit-check,.habit-card,.habit-item,.calendar-cell,.profile-avatar,.topbar{

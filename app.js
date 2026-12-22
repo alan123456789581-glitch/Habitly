@@ -68,6 +68,12 @@ function setCount(node, value) {
 }
 // iOS Safari 要有 touchstart 監聽，按鈕的 :active 按壓效果才會出現
 document.addEventListener("touchstart", () => {}, { passive: true });
+// 不讓頁面放大縮小：iPhone 的 Safari 會忽略 viewport 的 user-scalable，要擋兩指縮放的手勢事件；
+// 電腦觸控板兩指縮放和 Ctrl＋滾輪會變成帶 ctrlKey 的 wheel 事件
+["gesturestart", "gesturechange"].forEach((type) => document.addEventListener(type, (event) => event.preventDefault(), { passive: false }));
+document.addEventListener("wheel", (event) => {
+  if (event.ctrlKey) event.preventDefault();
+}, { passive: false });
 
 // 提示訊息：取代大部分的 alert，不會擋住操作；tone 是 success / error / info
 const toastRegion = document.createElement("div");

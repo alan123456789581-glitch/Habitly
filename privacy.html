@@ -2,11 +2,12 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#111418" />
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <title>隱私權政策｜Habitly</title>
     <style>
+      html,body{touch-action:pan-x pan-y}
       :root{color-scheme:light dark;--bg:#f4f4f5;--card:#fff;--text:#111418;--muted:#5b6270;--line:#e6e6e6;--accent:#0095f6}
       @media (prefers-color-scheme:dark){:root{--bg:#0b0c0e;--card:#16181c;--text:#f2f3f5;--muted:#a3a9b5;--line:#2a2d33}}
       *{box-sizing:border-box}
@@ -75,5 +76,10 @@
         <p>對隱私權有任何問題，請寄信到 <a href="mailto:support@habitlyclub.com">support@habitlyclub.com</a>。</p>
       </div>
     </main>
+    <script>
+      // 不讓頁面放大縮小（iPhone 的 Safari 會忽略 user-scalable，要擋手勢事件）
+      ["gesturestart", "gesturechange"].forEach((type) => document.addEventListener(type, (event) => event.preventDefault(), { passive: false }));
+      document.addEventListener("wheel", (event) => { if (event.ctrlKey) event.preventDefault(); }, { passive: false });
+    </script>
   </body>
 </html>
