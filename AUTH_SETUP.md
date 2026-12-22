@@ -186,7 +186,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 
 遷移檔：`supabase-migration-2026-12-22-avatar.sql`
 
-- 在「編輯個人檔案」可以上傳照片當大頭貼，也可以按「恢復預設大頭貼」回到顏色加暱稱第一個字。照片會裁成正中間的正方形、縮到最大 400px。
+- 在「編輯個人檔案」可以上傳照片當大頭貼，也可以按「恢復預設大頭貼」回到顏色加暱稱第一個字。選好照片後可以拖曳、縮放來選範圍，再裁成正方形、縮到最大 400px（只上傳裁好的照片，不保留原圖，所以要重新調整範圍得再選一次照片）。
 - 照片放在 `habitly-post-images`，路徑是 `使用者 id/avatar-時間.jpg`，記在個人資料的 `data.user.avatar`（空字串＝預設）。換照片或恢復預設時，舊照片會刪掉；刪除帳號時也會一起刪。
 - 會回傳 `color` 的伺服器函式都多回傳 `avatar`，只接受上面那種格式的路徑（`habitly_avatar_path`），所以不能塞外部網址。之後新增回傳使用者資料的函式，記得也加上 `'avatar', public.habitly_avatar_path(p.data)`。
 - 照片讀不到時，畫面會自動退回顏色加第一個字。

@@ -967,6 +967,14 @@ span.user-count{cursor:default}
 .feed-end{margin:16px 0 4px;text-align:center;color:var(--muted);font-size:12px}
 .feed-end[hidden]{display:none}
 .avatar{position:relative;overflow:hidden}.avatar-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
+/* 裁切大頭貼：圓框外面變暗，照片可以拖曳和縮放 */
+.avatar-crop-stage{position:relative;width:100%;max-width:min(330px,48vh);aspect-ratio:1;margin:14px auto 0;border-radius:14px;overflow:hidden;background:#111418;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.avatar-crop-stage:active{cursor:grabbing}
+.avatar-crop-stage img{position:absolute;left:0;top:0;max-width:none;transform-origin:0 0;pointer-events:none;-webkit-touch-callout:none}
+.avatar-crop-frame{position:absolute;inset:9%;border-radius:50%;box-shadow:0 0 0 2px #fff,0 0 0 999px rgba(0,0,0,.55);pointer-events:none}
+.avatar-crop-zoom{display:flex;align-items:center;gap:12px;max-width:330px;margin:14px auto 18px;color:var(--muted);font-size:18px;line-height:1}
+.avatar-crop .modal-actions{display:flex;gap:10px}.avatar-crop .modal-actions button{flex:1}
+.modal .avatar-crop-zoom input{flex:1;min-width:0;margin:0;padding:0;height:28px;border:0;background:transparent;box-shadow:none;accent-color:var(--accent);touch-action:none}
 .avatar-photo-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.avatar-photo-row .text-btn{padding:0}.avatar-photo-hint{display:block;color:var(--muted);font-size:11px;margin-top:6px}
 
 /* 貼文右上角「⋯」選單 */
