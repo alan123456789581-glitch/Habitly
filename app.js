@@ -4063,15 +4063,24 @@ function verifiedTotpFactors(user) {
 function accountHasRealEmail(user) {
   return Boolean(user?.email) && !isLegacyEmail(user.email);
 }
+// 已經寄出確認信、還沒點連結的新 Email。Supabase 的連結最久只有一天有效，
+// 但過期後 new_email 還會留著，所以要自己看寄出時間，不然會一直以為還在等確認
+const EMAIL_CONFIRM_TTL = 24 * 60 * 60 * 1000;
+function pendingEmailExpired(user) {
+  const sentAt = Date.parse(user?.email_change_sent_at || "");
+  return Boolean(user?.new_email) && Date.now() - sentAt > EMAIL_CONFIRM_TTL;
+}
 // 舊帳號（用使用者 ID 登入、還沒補 Email）忘記密碼時收不到信：總覽上方提醒補上
-// 按「稍後再說」這台裝置 7 天內不再出現；已經寄出確認信、等著點連結的也先不提醒
+// 按「稍後再說」這台裝置 7 天內不再出現；已經寄出確認信、等著點連結的也先不提醒，連結過期了再提醒
 const EMAIL_NUDGE_KEY = "habitly-email-nudge-later";
 const EMAIL_NUDGE_SNOOZE = 7 * 24 * 60 * 60 * 1000;
 function updateEmailNudge() {
   const nudge = document.getElementById("email-nudge");
   const user = accountSecurity.user || supabaseUser;
   const snoozedUntil = Number(localStorage.getItem(EMAIL_NUDGE_KEY) || 0);
-  nudge.hidden = !supabaseEnabled || !user || accountHasRealEmail(user) || Boolean(user.new_email) || Date.now() < snoozedUntil;
+  const expired = pendingEmailExpired(user);
+  nudge.hidden = !supabaseEnabled || !user || accountHasRealEmail(user) || (Boolean(user.new_email) && !expired) || Date.now() < snoozedUntil;
+  document.getElementById("email-nudge-hint").textContent = expired ? "上次的確認信已經過期，請重新寄一次。" : "忘記密碼時才收得到重設信。";
 
   updateInstallNudge();
 }
@@ -4194,7 +4203,7 @@ function renderAccountSecurity() {
   const hasEmail = accountHasRealEmail(user);
   const emailStatus = document.getElementById("account-email-status");
   emailStatus.textContent = hasEmail ? user.email : "還沒設定，找回密碼需要 Email";
-  if (user.new_email) emailStatus.textContent += `（等待確認：${user.new_email}）`;
+  if (user.new_email) emailStatus.textContent += pendingEmailExpired(user) ? `（確認信已過期：${user.new_email}）` : `（等待確認：${user.new_email}）`;
   emailStatus.classList.toggle("status-warn", !hasEmail);
   document.getElementById("open-email-modal").textContent = hasEmail ? "更改" : "設定";
   const factors = verifiedTotpFactors(user);
@@ -4223,7 +4232,9 @@ function openEmailModal() {
     ? "找回密碼的信會寄到新的 Email，之後登入也要改用新的 Email。"
     : "設定之後，忘記密碼時就能用這個 Email 收重設連結。完成後請改用 Email 登入，原本的使用者 ID 就不能再拿來登入了。";
   const pending = document.getElementById("email-pending-note");
-  pending.textContent = user.new_email ? `確認信已寄到 ${user.new_email}，點信裡的連結後才會生效。` : "";
+  if (!user.new_email) pending.textContent = "";
+  else if (pendingEmailExpired(user)) pending.textContent = `寄到 ${user.new_email} 的確認信已經過期。請檢查 Email 有沒有打錯，再寄一次。`;
+  else pending.textContent = `確認信已寄到 ${user.new_email}，點信裡的連結後才會生效。`;
   pending.classList.toggle("hidden", !user.new_email);
   document.getElementById("account-email-input").value = user.new_email || "";
   emailModal.classList.add("open");
