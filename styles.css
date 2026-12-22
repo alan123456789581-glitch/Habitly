@@ -273,6 +273,8 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .activity-text{flex:1;min-width:0;display:grid;gap:3px;font-size:14px;line-height:1.45}
 .activity-text>span{word-break:break-word}
 .activity-text small{color:var(--muted);font-size:12px}
+.activity-invite{flex:none;align-self:center;border-radius:999px;background:var(--accent);color:#fff;font-size:12px;font-weight:700;padding:6px 12px}
+.activity-invite.joined{background:var(--surface-2);color:var(--muted)}
 .dark-theme .activity-item.unread{background:rgba(0,149,246,.14)}
 
 /* ── 共同習慣 ── */
@@ -790,6 +792,12 @@ button.info:hover{color:var(--ink)}
 .invite-from .avatar{width:26px;height:26px;font-size:11px}
 .invite-banner .group-summary{margin:0}
 .invite-modal .invite-from{margin:2px 0 12px}
+.modal #invite-search{margin:4px 0 6px}
+.invite-people-list{max-height:260px;overflow-y:auto;overscroll-behavior:contain}
+.invite-people-list .follow-btn{min-height:34px}
+.invite-people-list .follow-btn:disabled{color:var(--muted);cursor:default}
+.invite-modal .group-section-title{margin:18px 0 6px}
+.invite-modal .group-section-title+.modal-help{margin-top:0}
 .invite-link-row{display:flex;gap:8px;margin:12px 0 4px}
 .invite-link-row input{flex:1;min-width:0;border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:13px inherit;color:var(--ink);background:var(--surface-2)}
 .invite-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}

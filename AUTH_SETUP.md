@@ -202,10 +202,10 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 
 遷移檔：`supabase-migration-2026-12-22-social-push.sql`；程式：`supabase/functions/habitly-reminders`（`social.js` 整理文字，`index.ts` 負責送）
 
-- 按讚、留言、追蹤、加入習慣，以及私人帳號收到的追蹤要求，App 關著也收得到。使用者要在設定打開「社群通知」，並允許瀏覽器通知。
+- 按讚、留言、追蹤、邀請、加入習慣，以及私人帳號收到的追蹤要求，App 關著也收得到。使用者要在設定打開「社群通知」，並允許瀏覽器通知。
 - 沿用每分鐘執行的 `habitly-reminders` 排程，所以最慢約一分鐘會送到。只送 15 分鐘內、還沒讀過的；處理過的記在 `habitly_notifications.pushed_at`、`habitly_follows.request_pushed_at`，不會重複送。
 - 同一篇貼文的讚、留言會合併；一次超過 3 則就合併成「你有 N 則新通知」。封鎖的人不會送。
-- 點通知會打開那篇貼文（`?post=`）、對方的個人頁（`?u=`）或通知列表（`?notifications=1`）。
+- 點通知會打開那篇貼文（`?post=`）、對方的個人頁（`?u=`）、習慣邀請（`?join=`）或通知列表（`?notifications=1`）。
 - 通知文字要和 App 的 `notificationText` 一致，新增通知種類時兩邊都要改。
 - 改了雲端函式要重新部署（`verify_jwt` 要關，函式自己會檢查排程暗號）。要先跑 SQL 再部署。
 
@@ -223,6 +223,16 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 只補一個人時，別人在他貼文上的讚和留言要另外用 `p_table` 補。
 - 做大改動之前，可以先執行 `select habitly_backup.take();` 多存一份。
 - **還沒涵蓋：** 照片和影片的檔案；以及整個 Supabase 專案不見的情況，因為快照和資料放在同一個資料庫。這兩種要另外備份到 Supabase 外面。
+
+## 18. 在 App 內直接邀請好友（2026-12-22 已套用）
+
+遷移檔：`supabase-migration-2026-12-22-direct-invite.sql`
+
+- 按「邀請朋友」時，除了傳連結，也可以直接從粉絲和追蹤中的人選。對方會收到通知，點開就能加入；加入後邀請人也會收到通知。
+- 要是那個共同習慣的成員才能邀請。封鎖的人不會出現在名單上，也邀請不到。
+- 同一個人、同一個習慣，7 天內只能邀請一次；一個人一天最多邀請 50 次。上限寫在 `invite_habitly_user`。
+- 邀請存在 `habitly_notifications`（`type = 'invite'`、`group_id` 是哪個共同習慣），共同習慣刪掉時會一起刪。
+- 有開「社群通知」的人，App 關著也會收到邀請，點了會打開 `?join=`。推播文字在 `habitly-reminders/social.js`，改了要重新部署函式。
 
 ## 已知風險與之後可以做的事
 

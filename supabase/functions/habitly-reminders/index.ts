@@ -1,6 +1,6 @@
 // 推播：資料庫排程（pg_cron）每分鐘呼叫一次，送到使用者訂閱過的裝置（網頁關著也收得到）
 //   • 習慣提醒：10 分鐘內要開始、還沒完成的習慣
-//   • 社群通知：新的按讚、留言、追蹤、加入習慣（要在設定打開「社群通知」）
+//   • 社群通知：新的按讚、留言、追蹤、邀請、加入習慣（要在設定打開「社群通知」）
 // 只接受帶著排程暗號（x-habitly-cron，存在 habitly_push_keys，只有伺服器讀得到）的呼叫
 import postgres from "npm:postgres@3.4.5";
 import { generateVapidKeys, importVapidKeys, sendWebPush } from "./webpush.js";
@@ -62,13 +62,13 @@ async function sendSocial(vapid: Awaited<ReturnType<typeof importVapidKeys>>) {
     with claimed as (
       update public.habitly_notifications set pushed_at = now()
       where pushed_at is null and read_at is null and created_at > now() - interval '15 minutes'
-      returning id, user_id, actor_id, type, post_id, detail, created_at
+      returning id, user_id, actor_id, type, post_id, detail, created_at, group_id
     ), requests as (
       update public.habitly_follows set request_pushed_at = now()
       where status = 'pending' and request_pushed_at is null and created_at > now() - interval '15 minutes'
-      returning id, followee_id as user_id, follower_id as actor_id, 'follow_request'::text as type, null::uuid as post_id, null::text as detail, created_at
+      returning id, followee_id as user_id, follower_id as actor_id, 'follow_request'::text as type, null::uuid as post_id, null::text as detail, created_at, null::uuid as group_id
     ), items as (select * from claimed union all select * from requests)
-    select i.id, i.user_id, i.actor_id, i.type, i.post_id, i.detail,
+    select i.id, i.user_id, i.actor_id, i.type, i.post_id, i.group_id, i.detail,
            actor.data->'user'->>'name' as name, actor.data->'user'->>'handle' as handle,
            me.data->'settings'->>'language' as language
     from items i

@@ -30,6 +30,10 @@ function describe(items, english) {
     if (!detail) return english ? `${name} joined a habit you shared` : `${name} 加入了你分享的習慣`;
     return english ? `${name} joined your habit "${detail}"` : `${name} 加入了你的習慣「${detail}」，一起養成`;
   }
+  if (first.type === "invite") {
+    if (!detail) return english ? `${name} invited you to build a habit together` : `${name} 邀請你一起養成習慣`;
+    return english ? `${name} invited you to build "${detail}" together` : `${name} 邀請你一起養成「${detail}」`;
+  }
   if (first.type === "follow_request") return english ? `${name} wants to follow you` : `${name} 想追蹤你`;
   if (first.type === "friend_accept" && first.detail === "follow") return english ? `${name} started following you` : `${name} 開始追蹤你`;
   if (first.type === "friend_accept" && first.detail === "follow_accept") return english ? `${name} accepted your follow request` : `${name} 接受了你的追蹤要求`;
@@ -37,8 +41,9 @@ function describe(items, english) {
   return english ? `${name} has a new update` : `${name} 有新的動態`;
 }
 
-// 點通知要開哪裡：App 用 ?post=、?u=、?notifications= 接手
+// 點通知要開哪裡：App 用 ?post=、?u=、?join=、?notifications= 接手
 function targetUrl(item) {
+  if (item.type === "invite" && item.group_id) return `./?join=${encodeURIComponent(item.group_id)}${item.handle ? `&from=${encodeURIComponent(item.handle)}` : ""}`;
   if (item.type === "follow_request") return "./?notifications=1";
   if (item.type === "friend_accept" && item.handle) return `./?u=${encodeURIComponent(item.handle)}`;
   if (item.post_id) return `./?post=${encodeURIComponent(item.post_id)}${item.type === "comment" ? "&comments=1" : ""}`;
