@@ -469,6 +469,7 @@
     "沒有照片時，會用下面的顏色加暱稱第一個字": "Without a photo, your avatar uses the color below and the first letter of your name",
     "請先登入雲端帳號，才能上傳大頭貼。": "Sign in to your cloud account to upload a profile photo.",
     "上傳失敗：": "Upload failed: ",
+    "上傳失敗，請稍後再試。": "Upload failed. Please try again later.",
     "更多動態載入失敗：": "Couldn't load more posts: ",
     "儲存失敗：": "Couldn't save: ",
     "找不到這則貼文，或你不能編輯它": "This post wasn't found, or you can't edit it",
@@ -695,6 +696,23 @@
     "開始使用": "Get started",
     "目前是本機帳號模式，資料只存在這台裝置。Google、Facebook 登入和找回密碼要連上雲端才能使用。": "You're using a local account — data is only stored on this device. Google and Facebook login and password reset need a cloud connection.",
     "這台裝置上有這個 ID 的本機資料。用 Email 建立雲端帳號後，習慣和紀錄會一起帶過去。": "This device has local data for this ID. Create a cloud account with your email and your habits and records will come along.",
+    // 舊帳號連結 Google / Facebook
+    "以前就有 Habitly 帳號？": "Already have a Habitly account?",
+    "連結帳號": "Link account",
+    "連結到原本的帳號": "Link your existing account",
+    "輸入原本帳號的使用者 ID（或 Email）和密碼。": "Enter the user ID (or email) and password of your existing account.",
+    "原本帳號的密碼": "Your existing account's password",
+    "連結並登入": "Link and log in",
+    "回到建立個人檔案": "Back to creating a profile",
+    "請輸入原本帳號的 Email 或使用者 ID。": "Enter your existing account's email or user ID.",
+    "請輸入原本帳號的密碼。": "Enter your existing account's password.",
+    "找不到要連結的登入方式，請登出後重新登入再試。": "Couldn't find a login method to link. Log out, log in again, then retry.",
+    "Email 或密碼錯誤。": "Wrong email or password.",
+    "使用者 ID 或密碼錯誤。用 Email 註冊的帳號，請輸入 Email。": "Wrong user ID or password. If you signed up with email, enter your email.",
+    "沒辦法確認原本的帳號，請稍後再試。": "Couldn't verify your existing account. Please try again later.",
+    "沒辦法連結，請稍後再試。": "Couldn't link. Please try again later.",
+    "這個帳號已經有資料，不能刪除。": "This account already has data, so it can't be deleted.",
+    "這個帳號不能用這個方式刪除。": "This account can't be deleted this way.",
     "帳號或密碼錯誤。": "Wrong account or password.",
     "這個 Email 還沒完成驗證，請先到信箱點確認連結。": "This email isn't verified yet. Open the confirmation link in your inbox first.",
     "這個 Email 已經被其他帳號使用了。": "This email is already used by another account.",
@@ -910,6 +928,13 @@
     [/^今天 (\d+)\/(\d+) 人?完成$/, (_, a, b) => `Today ${a}/${b} done`],
     [/^你和 ([^·]+?)(?: 等 (\d+) 人)?$/, (_, names, total) => (total ? `You, ${names.replace(/、/g, ", ")} and others (${total} people)` : `You and ${names.replace(/、/g, ", ")}`)],
     // 登入、帳號與安全
+    [/^你剛剛用 (.+?) 登入，但它還沒連結到任何 Habitly 帳號。確認原本帳號的密碼後，.+$/, (_, label) => {
+      const name = label === "第三方帳號" ? "that login" : label;
+      return `You just logged in with ${name}, but it isn't linked to a Habitly account yet. Once you confirm your existing account's password, the empty account that was just created will be deleted and ${name} will be linked to your existing account. After that, logging in with ${name} takes you straight there.`;
+    }],
+    [/^已登入原本的帳號，正在前往 (.+) 完成連結…$/, (_, label) => `Logged in to your existing account. Taking you to ${label} to finish linking…`],
+    [/^沒辦法連結 (.+)，可以到「設定 → 帳號與安全」再試一次。$/, (_, label) => `Couldn't link ${label}. You can try again in "Settings → Account & security".`],
+    [/^請用原本的帳號登入，再到「設定 → 帳號與安全」連結 (.+)。$/, (_, label) => `Log in with your existing account, then link ${label} in "Settings → Account & security".`],
     [/^(.+)（(\d+) 秒）$/, (_, label, n) => `${translateCore(label)} (${n}s)`],
     [/^(\d+) 個驗證器$/, (_, n) => plural(n, "authenticator")],
     [/^(\d{4})\/(\d+)\/(\d+) 加入$/, (_, y, m, d) => `Added ${shortDate(m, d)}, ${y}`],
@@ -994,7 +1019,7 @@
     return Boolean(element?.closest?.(SKIP));
   }
   function translateAttributes(element) {
-    if (skipped(element)) return;
+    if (skipped(element.matches("textarea") ? element.parentElement : element)) return;
     ATTRIBUTES.forEach((name) => {
       const value = element.getAttribute(name);
       if (!value || !CJK.test(value)) return;
@@ -1015,8 +1040,11 @@
   function translateTree(root) {
     if (!english || !root) return;
     if (root.nodeType === Node.TEXT_NODE) return translateTextNode(root);
-    if (root.nodeType !== Node.ELEMENT_NODE || skipped(root)) return;
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
     translateAttributes(root);
+    if (skipped(root)) return;
+    // 多行輸入框的內容是使用者寫的不翻，但提示文字（placeholder）要翻
+    root.querySelectorAll("textarea").forEach(translateAttributes);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => (node.nodeType === Node.ELEMENT_NODE && node.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
     });
