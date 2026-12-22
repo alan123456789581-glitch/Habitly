@@ -198,6 +198,17 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 留言的人和貼文主人都能刪留言，App 一律透過 `delete_habitly_comment` 刪。
 - 不要改回直接對 `habitly_post_comments` 下 delete：讀取政策只看得到自己的留言，貼文主人會刪到 0 筆。也不要為此放寬讀取政策，不然會繞過封鎖和檢舉的隱藏規則。
 
+## 16. 社群推播（2026-12-22 已套用）
+
+遷移檔：`supabase-migration-2026-12-22-social-push.sql`；程式：`supabase/functions/habitly-reminders`（`social.js` 整理文字，`index.ts` 負責送）
+
+- 按讚、留言、追蹤、加入習慣，以及私人帳號收到的追蹤要求，App 關著也收得到。使用者要在設定打開「社群通知」，並允許瀏覽器通知。
+- 沿用每分鐘執行的 `habitly-reminders` 排程，所以最慢約一分鐘會送到。只送 15 分鐘內、還沒讀過的；處理過的記在 `habitly_notifications.pushed_at`、`habitly_follows.request_pushed_at`，不會重複送。
+- 同一篇貼文的讚、留言會合併；一次超過 3 則就合併成「你有 N 則新通知」。封鎖的人不會送。
+- 點通知會打開那篇貼文（`?post=`）、對方的個人頁（`?u=`）或通知列表（`?notifications=1`）。
+- 通知文字要和 App 的 `notificationText` 一致，新增通知種類時兩邊都要改。
+- 改了雲端函式要重新部署（`verify_jwt` 要關，函式自己會檢查排程暗號）。要先跑 SQL 再部署。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**

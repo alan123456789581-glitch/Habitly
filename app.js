@@ -233,9 +233,16 @@ function readPendingProfile() {
   localStorage.removeItem(PENDING_PROFILE_KEY);
   return null;
 }
+// 點社群推播打開的連結：?post=<貼文編號>（&comments=1 展開留言）或 ?notifications=1，登入完成再打開
+let pendingPushTarget = null;
+function capturePushTarget(query) {
+  if (isGroupId(query.get("post"))) pendingPushTarget = { postId: query.get("post"), comments: query.get("comments") === "1" };
+  else if (query.get("notifications") === "1") pendingPushTarget = { list: true };
+}
 (function captureInviteFromUrl() {
   const query = new URLSearchParams(window.location.search);
-  if (!query.has("join") && !query.has("u")) return;
+  if (!["join", "u", "post", "notifications"].some((key) => query.has(key))) return;
+  if (supabaseEnabled) capturePushTarget(query);
   const group = query.get("join");
   if (supabaseEnabled && isGroupId(group)) {
     safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group, from: cleanHandle(query.get("from")).slice(0, 30), at: Date.now() }));
@@ -247,6 +254,9 @@ function readPendingProfile() {
   query.delete("join");
   query.delete("from");
   query.delete("u");
+  query.delete("post");
+  query.delete("comments");
+  query.delete("notifications");
   const rest = query.toString();
   history.replaceState(history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
 })();
@@ -3612,6 +3622,7 @@ function openSettings() {
   document.getElementById("setting-language").value = settings.language === "en" ? "en" : "zh";
   document.getElementById("setting-private").checked = settings.private;
   document.getElementById("setting-social-alerts").checked = Boolean(settings.socialAlerts) && browserNotificationsAllowed();
+  document.getElementById("setting-social-alerts").closest(".setting-row").querySelector("span").textContent = socialAlertsHint();
   settingsModal.classList.add("open");
   refreshAccountSecurity();
 }
@@ -4113,7 +4124,7 @@ function browserNotificationsAllowed() {
   return "Notification" in window && Notification.permission === "granted";
 }
 // ── 習慣提醒：有設定時段的習慣，開始前 10 分鐘提醒 ──
-// 瀏覽器支援推播時交給伺服器（supabase/functions/habitly-reminders），網頁關著也收得到；
+// 瀏覽器支援推播時交給伺服器（supabase/functions/habitly-reminders），網頁關著也收得到，社群通知也走同一個訂閱；
 // 不支援（例如 iPhone 沒有加入主畫面）時，App 開著才會在畫面上提醒
 let reminderPushActive = false;
 const REMINDER_LEAD_MINUTES = 10;
@@ -4167,10 +4178,10 @@ function pushKeyBytes(text) {
   const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
-// 有登入、開著提醒、瀏覽器允許通知時，讓這台裝置訂閱推播並告訴伺服器
+// 有登入、開著習慣提醒或社群通知、瀏覽器允許通知時，讓這台裝置訂閱推播並告訴伺服器
 async function setupReminderPush() {
   reminderPushActive = false;
-  if (!supabaseUser || !settings.notifications || !reminderPushSupported() || Notification.permission !== "granted") return;
+  if (!supabaseUser || (!settings.notifications && !settings.socialAlerts) || !reminderPushSupported() || Notification.permission !== "granted") return;
   try {
     const registration = await navigator.serviceWorker.register("sw.js");
     await navigator.serviceWorker.ready;
@@ -4213,6 +4224,15 @@ function reminderHint() {
   const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone;
   if (iPhone && !standalone) return "有設定時段的習慣，開始前 10 分鐘提醒。iPhone 要先在 Safari 按「分享 → 加入主畫面」，從主畫面打開才收得到通知";
   return "有設定時段的習慣，開始前 10 分鐘提醒（這個瀏覽器要開著 App 才收得到）";
+}
+// 設定裡「社群通知」的說明，同樣依這台裝置來寫
+function socialAlertsHint() {
+  const base = "有人按讚、留言、追蹤你或加入你的習慣時通知你";
+  if (!reminderPushSupported()) {
+    return isIOSDevice() && !runningStandalone() ? `${base}。iPhone 要先加入主畫面，從主畫面打開才收得到` : `${base}（這個瀏覽器要開著 App 才收得到）`;
+  }
+  if (Notification.permission === "denied") return `${base}。瀏覽器封鎖了 Habitly 的通知，要到網站設定允許`;
+  return `${base}（關掉 App 也收得到）`;
 }
 function notificationText(item) {
   const detail = item.detail ? escapeHtml(item.detail) : "";
@@ -4259,11 +4279,16 @@ async function loadNotifications() {
   const items = Array.isArray(data?.items) ? data.items : [];
   const fresh = items.filter((item) => !item.read && !notificationState.seen.has(item.id));
   items.forEach((item) => notificationState.seen.add(item.id));
-  // 第一次載入不跳提醒，之後只有 App 在背景時才跳
-  if (notificationState.loaded && fresh.length && settings.socialAlerts && browserNotificationsAllowed() && document.hidden) {
+  // 第一次載入不跳提醒，之後只有 App 在背景時才跳；這台裝置收得到推播的話由伺服器送，不重複跳
+  if (notificationState.loaded && fresh.length && settings.socialAlerts && !reminderPushActive && browserNotificationsAllowed() && document.hidden) {
     fresh.slice(0, 3).forEach((item) => {
       const text = notificationText(item).replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-      new Notification("Habitly", { body: `${item.name || item.handle || tr("有人")} ${tr(text)}`, tag: item.id });
+      try {
+        new Notification("Habitly", { body: `${item.name || item.handle || tr("有人")} ${tr(text)}`, tag: item.id });
+      } catch (error) {
+        // Android 的 Chrome 不能直接這樣跳通知，只能靠推播
+        console.warn("無法顯示瀏覽器通知：", error);
+      }
     });
   }
   notificationState.items = items;
@@ -4654,6 +4679,29 @@ async function resumePendingLinks() {
   localStorage.removeItem(PENDING_PROFILE_KEY);
   const openedInvite = await resumePendingInvite();
   if (profileTarget && !openedInvite) openUserProfile(profileTarget.handle);
+  else if (!openedInvite) openPushTarget();
+}
+function openPushTarget() {
+  const target = pendingPushTarget;
+  pendingPushTarget = null;
+  if (!target || !supabaseUser) return;
+  if (target.list) document.getElementById("open-notifications").click();
+  else focusPostInFeed(target.postId, { openCommentsToo: target.comments });
+}
+// App 開著時點了推播：背景程式把連結傳過來
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type !== "habitly-open") return;
+    const query = new URL(event.data.url, window.location.href).searchParams;
+    const handle = cleanHandle(query.get("u"));
+    if (supabaseUser && /^[a-z0-9._-]{1,30}$/.test(handle)) {
+      openUserProfile(handle);
+      return;
+    }
+    capturePushTarget(query);
+    // 還沒登入就先留著，登入完成會接著打開
+    if (supabaseUser) openPushTarget();
+  });
 }
 // 從邀請連結來的就問要不要加入；有打開視窗就回傳 true
 async function resumePendingInvite() {

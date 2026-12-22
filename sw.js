@@ -1,4 +1,4 @@
-// Habitly 背景程式：網頁關著時也能收到伺服器送來的習慣提醒，點通知就回到 App
+// Habitly 背景程式：網頁關著時也能收到伺服器送來的習慣提醒和社群通知，點通知就回到 App
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
@@ -24,7 +24,11 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const open = windows.find((client) => client.url.startsWith(self.registration.scope));
-    if (open) return open.focus();
+    if (open) {
+      // App 已經開著：請它打開通知指的貼文或個人頁，不用重新載入
+      open.postMessage({ type: "habitly-open", url: target });
+      return open.focus();
+    }
     return self.clients.openWindow(target);
   })());
 });
