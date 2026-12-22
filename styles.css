@@ -262,8 +262,6 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .comment-meta strong{font-size:13px}
 .comment-meta small{color:var(--muted);font-size:11px}
 .comment-main p{margin:3px 0 0!important;font-size:14px!important;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
-.delete-comment{margin-left:auto;border:0;background:transparent;color:var(--muted);font:500 11px inherit;cursor:pointer}
-.delete-comment:hover{color:var(--miss)}
 .comment-empty{margin:0!important;color:var(--muted)!important;font-size:13px!important}
 .comment-form{display:flex;gap:8px}
 .comment-form input{flex:1;min-width:0;border:1px solid var(--line);border-radius:999px;padding:9px 14px;font:inherit;background:var(--surface);color:var(--ink);outline:0}
@@ -412,7 +410,7 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .hm-day{position:relative;aspect-ratio:1;min-width:0;border:0;border-radius:10px;background:transparent;color:var(--ink);font:600 13px inherit;cursor:pointer;padding:0}
 .hm-day:not(:disabled):hover{background:var(--surface-2)}
 .hm-day.done,.hm-day.done:hover{background:var(--habit-c);color:#fff}
-.hm-day.missed{box-shadow:inset 0 0 0 1.5px rgba(217,83,79,.45)}
+.hm-day.missed{box-shadow:inset 0 0 0 1.5px var(--line)}
 .hm-day.today{box-shadow:inset 0 0 0 2px var(--habit-c)}
 .hm-day.off,.hm-day.upcoming{color:var(--muted);font-weight:500}
 .hm-day.skipped{color:var(--muted);text-decoration:line-through}
@@ -565,7 +563,7 @@ button,input,select,textarea,.handle-input,.search,.nav-item,.habit-check,.habit
 .habit-card:active:not(:has(button:active)),.habit-item:active:not(:has(button:active)){transform:scale(.985)}
 .overview-post:active,.activity-item:active,.group-side-item:active,.group-post:active,.extra-habit-option:active,.day-row-open:active,.profile-card:active{transform:scale(.98)}
 .like-btn:active,.comment-toggle:active{transform:scale(.9)}
-.text-btn:active,.feed-tabs button:active,.logout-btn:active,.auth-switch:active,.delete-post:active,.delete-comment:active,.remove-media:active{opacity:.55}
+.text-btn:active,.feed-tabs button:active,.logout-btn:active,.auth-switch:active,.delete-post:active,.remove-media:active{opacity:.55}
 .mobile-nav-item svg{transition:transform var(--dur-fast) var(--ease-out)}
 .mobile-nav-item:active svg{transform:scale(.86)}
 .mobile-nav-item.active svg{animation:nav-pop .42s var(--ease-out)}
@@ -931,10 +929,6 @@ span.user-count{cursor:default}
 /* 建立個人檔案畫面：舊帳號連結 Google / Facebook */
 .auth-link-existing .auth-link{margin-left:4px}
 /* 檢舉與封鎖 */
-.comment-meta .report-btn{margin-left:auto;border:0;background:transparent;color:var(--muted);font:500 11px inherit;cursor:pointer}
-.comment-meta .report-btn:hover{color:var(--miss)}
-.comment-meta .report-btn+.delete-comment{margin-left:0}
-.report-btn:active{opacity:.55}
 .report-reasons{display:grid;gap:8px;margin:0 0 6px}
 .modal label.report-reason{display:flex;align-items:center;gap:10px;margin:0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--ink);font-size:14px;font-weight:500;cursor:pointer}
 .modal label.report-reason input{display:inline-block;width:auto;margin:0;accent-color:var(--accent)}
@@ -954,10 +948,6 @@ span.user-count{cursor:default}
 .delete-confirm-input input{flex:1;min-width:0;border:0;outline:0;margin:0;padding:10px 6px;font:inherit;background:transparent;color:var(--ink)}
 .delete-account-modal .form-error{min-height:18px;margin:8px 0;color:#d9534f;font-size:12px}
 /* 編輯貼文和留言 */
-.comment-meta .edit-comment{margin-left:auto;border:0;background:transparent;color:var(--muted);font:500 11px inherit;cursor:pointer}
-.comment-meta .edit-comment:hover{color:var(--indigo)}
-.comment-meta .edit-comment+.delete-comment{margin-left:0}
-.edit-comment:active{opacity:.55}
 .edit-form{margin:12px 0}
 .edit-form-comment{margin:6px 0 2px}
 .edit-input{display:block;width:100%;resize:vertical;min-height:44px;border:1px solid var(--indigo);border-radius:9px;padding:10px 12px;font:inherit;font-size:15px;line-height:1.55;color:var(--ink);background:#fff;outline:0}
@@ -1025,4 +1015,81 @@ span.user-count{cursor:default}
 
   /* iPhone 的 Safari 點到小於 16px 的輸入框會把整個畫面放大 */
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),textarea,select,.modal input,.modal select,.modal textarea,.auth-form input,.auth-form select,.post-composer textarea,.edit-input,.edit-form-comment .edit-input{font-size:16px}
+}
+
+/* 打卡提示的第二行：連續天數、會不會分享 */
+.toast-details{display:block;margin-top:1px;font-size:12px;font-weight:500;opacity:.75}
+.toast-details span+span::before{content:" · "}
+
+/* 記錄視窗：狀態直接點選，不用開下拉選單 */
+.status-picker{display:flex;gap:4px;margin:4px 0 16px;padding:4px;border-radius:12px;background:var(--surface-2)}
+.modal .status-picker label{position:relative;flex:1;display:block;margin:0;cursor:pointer}
+.modal .status-picker input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.status-picker span{display:grid;place-items:center;min-height:40px;border-radius:9px;color:var(--muted);font-size:14px;font-weight:600;transition:background .15s,color .15s}
+.status-picker input:checked+span{background:var(--surface);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+.dark-theme .status-picker input:checked+span{background:var(--line)}
+.status-picker input[value="completed"]:checked+span,.dark-theme .status-picker input[value="completed"]:checked+span{background:var(--done);color:#fff}
+.status-picker input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.reflection-modal .reflection-media-list:empty{display:none}
+.reflection-modal .reflection-media-list{margin:12px 0 0}
+.reflection-modal .post-photo-pick{margin:12px 0 4px}
+.reflection-modal .media-hint{margin:0 0 14px}
+.reflection-modal .reflection-media-item{width:96px;height:96px;border-radius:12px}
+.reflection-modal .remove-media{isolation:isolate;position:absolute;top:0;right:0;display:grid;place-items:center;width:34px;height:34px;margin:0;border-radius:50%;color:#fff;font-size:17px;line-height:1}
+.reflection-modal .remove-media::before{content:"";position:absolute;inset:5px;z-index:-1;border-radius:50%;background:rgba(0,0,0,.6)}
+.reflection-modal .group-hint{margin:10px 0 0}
+.reflection-modal>.primary-btn.full{margin-top:16px}
+
+/* 今天全部完成 */
+.today-done{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:14px;background:var(--done-soft)}
+.today-done>div{flex:1;min-width:0}
+.today-done strong,.today-done div span{display:block}
+.today-done strong{font-size:14px}
+.today-done div span{margin-top:2px;color:var(--muted);font-size:12px}
+.today-done-icon{font-size:22px}
+.today-done .secondary-btn{flex:none}
+
+.comment-more{width:32px;height:32px;margin:-6px -6px -6px auto;font-size:17px}
+
+/* 貼文的愛心、留言：線條圖示，按過讚填滿 */
+.post-actions .like-btn,.post-actions .comment-toggle{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-variant-numeric:tabular-nums}
+.like-icon,.comment-icon{display:inline-grid}
+.like-icon .icon-svg,.comment-icon .icon-svg{width:22px;height:22px;vertical-align:0}
+.like-btn.liked .icon-svg{fill:currentColor}
+.group-post-main .post-stats .icon-svg{width:13px;height:13px}
+.post-habit-main .group-count{display:flex;align-items:center;gap:4px}
+.post-habit-main .group-count .icon-svg{flex:none;width:15px;height:15px}
+.post-habit-main .group-count span{display:inline;margin:0;color:inherit;font-size:inherit}
+
+/* 新增習慣：常見習慣一排，可以左右滑 */
+.habit-suggestions{display:flex;gap:8px;margin:-4px -28px 0;padding:2px 28px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.habit-suggestions[hidden]{display:none}
+.habit-suggestions::-webkit-scrollbar{display:none}
+.habit-suggestions button{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:36px;padding:0 13px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:500 13px inherit;font-family:inherit;white-space:nowrap;cursor:pointer}
+.habit-suggestions button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-strong)}
+.dark-theme .habit-suggestions button[aria-pressed="true"]{color:#5cc0ff}
+@media(min-width:621px){.habit-suggestions{flex-wrap:wrap;margin:-4px 0 0;padding:0;overflow:visible}}
+.picker-field .status-picker{margin:0}
+
+/* 星期改成圓形按鈕，手指比較好點 */
+.modal .weekday-options{justify-content:space-between;gap:6px;margin:0 0 14px}
+.modal .weekday-options label{position:relative;display:grid;place-items:center;flex:1 1 0;min-width:0;max-width:40px;aspect-ratio:1;margin:0;border:1px solid var(--line);border-radius:50%;color:var(--ink);font-size:14px;font-weight:600}
+.modal .weekday-options.hidden{display:none}
+.modal .weekday-options input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.modal .weekday-options label:has(input:checked){border-color:var(--accent);background:var(--accent);color:#fff}
+.modal .weekday-options label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+
+/* 看大圖 */
+.journal-photo{padding:0;border:0;border-radius:8px;background:transparent;line-height:0;cursor:zoom-in}
+.post-image{cursor:zoom-in}
+#photo-modal{background:rgba(0,0,0,.94)}
+#photo-modal .photo-modal{display:flex;flex-direction:column;width:min(1100px,100%);padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;overflow:hidden}
+#photo-modal .modal-header{justify-content:flex-end;margin:0;padding:8px;background:transparent;border:0}
+#photo-modal .modal-header::before{display:none}
+#photo-modal .close-modal{width:44px;height:44px;margin:0;background:rgba(255,255,255,.16);color:#fff}
+.photo-modal-stage{flex:1;min-height:0;display:grid;place-items:center;cursor:zoom-out}
+.photo-modal-stage img{display:block;max-width:100%;max-height:calc(100dvh - 110px);object-fit:contain;border-radius:8px}
+@media(max-width:620px){
+  #photo-modal .photo-modal{height:100dvh;max-height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+  .photo-modal-stage img{max-height:calc(100dvh - 130px);border-radius:0}
 }
