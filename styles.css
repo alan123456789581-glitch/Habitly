@@ -147,6 +147,7 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .modal input:focus,.modal select:focus,.modal textarea:focus,.auth-form input:focus,.handle-input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .modal label,.auth-form label{color:var(--ink)}
 .share-toggle{display:flex!important;align-items:flex-start;gap:8px;background:var(--accent-soft);border-radius:10px;padding:10px 12px;font-weight:500!important;line-height:1.5}
+.share-toggle.hidden{display:none!important}
 .share-toggle input{display:inline-block!important;width:auto!important;margin:3px 0 0!important;accent-color:var(--accent)}
 .switch input:checked+i{background:var(--accent)}
 .color-choice.selected{border-color:var(--ink)}
@@ -1182,3 +1183,23 @@ html[lang="en"] .group-day-label{min-width:58px}
 /* 還沒有習慣的新使用者 */
 #overview.no-habits>.stats-grid,#overview.no-habits .week-panel{display:none}
 #overview.no-habits .dashboard-bottom{grid-template-columns:minmax(0,1fr)}
+
+/* 第一次打卡：選公開或只給自己看 */
+.share-ask-modal .modal-header .eyebrow{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;line-height:1.5}
+.share-ask-modal:focus{outline:none}
+.share-choices{display:grid;grid-auto-rows:1fr;gap:10px}
+.share-choice{display:flex;align-items:flex-start;gap:12px;width:100%;min-height:72px;padding:14px;border:1px solid var(--muted);border-radius:12px;background:var(--surface);color:var(--ink);font-family:inherit;text-align:left;cursor:pointer}
+.share-choice .icon-svg{flex:none;width:22px;height:22px;margin-top:1px}
+.share-choice-text{flex:1;min-width:0}
+.share-choice-text strong,.share-choice-text span{display:block}
+.share-choice-text strong{font-size:16px;font-weight:700;line-height:1.5}
+.share-choice-text span{margin-top:2px;font-size:13px;font-weight:400;line-height:1.5;text-wrap:pretty}
+.share-choice-text span+span{margin-top:4px}
+.share-choice:active{transform:scale(.98);background:var(--surface-2)}
+.share-choice:focus-visible{border-radius:12px}
+@media(hover:hover){.share-choice:hover{background:var(--surface-2)}}
+.share-ask-foot{margin:14px 0 0;color:var(--muted);font-size:12px;line-height:1.5;text-wrap:pretty}
+/* 手機：詢問視窗開著時，提示訊息移到最上面，才不會蓋住選項 */
+@media(max-width:620px){html:has(#share-ask-modal.open) .toast-region{top:calc(12px + env(safe-area-inset-top));bottom:auto}}
+/* 寫心得：分享勾選下方的說明 */
+.share-toggle-hint{display:block;margin-top:4px;font-size:12px;font-weight:400;line-height:1.5;text-wrap:pretty}

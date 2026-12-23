@@ -39,6 +39,7 @@ const UI_ICONS = {
   eyeOff: '<path d="M9.9 5.7A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.7M6.3 7.3A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5a9.3 9.3 0 0 0 4.5-1.2"/><path d="M10 10a3 3 0 0 0 4.1 4.2M4 4l16 16"/>',
   heart: '<path d="M12 20.3C6.4 16.5 3 13.3 3 9.4A4.9 4.9 0 0 1 12 6.7a4.9 4.9 0 0 1 9 2.7c0 3.9-3.4 7.1-9 10.9z"/>',
   comment: '<path d="M20.5 11.5a8.3 8.3 0 0 1-12 7.5L3.5 20.5l1.5-4.8a8.3 8.3 0 1 1 15.5-4.2z"/>',
+  person: '<circle cx="12" cy="9" r="3.2"/><path d="M6.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/>',
   people: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/><circle cx="17" cy="8" r="2.5"/><path d="M15.5 13.2c2.4-.3 4.4 1 5 3.8"/>'
 };
 function uiIcon(name) {
@@ -1227,7 +1228,7 @@ const SYNC_SET_FIELDS = new Set(["skips"]);
 function mergeSyncData(base, local, remote, field = "") {
   if (sameData(local, remote) || sameData(remote, base)) return local;
   if (sameData(local, base)) return adoptSyncData(local, remote);
-  if (isPlainObject(local) && isPlainObject(remote)) return mergeSyncObject(isPlainObject(base) ? base : {}, local, remote);
+  if (isPlainObject(local) && isPlainObject(remote)) return mergeSyncObject(isPlainObject(base) ? base : {}, local, remote, field);
   const lists = [base, local, remote].map((value) => (Array.isArray(value) ? value : value === undefined ? [] : null));
   if (lists.every(Boolean)) return mergeSyncList(lists[0], lists[1], lists[2], field, local);
   return local;
@@ -1238,13 +1239,36 @@ function adoptSyncData(local, remote) {
   if (Array.isArray(local) && Array.isArray(remote) && syncItemKey([local, remote])) return mergeSyncList(cloneData(local), local, remote, "", local);
   return cloneData(remote);
 }
-function mergeSyncObject(base, local, remote) {
+// 「打卡自動分享」的開關（autoShare）和「選過了」（autoShareChosen）合起來才是一個選擇，不能一欄一欄分開合併，
+// 不然會湊出「選過了，而且是開」這種沒有人選過的組合。只有一邊改過就用那一邊；兩邊都改而且不一樣，以不公開為準。
+const SHARE_CHOICE_FIELDS = ["autoShare", "autoShareChosen"];
+const SHARE_CHOICE_ORDER = ["off-chosen", "off", "on-chosen", "unset"];
+function shareChoiceOf(source) {
+  const chosen = source?.autoShareChosen === true;
+  if (source?.autoShare === false) return chosen ? "off-chosen" : "off";
+  return chosen ? "on-chosen" : "unset";
+}
+// 回傳要整組採用的那一邊；兩邊一樣時回傳 null，照一般的方式合併就好
+function mergeShareChoice(base, local, remote) {
+  const [before, mine, theirs] = [base, local, remote].map(shareChoiceOf);
+  if (mine === theirs) return null;
+  let winner = SHARE_CHOICE_ORDER.indexOf(mine) < SHARE_CHOICE_ORDER.indexOf(theirs) ? local : remote;
+  if (theirs === before) winner = local;
+  else if (mine === before) winner = remote;
+  return SHARE_CHOICE_FIELDS.map((key) => [key, winner[key]]);
+}
+function mergeSyncObject(base, local, remote, field = "") {
+  const shareChoice = field === "settings" ? mergeShareChoice(base, local, remote) : null;
   new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach((key) => {
     const merged = mergeSyncData(base[key], local[key], remote[key], key);
     // 清單合併後變成空的、而且有一邊本來就沒有這個欄位（例如某天的額外行程刪光後整天拿掉）
     const dropEmpty = Array.isArray(merged) && !merged.length && (local[key] === undefined || remote[key] === undefined);
     if (merged === undefined || dropEmpty) delete local[key];
     else local[key] = merged;
+  });
+  shareChoice?.forEach(([key, value]) => {
+    if (value === undefined) delete local[key];
+    else local[key] = value;
   });
   return local;
 }
@@ -1292,10 +1316,16 @@ function applyRemoteData(remoteData, revision) {
   if (syncPending) keepUnsynced();
   return true;
 }
+// 把帳號的設定套用到畫面。settings 一開始讀的是這台裝置上次留下的設定，可能是上一個人的：
+// 先整個清掉，這個帳號沒有的欄位就回到預設值或不存在，不會沿用上一個人的（例如社群通知、選過要不要分享）
+function adoptAccountSettings() {
+  Object.keys(settings).forEach((key) => delete settings[key]);
+  Object.assign(settings, initialAppData.settings, appData.settings);
+}
 function refreshAfterSync() {
   normalizeHabitData();
   Object.assign(profile, appData.user);
-  Object.assign(settings, appData.settings || {});
+  adoptAccountSettings();
   sessionHandle = appData.user?.handle || sessionHandle;
   saveAppDataCopy();
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
@@ -1308,6 +1338,9 @@ function refreshAfterSync() {
   renderHabitViews();
   renderHabitDetails();
   renderCalendar();
+  // 別的裝置剛改了分享的選擇或私人帳號：打開中的開關和詢問視窗跟著更新
+  document.getElementById("setting-auto-share").checked = autoShareEnabled();
+  refreshShareAsk();
 }
 async function pushRemoteData() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1445,7 +1478,7 @@ function finishRemoteLogin(user) {
   Object.assign(profile, appData.user);
   normalizeHabitData();
   document.body.classList.add("authenticated");
-  Object.assign(settings, appData.settings || {});
+  adoptAccountSettings();
   safeSetItem("habitly-settings", JSON.stringify(settings));
   applyTheme();
   applyWeekStart();
@@ -1810,6 +1843,8 @@ async function createRemoteProfile(user, { name, handle }) {
   Object.assign(appData, JSON.parse(JSON.stringify(source)));
   appData.user = { ...initialAppData.user, ...(source.user || {}), name, handle, id: user.id };
   appData.settings = { ...initialAppData.settings, ...(appData.settings || {}) };
+  // 新的雲端帳號一定還沒選過要不要分享，從本機帳號搬過來的資料也一樣
+  delete appData.settings.autoShareChosen;
   const newData = JSON.stringify(appData);
   let result;
   try {
@@ -1905,6 +1940,7 @@ function handleSessionEnded(switched = false) {
     return;
   }
   sessionEnding = true;
+  discardShareAsk();
   // 還沒寫進這台裝置的變更現在寫好。已經寫好、後來不見的，是登出的分頁幫忙傳上去了，不用再留
   const unsaved = Boolean(persistTimer) || (syncPending && unsyncedKept !== "device");
   stopPersisting();
@@ -2281,12 +2317,15 @@ function openRecordEditor(record) {
   reflectionMedia = logMediaItems(log).map((item) => ({ ...item }));
   reflectionUploads = [];
   document.getElementById("reflection-media-hint").textContent = MEDIA_HINT;
-  // 已經完成過的紀錄不再重複分享；登入雲端帳號時預設勾選分享
+  // 已經完成過的紀錄不再重複分享；選過公開的人預設勾選，還沒選過或選了只給自己看的人預設不勾
   // offerShare：剛用一鍵打卡完成、還沒分享出去，按「寫心得」進來時仍可分享（連同筆記一起）
   const shareToggle = document.getElementById("reflection-share");
   const canShare = Boolean(supabaseEnabled && supabaseUser) && (log?.status !== "completed" || record.offerShare) && isToday;
   shareToggle.checked = canShare && autoShareEnabled();
   record.canShare = canShare;
+  document.getElementById("reflection-share-hint").textContent = settings.private
+    ? "只有你核准的粉絲看得到，包括這個習慣的完成日期。心得會一起發出去，照片和影片不會。"
+    : "登入 Habitly 的人都看得到，包括這個習慣的完成日期。心得會一起發出去，照片和影片不會。";
   syncReflectionShare();
   const groupHint = document.getElementById("reflection-group-hint");
   const sharedHabit = Boolean(record.habit.groupId && supabaseEnabled && supabaseUser);
@@ -2314,9 +2353,20 @@ reflectionModal.addEventListener("change", (event) => {
 function reflectionSnapshot() {
   return JSON.stringify([reflectionStatus(), document.getElementById("reflection-note").value.trim(), reflectionMedia.map((item) => item.path || item.preview || item.src || item.name || "")]);
 }
-// 登入雲端帳號時，打卡完成預設會分享到動態；可以在設定關掉
+// 打卡自動分享：一定要自己選過公開才算開。預設值也會存成 autoShare: true，所以不能只看它；
+// 沒選過的人沒有 autoShareChosen 這個欄位（不要放進 initialAppData 的預設值，合併時會蓋掉別台裝置的選擇）
 function autoShareEnabled() {
-  return settings.autoShare !== false;
+  return settings.autoShareChosen === true && settings.autoShare !== false;
+}
+function autoShareUnanswered() {
+  return settings.autoShareChosen !== true && settings.autoShare !== false;
+}
+function setAutoShare(on) {
+  settings.autoShare = on;
+  settings.autoShareChosen = true;
+  // 改成不分享：還在排隊等補發的也不發了
+  if (!on) localStorage.removeItem(PENDING_SHARE_KEY);
+  saveSettings();
 }
 function renderReflectionMedia() {
   const list = document.getElementById("reflection-media-list");
@@ -2381,16 +2431,28 @@ function quickComplete(habit, date) {
   const applied = previous ? { ...previous, status: "completed" } : { date, status: "completed", note: "", media: [] };
   if (index >= 0) habit.logs[index] = applied;
   else habit.logs.push(applied);
-  // 登入雲端帳號、也沒有在設定關掉時，會分享到動態；等提示收起來（沒按復原）才發佈
-  const canShare = date === currentDateKey() && Boolean(supabaseEnabled && supabaseUser);
-  let sharing = canShare && autoShareEnabled();
+  const isToday = date === currentDateKey();
+  const canShare = isToday && Boolean(supabaseEnabled && supabaseUser);
+  const checkin = { habit, date, applied, previous, isToday, canShare };
+  afterRecordSaved(habit);
+  cheerCheckin(habit, date);
+  if (canShare && autoShareUnanswered() && shareAskedOn !== date) {
+    // 還沒選過要不要分享：打卡先寫進這台裝置，再問一次
+    flushPersist();
+    openShareAsk(checkin);
+    return;
+  }
+  showQuickCompleteToast(checkin, canShare && autoShareEnabled());
+}
+// 打卡完成的提示。share：自己選過公開才會是 true；等提示收起來（沒按復原）才發佈
+function showQuickCompleteToast({ habit, date, applied, previous, isToday, canShare }, share) {
+  let sharing = share;
   const shareNoted = sharing && setPendingShare(habit.id, true);
   const cancelShare = () => {
     if (sharing) setPendingShare(habit.id, false);
     sharing = false;
   };
-  afterRecordSaved(habit);
-  const toast = celebrateCheckin(habit, date, {
+  const toast = showCheckinToast(habit, date, {
     details: sharing ? ["會分享到動態"] : [],
     actions: [
       {
@@ -2416,9 +2478,129 @@ function quickComplete(habit, date) {
         withShareLock(() => (shareNoted && !readPendingShares()[habit.id] ? false : shareCheckin(habit)));
       } else cancelShare();
     }
-  });
+  }, isToday);
   if (sharing) pendingShareToast = toast;
 }
+// ───────────── 第一次打卡：公開或只給自己看 ─────────────
+// 還沒選過的人一鍵打今天的卡時問一次。打卡在問之前就存好了；沒有明確選公開（關掉、離開、登出）就不發，之後也不補發。
+const SHARE_ASK_GUARD = 700;
+const SHARE_ASK_AFTER = 400;
+const shareAskModal = document.getElementById("share-ask-modal");
+// 正在問的那次打卡：{ checkin, userId, shown, readyFrom }；shown 是畫面上的內容，readyFrom 是從什麼時候開始算 0.7 秒
+let shareAsk = null;
+let shareAskClosedAt = -Infinity;
+// 選完視窗就關了，但手可能還按著 Enter 或空白鍵：放開之前，重複觸發的都不算
+let shareAskKeyHeld = false;
+// 今天問過了（只記在這次開啟的 App 裡）：關掉沒選的人，同一天不再問
+let shareAskedOn = "";
+document.getElementById("share-ask-public").insertAdjacentHTML("afterbegin", uiIcon("people"));
+document.getElementById("share-ask-private").insertAdjacentHTML("afterbegin", uiIcon("person"));
+function renderShareAsk() {
+  const followersOnly = Boolean(settings.private);
+  const shown = `${followersOnly}|${shareAsk.checkin.habit.name}`;
+  if (shareAsk.shown === shown) return;
+  // 剛打開，或開著的時候別的裝置改了私人帳號：文字換了就重新算 0.7 秒，才不會按到剛變成「公開」的按鈕
+  shareAsk.shown = shown;
+  shareAsk.readyFrom = performance.now();
+  document.getElementById("share-ask-habit").textContent = shareAsk.checkin.habit.name;
+  document.getElementById("share-ask-public-title").textContent = followersOnly ? "分享給粉絲" : "公開";
+  document.getElementById("share-ask-public-text").textContent = followersOnly
+    ? "習慣名稱、頻率和時間會發到社群動態，只有你核准的粉絲看得到，也能加入。他們也看得到這個習慣的完成日期，包括以前的。"
+    : "習慣名稱、頻率和時間會發到社群動態，登入 Habitly 的人都看得到，也能加入。這個習慣的完成日期也會公開，包括以前的。";
+  document.getElementById("share-ask-shared-note").textContent = followersOnly
+    ? "共同習慣例外：夥伴和你核准的粉絲，仍看得到你完成的日期。"
+    : "共同習慣例外：夥伴和其他登入的人，仍看得到你完成的日期。";
+}
+function openShareAsk(checkin) {
+  shareAsk = { checkin, userId: supabaseUser.id, shown: "", readyFrom: 0 };
+  shareAskedOn = checkin.date;
+  renderShareAsk();
+  shareAskModal.classList.add("open");
+  const dialog = shareAskModal.querySelector(".modal");
+  dialog.scrollTop = 0;
+  // 焦點放在視窗本身，不放在任何一個選項：不預選，按著 Enter 也不會誤選
+  dialog.focus({ preventScroll: true });
+}
+function hideShareAsk() {
+  const ask = shareAsk;
+  shareAsk = null;
+  shareAskClosedAt = performance.now();
+  shareAskKeyHeld = true;
+  shareAskModal.classList.remove("open");
+  return ask;
+}
+// 登出或換帳號：關掉視窗，不存選擇也不發
+function discardShareAsk() {
+  if (shareAsk) hideShareAsk();
+}
+// answer："public"、"private"，或空的（關掉、沒選）
+function answerShareAsk(answer) {
+  if (!shareAsk) return;
+  const { checkin, userId } = hideShareAsk();
+  if (sessionEnding || loggingOut || supabaseUser?.id !== userId) return;
+  const { habit, date } = checkin;
+  if (answer) {
+    setAutoShare(answer === "public");
+    flushPersist();
+  }
+  focusAfterShareAsk(habit);
+  // 回答前習慣被刪掉、打卡被取消（別的裝置同步過來）：只存選擇
+  if (!appData.habits.includes(habit) || !isHabitCompletedOn(habit, date)) return;
+  // 過了午夜才回答：打卡是昨天的，也只存選擇不發文
+  showQuickCompleteToast(checkin, answer === "public" && date === currentDateKey());
+}
+// 焦點回到剛才打卡的地方；畫面重畫過，所以找同一個習慣的圓圈
+function focusAfterShareAsk(habit) {
+  const visible = (element) => element.getClientRects().length > 0;
+  const top = [...document.querySelectorAll(".modal-backdrop.open")].pop();
+  const target = top
+    ? [...top.querySelectorAll("#habit-page-check, .close-modal")].sort((a, b) => Number(b.id === "habit-page-check") - Number(a.id === "habit-page-check")).find(visible)
+    : [...document.querySelectorAll(`[data-habit-id="${CSS.escape(habit.id)}"] .habit-check`)].find(visible);
+  target?.focus({ preventScroll: true });
+}
+// 同步之後：已經在別的裝置選過就不用再問（這次打卡不發）；還沒選過就更新文字
+function refreshShareAsk() {
+  if (!shareAsk) return;
+  if (autoShareUnanswered()) renderShareAsk();
+  else answerShareAsk("");
+}
+[["share-ask-public", "public"], ["share-ask-private", "private"]].forEach(([id, answer]) => {
+  document.getElementById(id).addEventListener("click", (event) => {
+    if (shareAsk && event.timeStamp - shareAsk.readyFrom >= SHARE_ASK_GUARD) answerShareAsk(answer);
+  });
+});
+document.getElementById("close-share-ask").addEventListener("click", () => answerShareAsk(""));
+// 連點兩下：視窗剛出現（或文字剛換）時不接受點擊，才不會誤選；剛選完也擋一下，第二下才不會點到後面別的習慣。
+// 鍵盤、返回鍵和下滑關閉送出的點擊 detail 是 0，不受影響
+document.addEventListener("click", (event) => {
+  if (!event.detail) return;
+  const tooSoon = shareAsk ? event.timeStamp - shareAsk.readyFrom < SHARE_ASK_GUARD : event.timeStamp - shareAskClosedAt < SHARE_ASK_AFTER;
+  if (!tooSoon) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+// 用鍵盤選完還按著不放：焦點已經回到打卡的圓圈，不能讓它接著打開寫心得
+document.addEventListener("keydown", (event) => {
+  if (!shareAskKeyHeld || !["Enter", " "].includes(event.key)) return;
+  if (!event.repeat) {
+    shareAskKeyHeld = false;
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+document.addEventListener("keyup", () => {
+  shareAskKeyHeld = false;
+}, true);
+// 用 Tab 移動時，焦點留在視窗裡循環
+document.addEventListener("keydown", (event) => {
+  if (!shareAsk || event.key !== "Tab") return;
+  const buttons = [...shareAskModal.querySelectorAll("button")];
+  const index = buttons.indexOf(document.activeElement);
+  const next = event.shiftKey ? (index <= 0 ? buttons.length - 1 : index - 1) : (index + 1) % buttons.length;
+  event.preventDefault();
+  buttons[next].focus();
+});
 // 自動分享要等打卡提示收起來才發，還沒發出去的先記在這台裝置上：
 // 切到別的 App 就不等了、馬上發；沒發成的（App 被關掉、沒有網路）當天連得上時再補發。
 const PENDING_SHARE_KEY = "habitly-pending-shares";
@@ -2426,11 +2608,12 @@ const PENDING_SHARE_WAIT = 15000;
 const sharingHabits = new Set();
 let pendingShareToast = null;
 let resumingShares = false;
-// 今天還沒發出去的：{ 習慣編號: 打卡的時間 }；換了帳號或過了一天就不算
+// 今天還沒發出去的：{ 習慣編號: 打卡的時間 }；換了帳號或過了一天就不算。
+// chosen：選過公開之後才排進來的。舊版 App 沒問過就排隊的沒有這個標記，一律不算，之後才選公開也不會跟著發出去
 function readPendingShares() {
   try {
     const saved = JSON.parse(localStorage.getItem(PENDING_SHARE_KEY) || "null");
-    if (saved && saved.userId === supabaseUser?.id && saved.date === currentDateKey() && isPlainObject(saved.habits)) return saved.habits;
+    if (saved && saved.userId === supabaseUser?.id && saved.date === currentDateKey() && saved.chosen === true && isPlainObject(saved.habits)) return saved.habits;
   } catch {
     // 讀不懂就當作沒有
   }
@@ -2441,7 +2624,7 @@ function setPendingShare(habitId, pending) {
   if (pending) habits[habitId] = Date.now();
   else delete habits[habitId];
   try {
-    if (supabaseUser && Object.keys(habits).length) localStorage.setItem(PENDING_SHARE_KEY, JSON.stringify({ userId: supabaseUser.id, date: currentDateKey(), habits }));
+    if (supabaseUser && Object.keys(habits).length) localStorage.setItem(PENDING_SHARE_KEY, JSON.stringify({ userId: supabaseUser.id, date: currentDateKey(), chosen: true, habits }));
     else localStorage.removeItem(PENDING_SHARE_KEY);
     return true;
   } catch {
@@ -2465,6 +2648,11 @@ async function withShareLock(task) {
   }
 }
 async function shareCheckin(habit) {
+  // 等待的時候改成不分享了（在設定關掉，或別的裝置選了只給自己看）：不發
+  if (!autoShareEnabled()) {
+    setPendingShare(habit.id, false);
+    return false;
+  }
   if (sharingHabits.has(habit.id)) return false;
   sharingHabits.add(habit.id);
   try {
@@ -2546,8 +2734,9 @@ document.getElementById("close-reflection-modal").addEventListener("click", () =
   if (reflectionSaving) return;
   const record = reflectionHabit;
   if (record && record.initial !== reflectionSnapshot() && !window.confirm("還沒儲存，要放棄這次的修改嗎？")) return;
-  // 一鍵打卡後按「寫心得」進來、沒存檔就關掉：照分享勾選的狀態，把完成分享出去
-  if (record?.offerShare && document.getElementById("reflection-share").checked
+  // 一鍵打卡後按「寫心得」進來、沒存檔就關掉：選過公開的人照分享勾選的狀態，把完成分享出去。
+  // 沒選過公開的人，要按儲存才算數
+  if (record?.offerShare && autoShareEnabled() && document.getElementById("reflection-share").checked
     && appData.habits.includes(record.habit) && isHabitCompletedOn(record.habit, record.date)) {
     shareHabitToFeed(record.habit, "");
   }
@@ -2656,9 +2845,13 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   if (status === "completed" && !alreadyCompleted) celebrateCheckin(habit, date);
   else showToast("已儲存紀錄", "success");
 });
-// 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
-// toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）；回傳跳出來的提示
-function celebrateCheckin(habit, date, toastOptions = {}) {
+// 打卡完成：按鈕的動畫和音效，再跳出連續紀錄的提示
+function celebrateCheckin(habit, date) {
+  cheerCheckin(habit, date);
+  showCheckinToast(habit, date);
+}
+// 畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，播放完成音效
+function cheerCheckin(habit, date) {
   const id = CSS.escape(habit.id);
   const targets = [
     date === currentDateKey() ? document.querySelector(`.habit-card[data-habit-id="${id}"] .habit-check.done`) : null,
@@ -2671,12 +2864,15 @@ function celebrateCheckin(habit, date, toastOptions = {}) {
     animateOnce(element, [{ transform: "scale(.6)" }, { transform: "scale(1.18)", offset: 0.55 }, { transform: "scale(1)" }], { duration: 520 });
     animateOnce(element, [{ boxShadow: "0 0 0 0 rgba(34, 160, 107, .5)" }, { boxShadow: "0 0 0 12px rgba(34, 160, 107, 0)" }], { duration: 700, easing: "ease-out" });
   });
+  playCompleteSound();
+}
+// toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）；回傳跳出來的提示
+// isToday：打的是不是當天的卡。過了午夜才跳出提示時，不會把當天打的說成補打卡
+function showCheckinToast(habit, date, toastOptions = {}, isToday = date === currentDateKey()) {
   const stats = habitStats(habit);
   const streak = !isCustomHabit(habit) && stats.current > 1 ? [`🔥 連續 ${stats.current} ${streakUnit(habit)}`] : [];
-  const label = date === currentDateKey() ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
-  const toast = showToast(`${label}「${habit.name}」`, "success", { ...toastOptions, group: "checkin", details: [...streak, ...(toastOptions.details || [])] });
-  playCompleteSound();
-  return toast;
+  const label = isToday ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
+  return showToast(`${label}「${habit.name}」`, "success", { ...toastOptions, group: "checkin", details: [...streak, ...(toastOptions.details || [])] });
 }
 // 完成音效：用 Web Audio 合成兩個短音（不用另外下載音檔）；force 用在設定裡試聽
 let completeAudio = null;
@@ -4677,8 +4873,7 @@ const settingHandlers = {
     saveSettings();
   },
   "setting-auto-share": (input) => {
-    settings.autoShare = input.checked;
-    saveSettings();
+    setAutoShare(input.checked);
   },
   "setting-theme": (input) => {
     settings.theme = input.value;
@@ -7917,6 +8112,7 @@ let loggingOut = false;
 document.getElementById("logout").addEventListener("click", async (event) => {
   if (loggingOut) return;
   loggingOut = true;
+  discardShareAsk();
   const button = event.currentTarget;
   setBusy(button, true);
   const slow = setTimeout(() => showToast("正在儲存還沒同步的紀錄…"), 1000);
@@ -7994,16 +8190,17 @@ function closeTopModal() {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && closeTopModal()) event.preventDefault();
 });
-// 寫心得的視窗不用點背景關閉，避免手滑弄丟還沒儲存的筆記；裁切大頭貼時拖曳容易拖到視窗外，也一樣
-document.querySelectorAll(".modal-backdrop:not(#reflection-modal):not(#avatar-crop-modal)").forEach((backdrop) => {
+// 寫心得的視窗不用點背景關閉，避免手滑弄丟還沒儲存的筆記；裁切大頭貼時拖曳容易拖到視窗外，也一樣。
+// 問要不要分享的視窗也不關，連點兩下打卡才不會把它關掉
+document.querySelectorAll(".modal-backdrop:not(#reflection-modal):not(#avatar-crop-modal):not(#share-ask-modal)").forEach((backdrop) => {
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) closeTopModal();
   });
 });
-// 點寫心得視窗的背景：視窗輕輕彈一下，讓人知道是刻意不關的，不是沒反應
-reflectionModal.addEventListener("click", (event) => {
-  if (event.target === reflectionModal) animateOnce(reflectionModal.querySelector(".modal"), [{ transform: "scale(1)" }, { transform: "scale(1.02)" }, { transform: "scale(1)" }], { duration: 260 });
-});
+// 點這兩個視窗的背景：視窗輕輕彈一下，讓人知道是刻意不關的，不是沒反應
+[reflectionModal, shareAskModal].forEach((backdrop) => backdrop.addEventListener("click", (event) => {
+  if (event.target === backdrop) animateOnce(backdrop.querySelector(".modal"), [{ transform: "scale(1)" }, { transform: "scale(1.02)" }, { transform: "scale(1)" }], { duration: 260 });
+}));
 // 點照片直接在 App 裡看大圖，不會跳到瀏覽器分頁
 const photoModal = document.getElementById("photo-modal");
 const photoModalImage = document.getElementById("photo-modal-image");
