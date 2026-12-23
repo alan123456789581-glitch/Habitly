@@ -53,6 +53,12 @@ begin
   if jsonb_typeof(new.data) is distinct from 'object' then
     raise exception '資料格式不正確' using errcode = '22023';
   end if;
+  -- 帶著別的帳號的資料：同一個瀏覽器換人登入後，舊分頁可能還拿著前一個人的習慣來存。
+  -- 不能悄悄改成現在這個人的再存，會把他原本的資料蓋掉
+  if (new.data->'user'->>'id') ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+    and lower(new.data->'user'->>'id') <> new.user_id::text then
+    raise exception '登入的帳號已經換了，請重新登入後再試。' using errcode = '42501';
+  end if;
   -- 從本機搬上來的舊帳號，照片可能直接存在資料裡，所以上限抓得寬；已經超過的人只要沒有變大就能繼續存
   if octet_length(new.data::text) > size_limit
     and (tg_op = 'INSERT' or octet_length(new.data::text) > octet_length(old.data::text)) then

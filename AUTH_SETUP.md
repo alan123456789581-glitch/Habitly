@@ -192,7 +192,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 遷移檔：`supabase-migration-2026-12-23-profile-blocks.sql`（要先套用上面的 rate-limits）
 
 - 個人檔案存檔時，伺服器會先整理：已經有的使用者 ID 不能清空，也不能換成別的（剛註冊、還沒再存過檔時例外）；暱稱截短成 20 字、自我介紹 100 字；頭像顏色和照片只接受 App 會用的值，照片只能是自己資料夾裡的。
-- 能修正的都直接修正、照常存檔。只有資料不是物件、整份超過 6 MB 又比原本更大、新帳號沒有合格的使用者 ID 才會拒絕。在 SQL Editor 手動改資料或還原備份不受限制。
+- 能修正的都直接修正、照常存檔。只有資料裡的帳號編號（`user.id`）是別人的（換人登入後，舊分頁還拿著前一個人的資料）、資料不是物件、整份超過 6 MB 又比原本更大、新帳號沒有合格的使用者 ID 才會拒絕。在 SQL Editor 手動改資料或還原備份不受限制。
 - 規則寫在 `habitly_clean_profile`。App 改了 `HANDLE_PATTERN`、`avatarColors`、`AVATAR_PATH_PATTERN` 或暱稱、自我介紹的字數，這裡也要改，不然存進去會被改掉。
 - 沒有個人檔案（沒有使用者 ID）的帳號不能發文、留言、按讚、追蹤、建立或加入共同習慣，也不能邀請或通知別人。由 `habitly_require_profile` 觸發器擋；之後新增別人看得到的資料表，也要掛上去。
 - 不要幫 `habitly_profiles` 加 DELETE 政策，不然刪掉個人檔案就能繞過上面的檢查和封鎖。
