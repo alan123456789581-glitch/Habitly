@@ -706,6 +706,8 @@ function showAuthPanel(name, { subtitle } = {}) {
   updateWebviewNote();
   document.getElementById("auth-footer").classList.toggle("hidden", !entry);
   document.getElementById("toggle-auth").textContent = name === "register" ? "已經有帳號？登入" : "還沒有帳號？註冊";
+  // 每次打開註冊或建立個人檔案，都要重新確認已滿 18 歲
+  if (changed || name === "onboarding") document.querySelectorAll("[data-age-check]").forEach((input) => { input.checked = false; });
   if (!changed) return;
   document.querySelectorAll(".auth-error").forEach((node) => { node.textContent = ""; });
   if (name === "loading") return;
@@ -713,6 +715,9 @@ function showAuthPanel(name, { subtitle } = {}) {
   if (entry && !document.getElementById("oauth-block").classList.contains("hidden")) slideIn(document.getElementById("oauth-block"), { dy: 8, duration: 240 });
   if (canAutoFocus()) shown?.querySelector("input:not([type='hidden']), select")?.focus({ preventScroll: true });
 }
+const AGE_CHECK_TEXT = "Habitly 只開放給滿 18 歲的人使用，請先勾選確認。";
+// 註冊時已經確認過的記號，存在帳號資料（user_metadata）裡
+const ADULT_FIELD = "adult_confirmed";
 // 表單錯誤顯示在按鈕上方，有指定欄位時輕晃並把游標移過去
 function setAuthError(id, message, field) {
   document.getElementById(id).textContent = message;
@@ -862,6 +867,8 @@ document.getElementById("register-form").addEventListener("submit", async (event
   }
   if (password.length < 6) return setAuthError("register-error", "密碼至少需要 6 個字元。", passwordInput);
   if (supabaseEnabled) {
+    const adultInput = document.getElementById("register-adult");
+    if (!adultInput.checked) return setAuthError("register-error", AGE_CHECK_TEXT, adultInput);
     await registerWithSupabase({ name, handle, email, password }, button);
     return;
   }
@@ -988,6 +995,8 @@ document.getElementById("onboarding-form").addEventListener("submit", async (eve
   setAuthError("onboarding-error", "");
   if (!name) return setAuthError("onboarding-error", "請填寫暱稱。", nameInput);
   if (!HANDLE_PATTERN.test(handle)) return setAuthError("onboarding-error", "使用者 ID 只能用英文小寫、數字、句點、底線或連字號。", handleInput);
+  const adultInput = document.getElementById("onboarding-adult");
+  if (!adultInput.checked) return setAuthError("onboarding-error", AGE_CHECK_TEXT, adultInput);
   setBusy(button, true);
   try {
     if (!(await handleAvailable(handle, authState.user.id))) {
@@ -1341,6 +1350,7 @@ function refreshAfterSync() {
   // 別的裝置剛改了分享的選擇或私人帳號：打開中的開關和詢問視窗跟著更新
   document.getElementById("setting-auto-share").checked = autoShareEnabled();
   refreshShareAsk();
+  refreshInviteConfirm();
 }
 async function pushRemoteData() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1513,8 +1523,8 @@ async function registerWithSupabase({ name, handle, email, password }, button) {
   const { data, error } = await supabaseClient.auth.signUp({
     email,
     password,
-    // 暱稱和 ID 先放在帳號資料裡：在別的裝置點確認信，也能接著建立個人檔案
-    options: { emailRedirectTo: appUrl(), data: { handle, name, ...(accountLink ? { [ACCOUNT_LINK_FIELD]: accountLink } : {}) } }
+    // 暱稱、ID 和已滿 18 歲的確認先放在帳號資料裡：在別的裝置點確認信，也能接著建立個人檔案
+    options: { emailRedirectTo: appUrl(), data: { handle, name, [ADULT_FIELD]: true, ...(accountLink ? { [ACCOUNT_LINK_FIELD]: accountLink } : {}) } }
   });
   setBusy(button, false);
   if (error) {
@@ -1698,6 +1708,11 @@ async function prepareNewProfile(user) {
   const localImport = readLocalImport(user);
   const name = String(meta.name || meta.full_name || localImport?.data?.user?.name || "").trim().slice(0, 20);
   const chosenHandle = cleanHandle(meta.handle || localImport?.handle || "");
+  // 註冊時沒有確認過已滿 18 歲（例如第三方登入、更新前註冊的）：不能自動建立，先請他勾選
+  if (meta[ADULT_FIELD] !== true) {
+    showOnboarding(user, { name, handle: chosenHandle || suggestHandle(user.email) });
+    return;
+  }
   // 註冊時已經填好暱稱和 ID：ID 沒被別人搶走就直接建立
   if (name && HANDLE_PATTERN.test(chosenHandle)) {
     if (await handleAvailable(chosenHandle, user.id)) {
@@ -5980,35 +5995,87 @@ async function openInvite(groupId, from) {
   openJoinInvite(data, from);
   return true;
 }
+// 共同習慣的完成日期誰看得到：私人帳號是核准的粉絲，一般帳號是登入的人
+function sharedHabitAudience() {
+  return settings.private
+    ? "夥伴和你核准的粉絲，看得到你哪幾天有完成，看不到你的筆記和照片。"
+    : "夥伴和其他登入 Habitly 的人，看得到你哪幾天有完成，看不到你的筆記和照片。";
+}
 function openJoinInvite(data, from) {
   Object.assign(inviteState, { mode: "join", data, from: from || "", habit: null, link: "" });
   document.getElementById("invite-eyebrow").textContent = "收到邀請";
   document.getElementById("invite-title").textContent = "一起養成這個習慣？";
-  inviteBody.innerHTML = `${inviteSummaryHtml(data)}<p class="modal-help">加入後會新增到你的習慣。成員只看得到每天有沒有完成，看不到你的筆記和照片。</p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
+  inviteBody.innerHTML = `${inviteSummaryHtml(data)}<p class="modal-help">加入後會新增到你的習慣。${sharedHabitAudience()}</p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
   inviteModal.classList.add("open");
 }
-// 分享自己的習慣：還不是共同習慣就先建立，拿到編號才有連結
-async function openInviteShare(habit) {
+// 分享自己的習慣。變成共同習慣後，別人就看得到習慣和過去的完成日期，所以還不是的先說清楚，按了確認才建立
+function openInviteShare(habit) {
   if (!habit || !supabaseEnabled || !supabaseUser) return;
-  Object.assign(inviteState, { mode: "share", data: null, from: "", habit, link: "" });
+  Object.assign(inviteState, { mode: "share", data: null, from: "", habit, link: "", groupId: "", people: null });
   document.getElementById("invite-eyebrow").textContent = "邀請朋友";
   document.getElementById("invite-title").textContent = "邀請朋友一起養成";
-  inviteBody.innerHTML = skeletonRows(2);
+  if (habit.groupId) showInviteShare(habit);
+  else showInviteConfirm(habit);
   inviteModal.classList.add("open");
-  const hadGroup = Boolean(habit.groupId);
-  const groupId = await ensureHabitGroup(habit);
-  if (inviteState.habit !== habit || !inviteModal.classList.contains("open")) return;
-  if (!groupId) {
-    inviteBody.innerHTML = '<p class="modal-help">邀請連結暫時無法建立，請確認網路後再試一次。</p>';
+  focusInviteModal();
+}
+// 焦點移進視窗：只用鍵盤時，下一個 Tab 就是視窗裡的按鈕
+function focusInviteModal() {
+  inviteModal.querySelector(".modal").focus({ preventScroll: true });
+}
+function ownHabitSummaryHtml(habit) {
+  return `<div class="group-summary"><span class="habit-icon ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><div><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habitScheduleText(habit) || "共同習慣")}</span></div></div>`;
+}
+function inviteConfirmText() {
+  return settings.private
+    ? "邀請朋友前，這個習慣要先變成共同習慣。夥伴和你核准的粉絲，都會看到這個習慣和你的完成日期，包括以前的。"
+    : "邀請朋友前，這個習慣要先變成共同習慣。夥伴和其他登入 Habitly 的人，都會看到這個習慣和你的完成日期，包括以前的。";
+}
+function showInviteConfirm(habit) {
+  inviteBody.innerHTML = `${ownHabitSummaryHtml(habit)}<p class="modal-help" id="invite-confirm-text">${inviteConfirmText()}</p><p class="modal-help">拿到邀請連結的人不用登入，就看得到習慣內容、參加人數，以及你的暱稱、使用者 ID 和大頭貼。心得和照片不會因此公開。</p><p class="auth-error" id="invite-confirm-error" role="alert"></p><div class="invite-actions"><button class="primary-btn" id="invite-confirm" type="button" data-invite-action="create">變成共同習慣</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
+  // 上次按了確認、還沒建立好就關掉視窗：接著等同一次的結果，不會再建立一個
+  if (groupCreations.has(habit.id)) createInviteGroup(habit);
+}
+// 開著確認畫面時，別的裝置改了私人帳號：說明跟著換
+function refreshInviteConfirm() {
+  const text = document.getElementById("invite-confirm-text");
+  if (text) text.textContent = inviteConfirmText();
+}
+async function createInviteGroup(habit) {
+  const button = document.getElementById("invite-confirm");
+  if (!button || button.disabled) return;
+  if (!appData.habits.includes(habit)) {
+    closeInviteModal();
+    showToast("這個習慣已經在其他裝置刪除了。", "error");
     return;
   }
-  if (!hadGroup) {
+  button.disabled = true;
+  button.textContent = "建立中…";
+  document.getElementById("invite-confirm-error").textContent = "";
+  const groupId = await ensureHabitGroup(habit);
+  // 按了確認就算同意：視窗關掉了也會建立好，畫面照樣更新
+  if (groupId) {
     renderHabitViews();
+    if (selectedDetailsHabit === habit) document.getElementById("open-habit-group").textContent = "共同習慣";
     refreshGroupsSoon();
   }
+  // 等的時候視窗關掉或換成別的內容了（重新打開的話，由那一次接著顯示）
+  if (!button.isConnected || inviteState.habit !== habit) return;
+  if (groupId) {
+    showInviteShare(habit);
+    if (inviteModal.classList.contains("open")) focusInviteModal();
+    return;
+  }
+  button.disabled = false;
+  button.textContent = "變成共同習慣";
+  document.getElementById("invite-confirm-error").textContent = "沒有建立成功，請確認網路後再試一次。";
+  if (inviteModal.classList.contains("open")) button.focus({ preventScroll: true });
+}
+function showInviteShare(habit) {
+  const { groupId } = habit;
   Object.assign(inviteState, { link: inviteLink(groupId), groupId, people: null, query: "", error: "" });
   const canShare = typeof navigator.share === "function";
-  inviteBody.innerHTML = `<div class="group-summary"><span class="habit-icon ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><div><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habitScheduleText(habit) || "共同習慣")}</span></div></div><h3 class="group-section-title">從粉絲和追蹤中邀請</h3><div id="invite-people">${skeletonRows(2)}</div><h3 class="group-section-title">用連結邀請</h3><p class="modal-help">把連結傳給朋友，對方打開就能和你一起養成；還沒有帳號的人註冊完也會接著加入。</p><div class="invite-link-row"><input id="invite-link" type="text" readonly value="${escapeHtml(inviteState.link)}" aria-label="邀請連結" /><button class="secondary-btn" type="button" data-invite-action="copy">複製</button></div><div class="invite-actions">${canShare ? '<button class="primary-btn" type="button" data-invite-action="share">分享給朋友…</button>' : ""}<button class="secondary-btn" type="button" data-invite-action="post">發到社群動態</button></div>`;
+  inviteBody.innerHTML = `${ownHabitSummaryHtml(habit)}<h3 class="group-section-title">從粉絲和追蹤中邀請</h3><div id="invite-people">${skeletonRows(2)}</div><h3 class="group-section-title">用連結邀請</h3><p class="modal-help">把連結傳給朋友，對方打開就能和你一起養成；還沒有帳號的人註冊完也會接著加入。</p><div class="invite-link-row"><input id="invite-link" type="text" readonly value="${escapeHtml(inviteState.link)}" aria-label="邀請連結" /><button class="secondary-btn" type="button" data-invite-action="copy">複製</button></div><div class="invite-actions">${canShare ? '<button class="primary-btn" type="button" data-invite-action="share">分享給朋友…</button>' : ""}<button class="secondary-btn" type="button" data-invite-action="post">發到社群動態</button></div>`;
   loadInvitePeople(groupId);
 }
 // 可以直接邀請的人：粉絲和追蹤中的人，按「邀請」對方就會收到通知
@@ -6112,6 +6179,8 @@ inviteBody.addEventListener("click", async (event) => {
     closeInviteModal();
   } else if (action === "person") {
     invitePerson(button);
+  } else if (action === "create") {
+    if (inviteState.habit) createInviteGroup(inviteState.habit);
   } else if (action === "copy") {
     const input = document.getElementById("invite-link");
     if (await copyText(inviteState.link, input)) showToast("邀請連結已複製，貼給朋友吧！", "success");
@@ -6854,6 +6923,8 @@ function refreshGroupsSoon() {
 }
 async function loadGroups({ resync = false } = {}) {
   if (!supabaseEnabled || !supabaseUser) return;
+  // 讀取途中才建立或加入的，這次的結果裡不會有，不能當成已經離開
+  const linkedBefore = new Set(appData.habits.map((habit) => habit.groupId));
   const { data, error } = await supabaseClient.rpc("get_habitly_groups", { local_today: dateKey(new Date()) });
   if (error) {
     console.warn("無法載入共同習慣：", error.message);
@@ -6867,7 +6938,7 @@ async function loadGroups({ resync = false } = {}) {
   // 在別的裝置離開了共同習慣：這裡的習慣和紀錄保留，只解除連結
   let unlinked = false;
   appData.habits.forEach((habit) => {
-    if (habit.groupId && !groupState.byId.has(habit.groupId)) {
+    if (linkedBefore.has(habit.groupId) && habit.groupId && !groupState.byId.has(habit.groupId)) {
       delete habit.groupId;
       unlinked = true;
     }
@@ -6877,9 +6948,15 @@ async function loadGroups({ resync = false } = {}) {
   renderGroupSide();
   renderHabitViews();
 }
+// 正在建立的共同習慣：習慣編號 → 進行中的建立。同一個習慣同時要建立好幾次，都等同一個結果，不會建立兩個
+const groupCreations = new Map();
 async function ensureHabitGroup(habit) {
   if (!habit || !supabaseEnabled || !supabaseUser) return null;
   if (habit.groupId) return habit.groupId;
+  if (!groupCreations.has(habit.id)) groupCreations.set(habit.id, createHabitGroup(habit).finally(() => groupCreations.delete(habit.id)));
+  return groupCreations.get(habit.id);
+}
+async function createHabitGroup(habit) {
   const { data, error } = await supabaseClient.rpc("create_habitly_group", { habit_data: habitPayload(habit) });
   if (error || !isGroupId(data)) {
     console.warn("無法建立共同習慣：", error?.message || "沒有回傳編號");
@@ -7095,7 +7172,7 @@ function renderGroupModal() {
   const mainAction = localHabit
     ? '<button class="primary-btn" type="button" data-group-action="invite">邀請朋友一起養成</button>'
     : '<button class="primary-btn" type="button" data-group-action="add-local">加到我的習慣</button>';
-  groupBody.innerHTML = `${summary}${progress}<h3 class="group-section-title">成員</h3><div class="group-members">${memberRows}</div><h3 class="group-section-title">最近打卡</h3><div class="group-days">${dayRows}</div>${posts ? `<h3 class="group-section-title">相關貼文</h3><div class="group-posts">${posts}</div>` : ""}<div class="group-actions">${mainAction}<button class="secondary-btn leave-group" type="button" data-group-action="leave">離開</button></div><p class="modal-help group-privacy">成員只看得到每天有沒有完成，看不到你的筆記和照片。</p>`;
+  groupBody.innerHTML = `${summary}${progress}<h3 class="group-section-title">成員</h3><div class="group-members">${memberRows}</div><h3 class="group-section-title">最近打卡</h3><div class="group-days">${dayRows}</div>${posts ? `<h3 class="group-section-title">相關貼文</h3><div class="group-posts">${posts}</div>` : ""}<div class="group-actions">${mainAction}<button class="secondary-btn leave-group" type="button" data-group-action="leave">離開</button></div><p class="modal-help group-privacy">${sharedHabitAudience()}</p>`;
 }
 document.getElementById("close-group-modal").addEventListener("click", () => {
   groupModal.classList.remove("open");
