@@ -34,6 +34,7 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .sidebar{background:var(--surface);border-right:1px solid var(--line);position:sticky;top:0;height:100vh}
 .brand{font-size:22px;letter-spacing:-.5px}
 .brand-mark{background:var(--ink);border-radius:9px}
+.brand-mark svg{width:100%;height:100%;display:block}
 .profile-card,.profile-preview{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}
 .profile-card:hover{background:var(--surface-2)}
 .profile-card span,.profile-preview span{color:var(--muted)}
