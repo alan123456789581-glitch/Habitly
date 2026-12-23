@@ -541,6 +541,8 @@ const AUTH_ERROR_TEXT = {
   email_exists: "這個 Email 已經被其他帳號使用了。",
   weak_password: "密碼太容易被猜到，請換一個更長、更複雜的密碼。",
   same_password: "新密碼不能和目前的密碼一樣。",
+  current_password_required: "請輸入目前密碼。",
+  current_password_invalid: "目前密碼不正確。",
   over_email_send_rate_limit: "寄信次數太多了，請過一段時間再試。",
   over_request_rate_limit: "嘗試次數太多了，請稍後再試。",
   email_address_invalid: "這個 Email 無法使用，請換一個。",
@@ -3409,9 +3411,28 @@ function updateStreaks() {
 
 
 const passwordOptions = document.getElementById("password-options");
-// 只用 Google 或 Facebook 登入的帳號還沒有密碼，不用問目前密碼
-function needsCurrentPassword(user = accountSecurity.user?.identities ? accountSecurity.user : supabaseUser) {
-  return !supabaseEnabled || !user?.identities || user.identities.some((identity) => identity.provider === "email");
+// 帳號有沒有密碼以資料庫為準。看登入方式會猜錯：Google 帳號可能自己設過密碼，也可能改過 Email 但沒有密碼
+let passwordAnswer = { userId: "", has: true };
+// 還沒有密碼的帳號是「設定密碼」，不用填目前密碼
+function showPasswordFields(hasPassword) {
+  document.getElementById("current-password-field").hidden = !hasPassword;
+  passwordOptions.querySelector("summary strong").textContent = hasPassword ? "更改密碼" : "設定密碼";
+  passwordOptions.querySelector("summary strong + span").textContent = hasPassword ? "不改的話不用打開" : "設好後，也能用 Email 和密碼登入";
+}
+async function fetchHasPassword() {
+  const userId = supabaseUser?.id || "";
+  const { data, error } = await supabaseClient.rpc("habitly_has_password");
+  if (!error && userId === (supabaseUser?.id || "")) {
+    passwordAnswer = { userId, has: data === true };
+    showPasswordFields(passwordAnswer.has);
+  }
+  return { hasPassword: data === true, error };
+}
+// 打開個人檔案時先用上次的答案（還沒問過就看登入方式），同時再跟資料庫確認
+function refreshPasswordFields() {
+  const known = Boolean(passwordAnswer.userId) && passwordAnswer.userId === supabaseUser?.id;
+  showPasswordFields(!supabaseEnabled || (known ? passwordAnswer.has : !pendingOAuthProvider(supabaseUser)));
+  if (supabaseEnabled) fetchHasPassword();
 }
 // 換雲端帳號的密碼：先用另一個不留登入狀態的連線確認目前密碼，不會動到現在的登入
 async function changeCloudPassword() {
@@ -3420,13 +3441,12 @@ async function changeCloudPassword() {
     newPasswordInput.focus();
     return false;
   }
-  const { data: fresh, error: userError } = await supabaseClient.auth.getUser();
-  if (userError || !fresh?.user) {
-    showToast(authErrorMessage(userError, "密碼更新失敗，請稍後再試。"), "error");
+  const [{ hasPassword, error: passwordError }, { data: fresh, error: userError }] = await Promise.all([fetchHasPassword(), supabaseClient.auth.getUser()]);
+  if (passwordError || userError || !fresh?.user) {
+    showToast(authErrorMessage(passwordError || userError, "密碼更新失敗，請稍後再試。"), "error");
     return false;
   }
-  if (needsCurrentPassword(fresh.user)) {
-    document.getElementById("current-password-field").hidden = false;
+  if (hasPassword) {
     if (!currentPasswordInput.value) {
       showToast("請輸入目前密碼。", "error");
       currentPasswordInput.focus();
@@ -3441,12 +3461,17 @@ async function changeCloudPassword() {
     }
     await checker.auth.signOut({ scope: "local" }).catch(() => {});
   }
-  const { error } = await updateOwnAccount(supabaseUser?.id, { password: newPasswordInput.value });
+  // 目前密碼也一起送出：Supabase 後台打開「Require current password when updating」後，伺服器會再確認一次
+  const { error } = await updateOwnAccount(supabaseUser?.id, {
+    password: newPasswordInput.value,
+    ...(hasPassword ? { current_password: currentPasswordInput.value } : {})
+  });
   if (error) {
     showToast(authErrorMessage(error, "密碼更新失敗，請稍後再試。"), "error");
     return false;
   }
-  showToast("密碼已更新", "success");
+  passwordAnswer = { userId: fresh.user.id, has: true };
+  showToast(hasPassword ? "密碼已更新" : "密碼已設定", "success");
   return true;
 }
 // 頭像顏色：先只換選項和上方的預覽，按「儲存」才真的改
@@ -3468,7 +3493,7 @@ function openProfileModal() {
   confirmPasswordInput.value = "";
   hidePasswords();
   passwordOptions.open = false;
-  document.getElementById("current-password-field").hidden = !needsCurrentPassword();
+  refreshPasswordFields();
   updateHandleChangeHint();
   pickProfileColor(profile.color);
   document.querySelectorAll(".color-choice").forEach((choice) => { choice.textContent = (profile.name || "我").slice(0, 1); });
