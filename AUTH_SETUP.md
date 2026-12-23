@@ -277,6 +277,36 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 目前密碼是 App 確認的：用另一個不存登入狀態的連線試登入，密碼錯就不會更新。
 - 想讓伺服器也強制檢查（擋住不經過 App、直接呼叫 API 的情況）：Supabase 後台 → **Authentication → Sign In / Providers → Email**，打開 **Require current password when updating**。App 已經會把目前密碼一起送出，打開後不用改程式，「忘記密碼」的信也照常能用。
 
+## 20. 每日提醒和測試通知
+
+遷移檔：`supabase-migration-2026-12-23-daily-reminder.sql`；程式：`supabase/functions/habitly-reminders`（規則在 `reminders.js`）。
+
+- 時間存在 `settings.dailyReminder`，只接受 `"06:00"`–`"21:30"`、每 30 分鐘一格；沒有這個欄位、空字串或其他值都當作關閉。和「開始前提醒」（原本叫「習慣提醒」）、「社群通知」的開關互不影響。
+- 到了選的時間，今天還有該做的習慣沒做完才送，只寫數量。排程漏跑時，10 分鐘內會補送（已經送出但推播服務回錯誤的不會重送）；手機離線超過 2 小時就不補。
+- 不算：略過、休息日、自訂頻率（當天有「加做」的除外）、開始時間還沒到的、今天已經記成「沒做到」的（「進行中」照算）、名稱沒改、沒打過卡、也沒拿去邀請朋友（`groupId`）的範例習慣。範例習慣的 id 和名稱寫在 `SAMPLE_HABITS`，App 的 `initialAppData` 改了要一起改。
+- 14 天沒打開 App 就暫停。看 `auth.sessions.updated_at`（打開 App 會更新登入憑證，不管哪台裝置）和推播裝置的登記時間，取比較新的。
+  - 已知限制：分頁或電腦上的 App 一直開在畫面上的人，登入憑證會自動更新，看起來像一直有在用，14 天後可能不會暫停。先不處理。
+- 送過的記在 `habitly_push_sent`（`habit_id = '@daily-reminder'`），一個人一個日期一次。所有送出紀錄留 30 天，刪除帳號時一起刪。
+- 測試通知：App 呼叫 `request_habitly_push_test`，由每分鐘的排程送出，超過 5 分鐘沒送就作廢。
+- 測試通知、社群通知、每日提醒、開始前提醒同時進行，一種卡住不會擋住其他的。開始前提醒每人每次最多送 5 則，快開始的先送，其餘下一分鐘接著送（10 分鐘內最多 50 則，再多的不會送）。執行超過 50 秒就不再登記新的，留給下一分鐘的排程；雲端函式最多跑 150 秒（免費方案）。
+- 推播網址本身就是祕密，執行紀錄只寫主機名稱、狀態碼和錯誤種類。
+- 推播裝置只收已知推播服務的主機：`fcm.googleapis.com`（Chrome 和多數 Chromium 瀏覽器）、`jmt17.google.com`（Chrome 的 Beta、Dev、Canary）、`updates.push.services.mozilla.com`（Firefox）、`*.push.apple.com`（Safari、iPhone）、`*.notify.windows.com`（Windows 版 Edge）。登記時和送出前各檢查一次，清單在 `save_habitly_push_subscription` 和 `reminders.js` 的 `PUSH_ENDPOINT`，要一起改。用其他推播服務的瀏覽器登記不了，只能開著 App 時提醒。
+  - 重新執行 `supabase-migration-2026-12-23-rate-limits.sql` 會把主機檢查蓋掉，之後要再執行一次這份 SQL。
+
+**部署**
+
+1. 執行 SQL。
+2. 部署 `habitly-reminders`，`index.ts`、`reminders.js`、`social.js`、`webpush.js` 四個檔案都要上傳，`verify_jwt` 要設成 `false`（函式自己檢查排程暗號，開了排程會被擋下）。
+3. 看下一分鐘的排程回應：`select created, status_code, content from net._http_response order by created desc limit 3;`。`status_code` 要是 200，`content` 裡有 `test`、`daily`、`errors`，`test` 裡沒有 `error`，`errors` 是 0。
+   - 排程只等 20 秒：推播服務卡住時 `status_code` 可能是空的，不代表失敗，看下一分鐘的。
+4. 正常之後前端再上線。
+
+**退回**
+
+- 重新部署上一版的四個檔案（內容在 git `2c1cfcd`，一樣 `verify_jwt=false`），SQL 不用退。留著的主機檢查和新欄位，舊函式都能用。
+- 退回後不會送每日提醒，測試通知按了也不會送到，前端的入口要一起收起來。
+- 舊函式每分鐘會把 `habitly_push_sent` 刪到剩 3 天，30 天的紀錄會不見，救不回來（每日備份不含這張表）。要留的話先匯出再退回。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**
