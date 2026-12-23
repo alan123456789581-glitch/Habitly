@@ -263,6 +263,74 @@ function readPendingProfile() {
   localStorage.removeItem(PENDING_PROFILE_KEY);
   return null;
 }
+// 換到別的瀏覽器或裝置時，localStorage 帶不過去：把還沒處理的邀請、個人頁放回網址，讓對方那邊接著打開。
+// 只放驗證過的編號和 ID，不會有任何登入資訊。openExternalBrowser=1 是 LINE 的參數，會直接改用手機的瀏覽器開
+function continueUrl() {
+  const query = new URLSearchParams();
+  const invite = readPendingInvite();
+  const target = readPendingProfile();
+  if (invite) {
+    query.set("join", invite.group);
+    if (invite.from) query.set("from", invite.from);
+  }
+  if (target) query.set("u", target.handle);
+  if (pendingPushTarget?.postId) {
+    query.set("post", pendingPushTarget.postId);
+    if (pendingPushTarget.comments) query.set("comments", "1");
+  } else if (pendingPushTarget?.list) {
+    query.set("notifications", "1");
+  }
+  query.set("openExternalBrowser", "1");
+  return `${appUrl()}?${query}`;
+}
+// 註冊時也把邀請放進帳號資料：在別的裝置或瀏覽器點確認信，登入後還是接得回來（adoptAccountLink）
+const ACCOUNT_LINK_FIELD = "pending_link";
+const ACCOUNT_LINK_DONE_KEY = "habitly-account-link-done";
+function pendingLinkTime() {
+  return Math.max(Number(readPendingInvite()?.at) || 0, Number(readPendingProfile()?.at) || 0);
+}
+function pendingLinkForAccount() {
+  const invite = readPendingInvite();
+  const target = readPendingProfile();
+  if (!invite && !target) return null;
+  return {
+    ...(invite ? { group: invite.group, from: invite.from || "" } : {}),
+    ...(target ? { handle: target.handle } : {}),
+    at: pendingLinkTime()
+  };
+}
+// 帳號資料使用者自己改得動：格式不對、過期或時間在未來的都不用
+function parseAccountLink(raw) {
+  if (!isPlainObject(raw) || typeof raw.at !== "number" || !Number.isFinite(raw.at)) return null;
+  const age = Date.now() - raw.at;
+  if (age >= INVITE_MAX_AGE || age < -24 * 60 * 60 * 1000) return null;
+  const handleOf = (value) => (typeof value === "string" && HANDLE_PATTERN.test(cleanHandle(value)) ? cleanHandle(value) : "");
+  const group = typeof raw.group === "string" && isGroupId(raw.group) ? raw.group : "";
+  const handle = handleOf(raw.handle);
+  if (!group && !handle) return null;
+  return { group, from: handleOf(raw.from), handle, at: Math.min(raw.at, Date.now()) };
+}
+// 登入後把帳號資料裡的邀請搬到這台裝置，再從帳號資料刪掉，下次登入才不會又跳出來
+async function adoptAccountLink(user) {
+  if (user?.user_metadata?.[ACCOUNT_LINK_FIELD] == null) return;
+  // 這台裝置記得的帳號資料可能是舊的（別台裝置已經處理過了）：先向伺服器確認
+  const { data, error } = await supabaseClient.auth.getUser();
+  if (error || !supabaseUser || data?.user?.id !== supabaseUser.id) return;
+  const raw = data.user.user_metadata?.[ACCOUNT_LINK_FIELD];
+  if (raw == null) return;
+  const link = parseAccountLink(raw);
+  const mark = `${user.id}:${raw.at}`;
+  // 這台裝置上有更新的邀請就用這台的；上次沒刪成功的也不再跳一次
+  if (link && link.at > pendingLinkTime() && localStorage.getItem(ACCOUNT_LINK_DONE_KEY) !== mark) {
+    if (link.group) safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group: link.group, from: link.from, at: link.at }));
+    if (link.handle) safeSetItem(PENDING_PROFILE_KEY, JSON.stringify({ handle: link.handle, at: link.at }));
+  }
+  if (link) safeSetItem(ACCOUNT_LINK_DONE_KEY, mark);
+  supabaseClient.auth.updateUser({ data: { [ACCOUNT_LINK_FIELD]: null } }).then(({ error: clearError }) => {
+    if (clearError) console.warn("無法清掉帳號資料裡的邀請，下次登入再試：", clearError.message);
+    else localStorage.removeItem(ACCOUNT_LINK_DONE_KEY);
+  }).catch((clearError) => console.warn("無法清掉帳號資料裡的邀請，下次登入再試：", clearError));
+}
 // 點社群推播打開的連結：?post=<貼文編號>（&comments=1 展開留言）或 ?notifications=1，登入完成再打開
 let pendingPushTarget = null;
 function capturePushTarget(query) {
@@ -271,7 +339,7 @@ function capturePushTarget(query) {
 }
 (function captureInviteFromUrl() {
   const query = new URLSearchParams(window.location.search);
-  if (!["join", "u", "post", "notifications"].some((key) => query.has(key))) return;
+  if (!["join", "u", "post", "notifications", "openExternalBrowser"].some((key) => query.has(key))) return;
   if (supabaseEnabled) capturePushTarget(query);
   if (supabaseEnabled) storePendingInvite(query);
   const profileHandle = cleanHandle(query.get("u"));
@@ -284,6 +352,7 @@ function capturePushTarget(query) {
   query.delete("post");
   query.delete("comments");
   query.delete("notifications");
+  query.delete("openExternalBrowser");
   const rest = query.toString();
   history.replaceState(history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
 })();
@@ -306,7 +375,96 @@ function readObject(key, fallback) {
     return clone();
   }
 }
-const appData = readObject("habitly-app-data", initialAppData);
+// ───────────── 還沒同步的紀錄 ─────────────
+// 每個分頁把自己還沒傳上雲端的資料存成一筆，key 是「帳號:分頁」。資料、它的比較基準（上次和雲端一致時的樣子）
+// 和主人寫在同一筆裡，一次寫入，分頁之間不會互相蓋掉，也不會拿別的分頁的基準來比，把打卡誤認成使用者刪掉的。
+// 傳上去就刪掉；最多留 30 天，每次開啟 App 都會清掉過期的（不論是誰的、有沒有登入）。
+const UNSYNCED_PREFIX = "habitly-unsynced:";
+const UNSYNCED_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+const DISCARDED_KEY = "habitly-discarded";
+const TAB_STARTED = Date.now();
+const TAB_ID = `${TAB_STARTED.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+function readStoredJson(key, storage = localStorage) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || "null");
+    return isPlainObject(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+// 登出時選了「放棄還沒同步的變更」的時間：在那之前開的分頁，手上還沒同步的變更都不算數
+function discardedAt(userId) {
+  const time = Number(readStoredJson(DISCARDED_KEY)?.[userId]) || 0;
+  return time <= Date.now() ? time : 0;
+}
+function discardUnsynced(userId) {
+  storedUnsynced().filter((record) => record.userId === userId).forEach(removeUnsynced);
+  const marks = Object.entries(readStoredJson(DISCARDED_KEY) || {}).filter(([, time]) => Date.now() - time < UNSYNCED_MAX_AGE);
+  safeSetItem(DISCARDED_KEY, JSON.stringify({ ...Object.fromEntries(marks), [userId]: Date.now() }));
+}
+// 存一筆。localStorage 滿了就改放這個分頁的 sessionStorage（重新整理還在，關掉分頁就沒了）；回傳存在哪裡，都存不進去回傳空字串
+function storeUnsynced(key, record) {
+  for (const [name, storage] of [["device", localStorage], ["tab", sessionStorage]]) {
+    try {
+      storage.setItem(key, record);
+      if (name === "device") sessionStorage.removeItem(key);
+      return name;
+    } catch {
+      // 空間不夠：換下一個地方
+    }
+  }
+  return "";
+}
+function removeUnsynced(record) {
+  // 讀完之後那個分頁又存了更新的內容：留著，下次再處理
+  if (readStoredJson(record.key, record.storage)?.at === record.at) record.storage.removeItem(record.key);
+}
+// 這台裝置上留著的紀錄，舊的在前面；過期、放棄掉、讀不懂的直接刪掉
+function storedUnsynced() {
+  const records = new Map();
+  [localStorage, sessionStorage].forEach((storage) => {
+    Object.keys(storage).filter((key) => key.startsWith(UNSYNCED_PREFIX)).forEach((key) => {
+      const record = readStoredJson(key, storage);
+      const usable = isPlainObject(record?.data) && typeof record.userId === "string"
+        && Date.now() - Number(record.at) < UNSYNCED_MAX_AGE && !(Number(record.since) <= discardedAt(record.userId));
+      const other = records.get(key);
+      if (!usable || (other && other.at >= record.at)) {
+        storage.removeItem(key);
+        return;
+      }
+      if (other) other.storage.removeItem(key);
+      records.set(key, { ...record, key, storage, tab: key.slice(key.lastIndexOf(":") + 1) });
+    });
+  });
+  return [...records.values()].sort((a, b) => a.at - b.at);
+}
+// 舊版 App 把資料、基準和「待同步」標記分開存，兩個分頁各寫各的時會對不起來。改成上面的格式，
+// 基準一律當作不知道：合併時只會補上紀錄，不會把「這裡沒有」當成使用者刪掉的
+function upgradeOldSync() {
+  const owner = localStorage.getItem("habitly-sync-pending");
+  const data = readStoredJson("habitly-app-data");
+  const saved = readStoredJson("habitly-sync");
+  const kept = readStoredJson("habitly-unsynced");
+  ["habitly-sync-pending", "habitly-app-data", "habitly-sync", "habitly-unsynced"].forEach((key) => localStorage.removeItem(key));
+  const now = Date.now();
+  if (owner && data && data.schemaVersion === initialAppData.schemaVersion) {
+    // 認不出是誰的：登入時再比對使用者 ID
+    const unsure = saved?.userId !== owner && data.user?.id !== owner;
+    storeUnsynced(`${UNSYNCED_PREFIX}${owner}:old-${now}`, JSON.stringify({ userId: owner, since: now, at: now, base: null, data, unsure }));
+  }
+  Object.entries(kept || {}).forEach(([userId, items]) => (Array.isArray(items) ? items : []).forEach((item, index) => {
+    if (isPlainObject(item?.data)) storeUnsynced(`${UNSYNCED_PREFIX}${userId}:old-${now}-${index}`, JSON.stringify({ userId, since: item.at, at: item.at, base: item.base || null, data: item.data }));
+  }));
+}
+if (supabaseEnabled) {
+  upgradeOldSync();
+  storedUnsynced();
+}
+// 雲端帳號的資料每次登入都從雲端讀，不留在這裡；只有本機帳號模式才用這個 key
+function saveAppDataCopy() {
+  if (!supabaseEnabled) safeSetItem("habitly-app-data", JSON.stringify(appData));
+}
+const appData = supabaseEnabled ? cloneData(initialAppData) : readObject("habitly-app-data", initialAppData);
 if (appData.schemaVersion !== initialAppData.schemaVersion) {
   const resetData = JSON.parse(JSON.stringify(initialAppData));
   Object.keys(appData).forEach((key) => delete appData[key]);
@@ -318,7 +476,7 @@ if (appData.schemaVersion !== initialAppData.schemaVersion) {
 }
 appData.user = readObject("habitly-profile", { ...initialAppData.user, ...appData.user });
 appData.settings = readObject("habitly-settings", initialAppData.settings);
-safeSetItem("habitly-app-data", JSON.stringify(appData));
+saveAppDataCopy();
 
 const authScreen = document.getElementById("auth-screen");
 let authAccounts = {};
@@ -342,7 +500,7 @@ if (!supabaseEnabled && sessionHandle && authAccounts[sessionHandle]?.data) {
     safeSetItem("habitly-accounts", JSON.stringify(authAccounts));
   }
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  saveAppDataCopy();
 }
 document.body.classList.toggle("authenticated", Boolean(sessionHandle && authAccounts[sessionHandle]));
 // ───────────── 登入畫面 ─────────────
@@ -413,6 +571,11 @@ const AUTH_ERROR_TEXT = {
   bad_oauth_callback: "第三方登入沒有完成，請再試一次。",
   bad_oauth_state: "第三方登入沒有完成，請再試一次。"
 };
+// 連不上網路時，瀏覽器丟出來的是英文，而且每一家寫法不同
+const OFFLINE_TEXT = "連不上伺服器，請檢查網路後再試。";
+function isNetworkError(error) {
+  return /failed to fetch|networkerror|load failed|network connection|internet connection/i.test(String(error?.message || error || ""));
+}
 function authErrorMessage(error, fallback = "發生錯誤，請稍後再試。") {
   if (!error) return fallback;
   const code = error.code || error.error_code;
@@ -423,7 +586,7 @@ function authErrorMessage(error, fallback = "發生錯誤，請稍後再試。")
   if (/already (been )?registered/i.test(message)) return AUTH_ERROR_TEXT.user_already_exists;
   if (/rate limit|too many/i.test(message)) return AUTH_ERROR_TEXT.over_request_rate_limit;
   if (/aal2/i.test(message)) return AUTH_ERROR_TEXT.insufficient_aal;
-  if (/failed to fetch|networkerror|load failed/i.test(message)) return "連不上伺服器，請檢查網路後再試。";
+  if (isNetworkError(message)) return OFFLINE_TEXT;
   return message ? `${fallback}（${message}）` : fallback;
 }
 function isInsufficientAal(error) {
@@ -474,7 +637,40 @@ function applyProviderAvailability() {
   document.querySelectorAll("[data-provider-row]").forEach((row) => row.classList.toggle("hidden", !providerEnabled(row.dataset.providerRow)));
   const entry = authState.panel === "login" || authState.panel === "register";
   document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable());
+  updateWebviewNote();
 }
+// 在 LINE、Instagram 這類 App 的內建瀏覽器裡：說明 Google 登入要換瀏覽器，並給做得到的辦法
+function updateWebviewNote() {
+  const kind = inAppBrowserKind();
+  const entry = authState.panel === "login" || authState.panel === "register";
+  const show = Boolean(kind) && entry && supabaseEnabled && providerEnabled("google");
+  document.getElementById("webview-note").classList.toggle("hidden", !show);
+  if (!show) return;
+  const url = continueUrl();
+  document.getElementById("webview-note-text").textContent = kind === "line"
+    ? "Google 不讓人在 LINE 裡面登入。按「用瀏覽器開啟」就會換到手機的瀏覽器，接著登入就好。"
+    : isAndroidDevice()
+      ? "Google 不讓人在 App 裡面的網頁登入。請點畫面角落的選單「⋯」，選「用瀏覽器開啟」；找不到的話，複製連結貼到 Chrome。"
+      : "Google 不讓人在 App 裡面的網頁登入。請點畫面角落的選單「⋯」，選「用瀏覽器開啟」；找不到的話，複製連結貼到 Safari。";
+  const open = document.getElementById("webview-open");
+  open.classList.toggle("hidden", kind !== "line");
+  open.href = url;
+  document.getElementById("webview-link").value = url;
+  // 從選單「用瀏覽器開啟」時，App 會用目前的網址：把邀請放回網址上，換過去才不會弄丟
+  history.replaceState(history.state, "", url);
+}
+document.getElementById("webview-copy").addEventListener("click", async () => {
+  const input = document.getElementById("webview-link");
+  const url = continueUrl();
+  if (await copyText(url)) {
+    showToast(isAndroidDevice() ? "連結已複製，打開 Chrome 貼上就可以了。" : "連結已複製，打開 Safari 貼上就可以了。", "success");
+    return;
+  }
+  input.value = url;
+  input.classList.remove("hidden");
+  input.select();
+  showToast("請長按連結手動複製。");
+});
 // 公開的 /auth/v1/settings 會列出後台開了哪些登入方式；還沒開的就不顯示按鈕，免得按了跳到錯誤頁
 async function loadAuthProviderSettings() {
   try {
@@ -504,6 +700,7 @@ function showAuthPanel(name, { subtitle } = {}) {
   });
   const entry = name === "login" || name === "register";
   document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable());
+  updateWebviewNote();
   document.getElementById("auth-footer").classList.toggle("hidden", !entry);
   document.getElementById("toggle-auth").textContent = name === "register" ? "已經有帳號？登入" : "還沒有帳號？註冊";
   if (!changed) return;
@@ -618,6 +815,14 @@ document.querySelectorAll("[data-auth-signout]").forEach((button) => button.addE
 document.querySelectorAll("[data-oauth-provider]").forEach((button) => {
   button.addEventListener("click", async () => {
     const provider = button.dataset.oauthProvider;
+    // 內建瀏覽器按 Google 只會看到 Google 的錯誤頁：留在這裡，指給他看怎麼換瀏覽器
+    if (provider === "google" && inAppBrowser()) {
+      const note = document.getElementById("webview-note");
+      note.scrollIntoView({ block: "nearest" });
+      popElement(note, 1.03);
+      showToast("這裡不能用 Google 登入，請先換到瀏覽器，或改用 Email 登入。", "error", { group: "webview" });
+      return;
+    }
     setBusy(button, true);
     const options = { redirectTo: appUrl() };
     if (provider === "google") options.queryParams = { prompt: "select_account" };
@@ -755,7 +960,7 @@ document.getElementById("recovery-form").addEventListener("submit", async (event
   if (passwordInput.value.length < 6) return setAuthError("recovery-error", "新密碼至少需要 6 個字元。", passwordInput);
   if (passwordInput.value !== confirmInput.value) return setAuthError("recovery-error", "兩次輸入的密碼不一樣。", confirmInput);
   setBusy(button, true);
-  const { data, error } = await supabaseClient.auth.updateUser({ password: passwordInput.value });
+  const { data, error } = await updateOwnAccount(authState.user?.id, { password: passwordInput.value });
   setBusy(button, false);
   if (error) {
     // 有開兩步驟驗證的帳號，要先輸入驗證碼才能改密碼
@@ -770,6 +975,8 @@ document.getElementById("recovery-form").addEventListener("submit", async (event
 });
 document.getElementById("onboarding-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  // 停在這個畫面的帳號已經不在了（例如正在重新載入）
+  if (authState.panel !== "onboarding" || !authState.user) return;
   const button = event.currentTarget.querySelector("[type='submit']");
   const nameInput = document.getElementById("onboarding-name");
   const handleInput = document.getElementById("onboarding-handle");
@@ -792,14 +999,17 @@ document.getElementById("onboarding-form").addEventListener("submit", async (eve
   }
 });
 
-function persistNow() {
+function writeLocalCopy() {
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   safeSetItem("habitly-settings", JSON.stringify(appData.settings));
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  saveAppDataCopy();
   if (sessionHandle && authAccounts[sessionHandle]) {
     authAccounts[sessionHandle].data = JSON.parse(JSON.stringify(appData));
     safeSetItem("habitly-accounts", JSON.stringify(authAccounts));
   }
+}
+function persistNow() {
+  writeLocalCopy();
   return saveRemoteData();
 }
 // 存檔延後一下下：先讓畫面更新、視窗收起來再寫入（資料多、或沒登入時照片存在紀錄裡，同步寫會讓點擊卡住）
@@ -834,44 +1044,151 @@ function remoteEmail(handle, domain = LEGACY_EMAIL_DOMAIN) {
 // 雲端的帳號資料每存一次版本號就 +1。存檔時帶上這台裝置讀到的版本號：如果別台裝置已經先存過，
 // 雲端不會寫入，而是把最新資料傳回來；這裡把兩邊的變更合併後再存一次，誰的變更都不會被蓋掉。
 // syncState.base 是上次和雲端一致時的資料，用來分辨哪些是這台改的、哪些是別台改的。
-const SYNC_STATE_KEY = "habitly-sync";
-const SYNC_PENDING_KEY = "habitly-sync-pending";
 let syncState = { userId: null, revision: 0, base: null };
 let syncPending = false;
 let syncRunning = null;
 let syncQueued = null;
 let syncPulling = null;
 let syncAfterLogin = false;
-function readSyncState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SYNC_STATE_KEY) || "null");
-    if (!saved || typeof saved.userId !== "string" || typeof saved.base !== "string") return null;
-    return { ...saved, baseData: JSON.parse(saved.base) };
-  } catch {
-    return null;
-  }
-}
-function writeSyncState() {
-  try {
-    localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(syncState));
-  } catch {
-    // 空間不夠就不留這份紀錄，下次開啟時直接用雲端的資料
-    localStorage.removeItem(SYNC_STATE_KEY);
-  }
-}
-// 這台裝置有變更還沒傳上雲端：記在 localStorage，關掉分頁再打開也還記得要合併、補存
+// 這個分頁有變更還沒傳上雲端：連同比較基準存在這台裝置，關掉分頁再打開也還記得要合併、補存
+let unsyncedKept = "";
+let storageFullShown = false;
+let absorbedRecords = [];
 function setSyncPending(pending) {
   syncPending = pending;
+  if (pending) keepUnsynced();
+  else dropUnsynced();
+}
+function keepUnsynced() {
+  const { userId, base } = syncState;
+  unsyncedKept = storeUnsynced(`${UNSYNCED_PREFIX}${userId}:${TAB_ID}`, `{"userId":${JSON.stringify(userId)},"since":${TAB_STARTED},"at":${Date.now()},"base":${base || "null"},"data":${JSON.stringify(appData)}}`);
+  // 登入時併進來的紀錄，已經包含在這一筆裡了
+  if (unsyncedKept === "device") clearAbsorbed();
+}
+function dropUnsynced() {
+  const key = `${UNSYNCED_PREFIX}${syncState.userId}:${TAB_ID}`;
+  localStorage.removeItem(key);
+  sessionStorage.removeItem(key);
+  unsyncedKept = "";
+  storageFullShown = false;
+  clearAbsorbed();
+}
+function clearAbsorbed() {
+  absorbedRecords.forEach(removeUnsynced);
+  absorbedRecords = [];
+}
+// 每個分頁都拿著一把鎖，看得出哪些分頁還開著：它們會自己同步，不用幫忙（瀏覽器不支援時就全部幫忙）
+const TAB_LOCK_PREFIX = "habitly-tab:";
+if (supabaseEnabled) navigator.locks?.request(TAB_LOCK_PREFIX + TAB_ID, () => new Promise(() => {})).catch(() => {});
+async function openTabs() {
   try {
-    if (pending && supabaseUser) localStorage.setItem(SYNC_PENDING_KEY, supabaseUser.id);
-    else localStorage.removeItem(SYNC_PENDING_KEY);
+    const { held } = await navigator.locks.query();
+    return new Set(held.filter((lock) => lock.name.startsWith(TAB_LOCK_PREFIX)).map((lock) => lock.name.slice(TAB_LOCK_PREFIX.length)));
   } catch {
-    // 寫不進去也沒關係，這個分頁開著的時候還是會一直重試
+    return new Set();
+  }
+}
+// 請還開著的分頁現在就把手上的變更傳上去（它在背景時本來要等下一次輪詢），等一下再把結果拿回來
+const SYNC_NUDGE_KEY = "habitly-sync-nudge";
+function nudgeOpenTabs() {
+  try {
+    localStorage.setItem(SYNC_NUDGE_KEY, String(Date.now()));
+    localStorage.removeItem(SYNC_NUDGE_KEY);
+  } catch {
+    // 空間滿了就等它自己輪詢
+  }
+  setTimeout(pullRemoteData, 3000);
+}
+window.addEventListener("storage", (event) => {
+  if (event.key === SYNC_NUDGE_KEY && event.newValue && syncPending) pullRemoteData();
+});
+function otherUnsynced(userId) {
+  return storedUnsynced().filter((record) => record.userId === userId && record.tab !== TAB_ID);
+}
+function isOwnRecord(record, cloudData) {
+  return !record.unsure || (Boolean(record.data.user?.handle) && record.data.user.handle === cloudData.user?.handle);
+}
+// 讀寫雲端資料前都要拿：確認現在登入的就是這份資料的主人，並用他的登入送出，中途換了帳號也不會寫進別人的帳號。
+// 不能只靠其他分頁的通知，那可能晚到或收不到
+async function ownToken(userId) {
+  const { data, error } = await supabaseClient.auth.getSession();
+  if (error) throw error;
+  const current = data.session?.user?.id;
+  if (current === userId && discardedAt(userId) < TAB_STARTED) return `Bearer ${data.session.access_token}`;
+  if (!expectedSignOuts) handleSessionEnded(Boolean(current));
+  throw new Error("登入的帳號已經換了，請重新登入後再試。");
+}
+// 改密碼和 Email 也一樣：先確認登入的還是畫面上這個人，才不會改到別人的帳號
+async function updateOwnAccount(userId, changes, options) {
+  try {
+    if (!userId) throw new Error("登入的帳號已經換了，請重新登入後再試。");
+    await ownToken(userId);
+  } catch (error) {
+    return { data: null, error };
+  }
+  return supabaseClient.auth.updateUser(changes, options);
+}
+// retry 關掉時，連不上就馬上回報，不會重試好幾秒（登出時才不用等）
+async function fetchCloudData(userId, { retry = true } = {}) {
+  const token = await ownToken(userId);
+  const { data, error } = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", userId).setHeader("Authorization", token).retry(retry).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+async function saveCloudData(userId, newData, revision, token) {
+  const { data, error } = await supabaseClient.rpc("save_habitly_profile", { new_data: newData, base_revision: revision }).setHeader("Authorization", token || await ownToken(userId));
+  if (error) throw error;
+  return data;
+}
+// 幫其他分頁把留下的紀錄直接合併到雲端（那個分頁關掉了，或這裡要登出了）
+async function syncOtherTabs(userId, { includeOpen = false } = {}) {
+  const records = otherUnsynced(userId);
+  if (!records.length) return;
+  const open = includeOpen ? new Set() : await openTabs();
+  for (const record of records) {
+    if (open.has(record.tab)) continue;
+    try {
+      await syncRecord(record);
+    } catch (error) {
+      // 這一筆先留著，下次再試；不能擋住其他紀錄和這個分頁自己的同步
+      console.warn("其他分頁的紀錄還沒同步：", error?.message || error);
+    }
+  }
+}
+async function syncRecord(record) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const cloud = await fetchCloudData(record.userId, { retry: false });
+    if (!isPlainObject(cloud?.data)) return;
+    const merged = isOwnRecord(record, cloud.data) ? mergeSyncData(record.base || undefined, cloneData(record.data), cloneData(cloud.data)) : cloud.data;
+    if (sameData(merged, cloud.data) || (await saveCloudData(record.userId, merged, cloud.revision))?.ok) {
+      removeUnsynced(record);
+      return;
+    }
   }
 }
 function showSyncProblem(show) {
   const badge = document.getElementById("sync-status");
   if (badge) badge.hidden = !show;
+  // 傳不上去，這台裝置也沒有空間留：照實說，不要讓人以為關掉分頁也沒關係
+  if (show && syncPending && unsyncedKept !== "device" && !storageFullShown) {
+    storageFullShown = true;
+    showToast("還沒同步到雲端，這台裝置的儲存空間也滿了。連上網路、同步完成前請先不要關掉這個分頁。", "error");
+  }
+}
+// 伺服器回來的清單：只留下看得懂的項目，一筆壞資料不會讓後面的程式出錯
+function rows(value) {
+  return Array.isArray(value) ? value.filter(isPlainObject) : [];
+}
+// 把清單一筆一筆畫出來：哪一筆出錯就略過哪一筆，其他照常顯示
+function renderEach(items, render, label) {
+  return (Array.isArray(items) ? items : []).map((item) => {
+    try {
+      return render(item);
+    } catch (error) {
+      console.warn(`有一筆${label}無法顯示，已略過：`, item?.id || item?.handle || "", error);
+      return "";
+    }
+  });
 }
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -969,8 +1286,8 @@ function applyRemoteData(remoteData, revision) {
   mergeSyncData(syncState.base ? JSON.parse(syncState.base) : undefined, appData, remoteData);
   syncState.revision = revision;
   syncState.base = remoteSnapshot;
-  writeSyncState();
   refreshAfterSync();
+  if (syncPending) keepUnsynced();
   return true;
 }
 function refreshAfterSync() {
@@ -978,7 +1295,7 @@ function refreshAfterSync() {
   Object.assign(profile, appData.user);
   Object.assign(settings, appData.settings || {});
   sessionHandle = appData.user?.handle || sessionHandle;
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  saveAppDataCopy();
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   safeSetItem("habitly-settings", JSON.stringify(settings));
   applyTheme();
@@ -992,28 +1309,30 @@ function refreshAfterSync() {
 }
 async function pushRemoteData() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!supabaseUser || syncState.userId !== supabaseUser.id) return;
-    const snapshot = JSON.stringify(appData);
-    if (snapshot === syncState.base) {
+    const userId = supabaseUser?.id;
+    if (!userId || syncState.userId !== userId) return;
+    if (JSON.stringify(appData) === syncState.base) {
       setSyncPending(false);
       showSyncProblem(false);
       return;
     }
     let result;
+    let snapshot;
     try {
-      const { data, error } = await supabaseClient.rpc("save_habitly_profile", { new_data: JSON.parse(snapshot), base_revision: syncState.revision });
-      if (error) throw error;
-      result = data;
+      const token = await ownToken(userId);
+      if (supabaseUser?.id !== userId) return;
+      snapshot = JSON.stringify(appData);
+      result = await saveCloudData(userId, JSON.parse(snapshot), syncState.revision, token);
     } catch (error) {
+      if (sessionEnding) return;
       console.error("無法同步 Habitly 資料：", error?.message || error);
       showSyncProblem(true);
       return;
     }
-    if (!supabaseUser || syncState.userId !== supabaseUser.id) return;
+    if (supabaseUser?.id !== userId) return;
     if (result?.ok) {
       syncState.revision = result.revision;
       syncState.base = snapshot;
-      writeSyncState();
       if (JSON.stringify(appData) === snapshot) setSyncPending(false);
       showSyncProblem(false);
       return;
@@ -1047,15 +1366,20 @@ function pullRemoteData() {
   const userId = supabaseUser.id;
   syncPulling = (async () => {
     try {
-      const head = await supabaseClient.from("habitly_profiles").select("revision").eq("user_id", userId).maybeSingle();
+      const token = await ownToken(userId);
+      // 這個帳號已經關掉的分頁留下的紀錄，先幫忙傳上去
+      await syncOtherTabs(userId);
+      const head = await supabaseClient.from("habitly_profiles").select("revision").eq("user_id", userId).setHeader("Authorization", token).maybeSingle();
       if (head.error) throw head.error;
       if (head.data && head.data.revision !== syncState.revision) {
         if (syncRunning) await syncRunning;
-        const latest = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", userId).maybeSingle();
-        if (latest.error) throw latest.error;
-        if (latest.data && latest.data.revision !== syncState.revision && supabaseUser?.id === userId) applyRemoteData(latest.data.data, latest.data.revision);
+        const known = syncState.revision;
+        const latest = await fetchCloudData(userId);
+        // 讀取途中這裡剛好存了新的一版：讀到的已經是舊的，套用的話會把剛存的打卡當成別台刪掉的
+        if (latest && latest.revision !== known && syncState.revision === known && supabaseUser?.id === userId) applyRemoteData(latest.data, latest.revision);
       }
       if (syncPending && supabaseUser?.id === userId) await saveRemoteData();
+      resumePendingShares();
     } catch (error) {
       console.warn("無法取得雲端的最新資料：", error?.message || error);
     }
@@ -1069,36 +1393,47 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("online", () => pullRemoteData());
 setInterval(() => {
-  if (!document.hidden) pullRemoteData();
+  if (!document.hidden || syncPending) pullRemoteData();
 }, 60000);
 
 // 有個人檔案就載入並回傳 true；新帳號還沒有檔案時回傳 false，交給 prepareNewProfile 建立
 // （不會把這台裝置上前一位使用者的資料上傳成新帳號的檔案）
 async function loadRemoteData(user) {
-  const { data, error } = await supabaseClient.from("habitly_profiles").select("data, revision").eq("user_id", user.id).maybeSingle();
-  if (error) throw new Error(`無法讀取帳號資料：${error.message}`);
+  let data;
+  try {
+    data = await fetchCloudData(user.id);
+  } catch (error) {
+    throw new Error(`無法讀取帳號資料：${friendlyError(error.message)}`);
+  }
   // 還沒有個人檔案（新帳號）：回傳 false，交給 prepareNewProfile 建立
   if (!data?.data) {
     syncState = { userId: user.id, revision: data?.revision ?? 0, base: null };
     syncAfterLogin = false;
     return false;
   }
-  // 這台裝置上次有變更還沒傳上去（例如離線時打的卡）：先和雲端的資料合併，登入後再存回去
-  const pending = localStorage.getItem(SYNC_PENDING_KEY) === user.id;
-  const saved = readSyncState();
   syncState = { userId: user.id, revision: data.revision ?? 0, base: JSON.stringify(data.data) };
-  syncAfterLogin = pending;
-  if (pending) {
-    mergeSyncData(saved?.userId === user.id ? saved.baseData : undefined, appData, data.data);
-  } else {
+  Object.keys(appData).forEach((key) => delete appData[key]);
+  Object.assign(appData, data.data);
+  // 這台裝置上次有變更還沒傳上去（例如離線時打的卡、登入過期）：和雲端的資料合併，登入後再存回去。
+  // 其他還開著的分頁會自己同步，不要動它們的
+  upgradeOldSync();
+  const open = await openTabs();
+  const stored = otherUnsynced(user.id);
+  const records = stored.filter((record) => !open.has(record.tab));
+  if (records.length < stored.length) nudgeOpenTabs();
+  records.filter((record) => isOwnRecord(record, data.data)).forEach((record) => {
+    const merged = mergeSyncData(record.base || undefined, record.data, cloneData(appData));
     Object.keys(appData).forEach((key) => delete appData[key]);
-    Object.assign(appData, data.data);
-  }
-  writeSyncState();
+    Object.assign(appData, merged);
+  });
   appData.user = { ...initialAppData.user, ...appData.user };
   appData.settings = { ...initialAppData.settings, ...appData.settings };
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
+  syncAfterLogin = records.length > 0;
+  if (syncAfterLogin) {
+    absorbedRecords = records;
+    setSyncPending(true);
+  }
   return true;
 }
 
@@ -1129,7 +1464,8 @@ function finishRemoteLogin(user) {
     syncAfterLogin = false;
     saveRemoteData();
   }
-  resumePendingLinks();
+  resumePendingLinks(user);
+  resumePendingShares();
 }
 
 // ───────────── 雲端帳號：註冊、登入、開機流程 ─────────────
@@ -1137,12 +1473,13 @@ async function registerWithSupabase({ name, handle, email, password }, button) {
   // 從本機帳號搬過來時記下 Email，只有用這個 Email 註冊成功的帳號才會匯入那份資料
   const pendingImport = readLocalImport(null);
   if (pendingImport) safeSetItem("habitly-local-import", JSON.stringify({ handle: pendingImport.handle, email }));
+  const accountLink = pendingLinkForAccount();
   setBusy(button, true);
   const { data, error } = await supabaseClient.auth.signUp({
     email,
     password,
     // 暱稱和 ID 先放在帳號資料裡：在別的裝置點確認信，也能接著建立個人檔案
-    options: { emailRedirectTo: appUrl(), data: { handle, name } }
+    options: { emailRedirectTo: appUrl(), data: { handle, name, ...(accountLink ? { [ACCOUNT_LINK_FIELD]: accountLink } : {}) } }
   });
   setBusy(button, false);
   if (error) {
@@ -1227,6 +1564,11 @@ async function bootSupabaseAuth() {
     if (error) linkProblem = authErrorMessage(error, "這個信件連結沒辦法使用，請重新寄一次。");
   }
   const { data, error } = await supabaseClient.auth.getSession();
+  // 開機時發現登入已經失效的事件會晚一步才發出，先等它
+  await nextTask();
+  const ended = readStoredJson(SESSION_ENDED_KEY, sessionStorage) || (authState.ended ? { reason: authState.ended } : null);
+  sessionStorage.removeItem(SESSION_ENDED_KEY);
+  authState.ended = "";
   clearAuthRedirectFromUrl();
   const redirectProblem = linkProblem || describeRedirectError(authRedirect);
   if (redirectProblem) showToast(redirectProblem, "error");
@@ -1243,10 +1585,11 @@ async function bootSupabaseAuth() {
     // 從邀請連結進來的多半是新朋友：先顯示註冊，上方說明是誰邀請一起做什麼
     const invite = readPendingInvite();
     const profileTarget = invite ? null : readPendingProfile();
-    showAuthPanel(invite || profileTarget ? "register" : "login");
+    if (ended) showSessionEnded(ended, { toast: !redirectProblem });
+    else showAuthPanel(invite || profileTarget ? "register" : "login");
     if (invite) renderInviteBanner(invite);
     else if (profileTarget) renderProfileBanner(profileTarget.handle);
-    if (error) showToast(authErrorMessage(error, "無法取得登入狀態，請重新登入。"), "error");
+    if (error && !ended) showToast(authErrorMessage(error, "無法取得登入狀態，請重新登入。"), "error");
     return;
   }
   await continueWithSession(data.session);
@@ -1256,6 +1599,7 @@ async function bootSupabaseAuth() {
 async function continueWithSession(session) {
   // 從重設密碼的信回來時，PASSWORD_RECOVERY 事件會晚一步才發出，先等它
   await nextTask();
+  localStorage.removeItem(SIGNED_OUT_KEY);
   authState.user = session.user;
   const { data: aal, error } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
   if (error) {
@@ -1291,9 +1635,13 @@ async function startMfaChallenge() {
 }
 
 async function enterApp(user) {
+  authState.user = user;
   showAuthPanel("loading");
   try {
-    if (!(await loadRemoteData(user))) {
+    const hasProfile = await loadRemoteData(user);
+    // 讀取途中登入就失效了：已經回到登入畫面，不要再往下走
+    if (!authState.user) return;
+    if (!hasProfile) {
       await prepareNewProfile(user);
       return;
     }
@@ -1301,6 +1649,8 @@ async function enterApp(user) {
     finishRemoteLogin(user);
     showLoginNotices(user);
   } catch (error) {
+    if (!authState.user) return;
+    authState.user = null;
     showAuthPanel("login");
     setAuthError("login-error", error.message || "無法讀取帳號資料，請再試一次。");
   }
@@ -1319,7 +1669,7 @@ async function prepareNewProfile(user) {
       try {
         await createRemoteProfile(user, { name, handle: chosenHandle });
       } catch (error) {
-        showOnboarding(user, { name, handle: chosenHandle, error: error.message });
+        if (authState.user) showOnboarding(user, { name, handle: chosenHandle, error: error.message });
       }
       return;
     }
@@ -1371,6 +1721,7 @@ document.getElementById("link-existing-form").addEventListener("submit", async (
   const provider = pendingOAuthProvider(current);
   if (!supabaseEnabled || !current || !provider) return setAuthError("link-existing-error", "找不到要連結的登入方式，請登出後重新登入再試。");
   const label = OAUTH_PROVIDERS[provider];
+  let switching = false;
   setBusy(button, true);
   try {
     // 1. 確認原本帳號的密碼（舊帳號用 ID@系統網域 登入，和一般登入一樣也試以前的網域）
@@ -1390,6 +1741,9 @@ document.getElementById("link-existing-form").addEventListener("submit", async (
       return;
     }
     // 2. 刪掉剛剛自動建立的空帳號，Google / Facebook 才能改連到原本的帳號（資料庫只准刪完全沒資料的帳號）
+    // 空帳號刪掉後它的登入就失效了，這是預期中的，不是登入過期
+    switching = true;
+    expectedSignOuts += 1;
     const { error: deleteError } = await supabaseClient.rpc("delete_habitly_empty_account");
     if (deleteError) {
       await checker.auth.signOut({ scope: "local" });
@@ -1412,6 +1766,7 @@ document.getElementById("link-existing-form").addEventListener("submit", async (
   } catch (error) {
     setAuthError("link-existing-error", authErrorMessage(error, "沒辦法連結，請稍後再試。"));
   } finally {
+    if (switching) expectedSignOuts -= 1;
     setBusy(button, false);
   }
 });
@@ -1453,17 +1808,24 @@ async function createRemoteProfile(user, { name, handle }) {
   Object.assign(appData, JSON.parse(JSON.stringify(source)));
   appData.user = { ...initialAppData.user, ...(source.user || {}), name, handle, id: user.id };
   appData.settings = { ...initialAppData.settings, ...(appData.settings || {}) };
-  supabaseUser = user;
-  await saveRemoteData();
-  // 存檔失敗時不會丟出錯誤，只會留著「還沒同步」的標記：這時不要進 App，留在建立個人檔案的畫面重試
-  if (syncPending) {
-    setSyncPending(false);
-    showSyncProblem(false);
-    supabaseUser = null;
-    throw new Error("無法建立帳號資料，請檢查網路後再試一次。");
+  const newData = JSON.stringify(appData);
+  let result;
+  try {
+    // 只有剛才確認過沒有個人檔案時才建立（base 是空的）；已經有了就用 0，伺服器會擋下來，不會蓋掉原本的資料
+    result = await saveCloudData(user.id, JSON.parse(newData), syncState.userId === user.id && !syncState.base ? syncState.revision : 0);
+  } catch (error) {
+    console.error("無法建立帳號資料：", error?.message || error);
+    throw new Error(isNetworkError(error) ? "無法建立帳號資料，請檢查網路後再試一次。" : friendlyError(error.message) || "無法建立帳號資料，請檢查網路後再試一次。");
   }
+  if (!authState.user) return;
+  // 其他分頁或裝置已經先建立好了：直接用那一份
+  if (!result?.ok) {
+    await enterApp(user);
+    return;
+  }
+  syncState = { userId: user.id, revision: result.revision, base: newData };
   localStorage.removeItem("habitly-local-import");
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  saveAppDataCopy();
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
   finishRemoteLogin(user);
   showToast(localImport ? "已把這台裝置上的習慣和紀錄帶進雲端帳號" : `歡迎加入 Habitly，${name}！`, "success");
@@ -1485,10 +1847,7 @@ function showLoginNotices(user) {
 
 // 還沒進 App 時登出（兩步驟驗證、設定新密碼、建立個人檔案時按取消）：只登出這台裝置
 async function signOutToLogin(message) {
-  if (supabaseEnabled) {
-    const { error } = await supabaseClient.auth.signOut({ scope: "local" });
-    if (error) console.warn("登出失敗：", error.message);
-  }
+  if (supabaseEnabled) await signOutHere();
   setRecoveryPending(false);
   authState.user = null;
   localStorage.removeItem("habitly-local-import");
@@ -1497,14 +1856,90 @@ async function signOutToLogin(message) {
   if (message) showToast(message, "error");
 }
 
+// ───────────── 登出與登入過期 ─────────────
+// 自己要登出（或刪帳號、換帳號）時 expectedSignOuts 會大於 0；其他時候收到 SIGNED_OUT，就是登入失效了
+const SIGNED_OUT_KEY = "habitly-signed-out-at";
+const SESSION_ENDED_KEY = "habitly-session-ended";
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let expectedSignOuts = 0;
+let sessionEnding = false;
+// 只登出這台裝置。伺服器連不上（或太久沒回應）也一定會清掉這台的登入資訊
+async function signOutHere() {
+  expectedSignOuts += 1;
+  // 讓其他分頁知道是自己登出的，不是登入過期
+  safeSetItem(SIGNED_OUT_KEY, String(Date.now()));
+  try {
+    const result = await Promise.race([supabaseClient.auth.signOut({ scope: "local" }), wait(5000)]);
+    if (result?.error) console.warn("登出時沒有連上伺服器：", result.error.message);
+  } catch (error) {
+    console.warn("登出時發生錯誤：", error);
+  } finally {
+    if (supabaseClient.auth.storageKey) localStorage.removeItem(supabaseClient.auth.storageKey);
+    expectedSignOuts -= 1;
+  }
+}
+// 登入失效：可能是過期、在別的裝置改了密碼，或在同一個瀏覽器的其他分頁登出。
+// 重新載入回到登入畫面，背景的更新和通知輪詢就全部停掉，畫面上也不會留著前一個帳號的東西。
+// 這裡在 onAuthStateChange 裡執行，不能呼叫 Supabase，只把還沒同步的紀錄寫進這台裝置
+function handleSessionEnded(switched = false) {
+  if (sessionEnding) return;
+  const reason = Date.now() - Number(localStorage.getItem(SIGNED_OUT_KEY) || 0) < 15000 ? "tab" : "expired";
+  if (!supabaseUser) {
+    // 還沒進 App：開機時由 bootSupabaseAuth 說明；停在驗證碼、建立檔案這些畫面時回到登入
+    if (!authState.user) {
+      if (authState.panel === "loading") authState.ended = reason;
+      return;
+    }
+    const userId = authState.user.id;
+    setRecoveryPending(false);
+    authState.user = null;
+    // 其他分頁換成別的帳號登入了：重新載入，進到那個帳號
+    if (switched) {
+      sessionEnding = true;
+      window.location.reload();
+      return;
+    }
+    showSessionEnded({ reason, userId });
+    return;
+  }
+  sessionEnding = true;
+  // 還沒寫進這台裝置的變更現在寫好。已經寫好、後來不見的，是登出的分頁幫忙傳上去了，不用再留
+  const unsaved = Boolean(persistTimer) || (syncPending && unsyncedKept !== "device");
+  stopPersisting();
+  if (unsaved) keepUnsynced();
+  const ended = { reason, userId: supabaseUser.id, lost: unsaved && !unsyncedKept };
+  supabaseUser = null;
+  authState.user = null;
+  try {
+    if (!switched || ended.lost) sessionStorage.setItem(SESSION_ENDED_KEY, JSON.stringify(ended));
+  } catch {
+    // 連這個分頁的空間也滿了：只是少一句說明
+  }
+  window.location.reload();
+}
+function showSessionEnded({ reason, userId, lost }, { toast = true } = {}) {
+  const expired = reason !== "tab";
+  const kept = storedUnsynced().filter((record) => !userId || record.userId === userId);
+  const ended = expired ? "登入已過期，請重新登入。" : "你已經在其他分頁登出了。";
+  const note = lost ? "這台裝置的儲存空間滿了，還沒同步的紀錄沒辦法留下來。"
+    : kept.some((record) => record.storage === sessionStorage) ? "這台裝置的儲存空間滿了，還沒同步的紀錄只暫存在這個分頁，請不要關掉它，登入後會自動補上。"
+    : kept.length ? "還沒同步的紀錄留在這台裝置，登入後會自動補上。" : "";
+  showAuthPanel("login", { subtitle: ended + note });
+  if (expired && toast) showToast("登入已過期，請重新登入。", "error");
+}
+
 let supabaseUser = null;
 // 共同習慣：groupId → 小組摘要（成員、今天完成人數），登入後從 Supabase 載入
 const groupState = { byId: new Map(), loaded: false, error: "" };
 const groupSyncTimers = new Map();
 if (supabaseEnabled) {
-  supabaseClient.auth.onAuthStateChange((event) => {
+  supabaseClient.auth.onAuthStateChange((event, session) => {
     // 不論信件連結是哪一種格式，從重設密碼的信回來都會收到這個事件（這裡不能再呼叫 Supabase，只記下來）
     if (event === "PASSWORD_RECOVERY") setRecoveryPending(true);
+    if (event === "SIGNED_OUT" && !expectedSignOuts) handleSessionEnded();
+    // 其他分頁換了另一個帳號登入：這裡還是前一個帳號的畫面（包括停在驗證碼、建立個人檔案），再存檔就會寫進別人的帳號
+    const currentId = supabaseUser?.id || authState.user?.id;
+    if (session?.user?.id && currentId && session.user.id !== currentId && !expectedSignOuts) handleSessionEnded(true);
   });
   bootSupabaseAuth();
 } else {
@@ -1822,7 +2257,7 @@ async function prepareReflectionMedia(hint) {
       continue;
     }
     const upload = await uploadCheckinMedia(item.type, item.blob, item.contentType);
-    if (upload.error) throw new Error(`「${item.name || "照片"}」上傳失敗：${upload.error.message}`);
+    if (upload.error) throw new Error(`「${item.name || "照片"}」上傳失敗：${friendlyError(upload.error.message)}`);
     reflectionUploads.push(upload.item.path);
     item.path = upload.item.path;
     delete item.blob;
@@ -1946,30 +2381,137 @@ function quickComplete(habit, date) {
   else habit.logs.push(applied);
   // 登入雲端帳號、也沒有在設定關掉時，會分享到動態；等提示收起來（沒按復原）才發佈
   const canShare = date === currentDateKey() && Boolean(supabaseEnabled && supabaseUser);
-  const share = { pending: canShare && autoShareEnabled() };
+  let sharing = canShare && autoShareEnabled();
+  const shareNoted = sharing && setPendingShare(habit.id, true);
+  const cancelShare = () => {
+    if (sharing) setPendingShare(habit.id, false);
+    sharing = false;
+  };
   afterRecordSaved(habit);
-  celebrateCheckin(habit, date, {
-    details: share.pending ? ["會分享到動態"] : [],
+  const toast = celebrateCheckin(habit, date, {
+    details: sharing ? ["會分享到動態"] : [],
     actions: [
       {
         label: "寫心得",
         onClick: () => {
-          share.pending = false;
+          cancelShare();
           openRecordEditor({ habit, date, offerShare: canShare });
         }
       },
       {
         label: "復原",
         onClick: () => {
-          share.pending = false;
+          cancelShare();
           undoQuickComplete(habit, date, applied, previous);
         }
       }
     ],
     onClose: () => {
-      if (share.pending && appData.habits.includes(habit) && isHabitCompletedOn(habit, date)) shareHabitToFeed(habit, "", { quiet: true });
+      if (pendingShareToast === toast) pendingShareToast = null;
+      if (!sharing) return;
+      if (appData.habits.includes(habit) && isHabitCompletedOn(habit, date)) {
+        // 提示停很久時，可能已經由另一個分頁補發了
+        withShareLock(() => (shareNoted && !readPendingShares()[habit.id] ? false : shareCheckin(habit)));
+      } else cancelShare();
     }
   });
+  if (sharing) pendingShareToast = toast;
+}
+// 自動分享要等打卡提示收起來才發，還沒發出去的先記在這台裝置上：
+// 切到別的 App 就不等了、馬上發；沒發成的（App 被關掉、沒有網路）當天連得上時再補發。
+const PENDING_SHARE_KEY = "habitly-pending-shares";
+const PENDING_SHARE_WAIT = 15000;
+const sharingHabits = new Set();
+let pendingShareToast = null;
+let resumingShares = false;
+// 今天還沒發出去的：{ 習慣編號: 打卡的時間 }；換了帳號或過了一天就不算
+function readPendingShares() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PENDING_SHARE_KEY) || "null");
+    if (saved && saved.userId === supabaseUser?.id && saved.date === currentDateKey() && isPlainObject(saved.habits)) return saved.habits;
+  } catch {
+    // 讀不懂就當作沒有
+  }
+  return {};
+}
+function setPendingShare(habitId, pending) {
+  const habits = readPendingShares();
+  if (pending) habits[habitId] = Date.now();
+  else delete habits[habitId];
+  try {
+    if (supabaseUser && Object.keys(habits).length) localStorage.setItem(PENDING_SHARE_KEY, JSON.stringify({ userId: supabaseUser.id, date: currentDateKey(), habits }));
+    else localStorage.removeItem(PENDING_SHARE_KEY);
+    return true;
+  } catch {
+    // 寫不進去也沒關係，只是 App 被關掉時不能補發
+    return false;
+  }
+}
+// 同一時間只有一個分頁在分享，才不會兩個分頁各發一次；等太久就算了，下次連線時再補
+async function withShareLock(task) {
+  if (!navigator.locks) return task();
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 10000);
+  try {
+    return await navigator.locks.request("habitly-share", { signal: abort.signal }, () => {
+      clearTimeout(timer);
+      return task();
+    });
+  } catch (error) {
+    if (error?.name !== "AbortError") throw error;
+    return false;
+  }
+}
+async function shareCheckin(habit) {
+  if (sharingHabits.has(habit.id)) return false;
+  sharingHabits.add(habit.id);
+  try {
+    return await shareHabitToFeed(habit, "", { auto: true });
+  } finally {
+    sharingHabits.delete(habit.id);
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && pendingShareToast) dismissToast(pendingShareToast);
+});
+// 補發今天沒發成的。剛打的卡先不管：提示可能還在畫面上，或正在發
+async function resumePendingShares() {
+  if (resumingShares || !supabaseUser || !pendingShareIds().length) return;
+  resumingShares = true;
+  try {
+    await withShareLock(resumeSharesLocked);
+  } finally {
+    resumingShares = false;
+  }
+}
+function pendingShareIds() {
+  return Object.entries(readPendingShares())
+    .filter(([id, time]) => !sharingHabits.has(id) && Date.now() - time > PENDING_SHARE_WAIT)
+    .map(([id]) => id);
+}
+async function resumeSharesLocked() {
+  // 等鎖的時候別的分頁可能已經發完了，重新看一次
+  const ids = supabaseUser ? pendingShareIds() : [];
+  if (!ids.length) return;
+  // 可能其實發出去了，只是還沒收到回覆 App 就關了：先看今天發過哪些，才不會重複
+  const today = currentDateKey();
+  const { data, error } = await supabaseClient.from("habitly_posts").select("habit").eq("user_id", supabaseUser.id).gte("created_at", keyToDate(today).toISOString());
+  if (error) return;
+  let shared = 0;
+  for (const id of ids) {
+    const habit = appData.habits.find((item) => item.id === id);
+    const posted = habit && (data || []).some((post) => post.habit && (post.habit.name === habit.name || (habit.groupId && post.habit.group_id === habit.groupId)));
+    // 這個分頁還看不到打卡：可能是別的分頁剛打的、還沒同步過來。先留著，過了今天就不算；自己取消打卡時會直接拿掉（afterRecordSaved）
+    if (!posted && !(habit && isHabitCompletedOn(habit, today))) continue;
+    if (posted || !autoShareEnabled()) setPendingShare(id, false);
+    else if (await shareCheckin(habit)) shared += 1;
+    else if (shareRateLimited) {
+      // 到了次數上限，剩下的也發不出去：這次就算了，不要一直重試
+      ids.forEach((rest) => setPendingShare(rest, false));
+      break;
+    }
+  }
+  if (shared) showToast("已分享到社群動態", "success", { group: "share" });
 }
 function undoQuickComplete(habit, date, applied, previous) {
   const current = appData.habits.find((item) => item.id === habit.id);
@@ -1987,6 +2529,8 @@ function undoQuickComplete(habit, date, applied, previous) {
 }
 // 打卡紀錄改完之後：同步共同習慣、存檔，再更新所有畫面
 function afterRecordSaved(habit) {
+  // 今天改成沒完成：還在排隊的自動分享就不發了
+  if (!isHabitCompletedOn(habit, currentDateKey()) && readPendingShares()[habit.id]) setPendingShare(habit.id, false);
   queueGroupSync(habit);
   Object.assign(profile, appData.user);
   // 存檔交給 persistCurrentData（會稍微延後），畫面可以馬上更新
@@ -2111,7 +2655,7 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   else showToast("已儲存紀錄", "success");
 });
 // 打卡完成：畫面上這個習慣的打卡按鈕彈一下、冒出一圈光，再跳出連續紀錄的提示
-// toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）
+// toastOptions 會交給 showToast（例如一鍵打卡的「復原」「寫心得」按鈕）；回傳跳出來的提示
 function celebrateCheckin(habit, date, toastOptions = {}) {
   const id = CSS.escape(habit.id);
   const targets = [
@@ -2128,8 +2672,9 @@ function celebrateCheckin(habit, date, toastOptions = {}) {
   const stats = habitStats(habit);
   const streak = !isCustomHabit(habit) && stats.current > 1 ? [`🔥 連續 ${stats.current} ${streakUnit(habit)}`] : [];
   const label = date === currentDateKey() ? "完成" : `補打卡 ${keyToDate(date).getMonth() + 1}/${keyToDate(date).getDate()}`;
-  showToast(`${label}「${habit.name}」`, "success", { ...toastOptions, group: "checkin", details: [...streak, ...(toastOptions.details || [])] });
+  const toast = showToast(`${label}「${habit.name}」`, "success", { ...toastOptions, group: "checkin", details: [...streak, ...(toastOptions.details || [])] });
   playCompleteSound();
+  return toast;
 }
 // 完成音效：用 Web Audio 合成兩個短音（不用另外下載音檔）；force 用在設定裡試聽
 let completeAudio = null;
@@ -2896,13 +3441,23 @@ async function changeCloudPassword() {
     }
     await checker.auth.signOut({ scope: "local" }).catch(() => {});
   }
-  const { error } = await supabaseClient.auth.updateUser({ password: newPasswordInput.value });
+  const { error } = await updateOwnAccount(supabaseUser?.id, { password: newPasswordInput.value });
   if (error) {
     showToast(authErrorMessage(error, "密碼更新失敗，請稍後再試。"), "error");
     return false;
   }
   showToast("密碼已更新", "success");
   return true;
+}
+// 頭像顏色：先只換選項和上方的預覽，按「儲存」才真的改
+function pickProfileColor(color) {
+  document.querySelectorAll(".color-choice").forEach((choice) => choice.classList.toggle("selected", choice.dataset.color === color));
+  const preview = document.getElementById("profile-preview-avatar");
+  preview.classList.remove(...avatarColors);
+  preview.classList.add(safeAvatarColor(color));
+}
+function pickedProfileColor() {
+  return document.querySelector(".color-choice.selected")?.dataset.color || profile.color;
 }
 function openProfileModal() {
   profileNameInput.value = profile.name;
@@ -2915,7 +3470,7 @@ function openProfileModal() {
   passwordOptions.open = false;
   document.getElementById("current-password-field").hidden = !needsCurrentPassword();
   updateHandleChangeHint();
-  document.querySelectorAll(".color-choice").forEach((choice) => choice.classList.toggle("selected", choice.dataset.color === profile.color));
+  pickProfileColor(profile.color);
   document.querySelectorAll(".color-choice").forEach((choice) => { choice.textContent = (profile.name || "我").slice(0, 1); });
   updateAvatarPhotoControls();
   profileModal.classList.add("open");
@@ -2927,12 +3482,7 @@ document.getElementById("top-profile").addEventListener("click", () => openMyPro
 document.getElementById("close-profile-modal").addEventListener("click", () => profileModal.classList.remove("open"));
 document.querySelectorAll(".color-choice").forEach((choice) => {
   choice.addEventListener("click", () => {
-    profile.color = choice.dataset.color;
-    document.querySelectorAll(".color-choice").forEach((item) => item.classList.toggle("selected", item === choice));
-    // 上方的預覽頭像跟著換色，選了馬上看得到
-    const preview = document.getElementById("profile-preview-avatar");
-    preview.classList.remove("avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple");
-    preview.classList.add(profile.color);
+    pickProfileColor(choice.dataset.color);
     popElement(choice, 1.15);
   });
 });
@@ -3111,6 +3661,7 @@ function setProfileAvatar(path) {
   persistCurrentData();
   flushPersist();
   applyProfile();
+  pickProfileColor(pickedProfileColor());
   // 畫面上自己的貼文和個人頁先換掉，不用等重新整理
   feedState.posts.forEach((post) => { if (post.is_mine) post.avatar = path; });
   invalidateFeedHtml();
@@ -3155,7 +3706,7 @@ saveAvatarCrop.addEventListener("click", async () => {
     const blob = await avatarCropBlob();
     const path = `${supabaseUser.id}/avatar-${Date.now()}.jpg`;
     const { error } = await supabaseClient.storage.from(AVATAR_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
-    if (error) throw new Error(`上傳失敗：${error.message}`);
+    if (error) throw new Error(`上傳失敗：${friendlyError(error.message)}`);
     const previous = profile.avatar;
     setProfileAvatar(path);
     if (previous && previous !== path) removeAvatarFile(previous);
@@ -3245,6 +3796,7 @@ document.getElementById("save-profile").addEventListener("click", async (event) 
   profile.name = name;
   profile.handle = nextHandle || profileDefaults.handle;
   profile.bio = profileBioInput.value.trim();
+  profile.color = pickedProfileColor();
   appData.user = { ...appData.user, ...profile };
   if (handleChanged && account) {
     const changes = recentHandleChanges(account);
@@ -4146,7 +4698,7 @@ document.getElementById("reset-account").addEventListener("click", () => {
   appData.user.bestStreak = 0;
   appData.user.currentStreak = 0;
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
-  safeSetItem("habitly-app-data", JSON.stringify(appData));
+  saveAppDataCopy();
   persistCurrentData();
   Object.assign(profile, appData.user);
   renderHabitViews();
@@ -4216,9 +4768,19 @@ function isAndroidDevice() {
 function runningStandalone() {
   return Boolean(window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone);
 }
-// LINE、Facebook、Instagram、微信裡開的網頁沒辦法加到主畫面，要先換到瀏覽器
+// LINE、Facebook、Messenger、Instagram、Threads（代號 Barcelona）、微信等 App 的內建瀏覽器：
+// 不能用 Google 登入（Google 會擋），也沒辦法加到主畫面，要先換到手機的瀏覽器。回傳 "line"、"app"，一般瀏覽器回傳 ""
+function inAppBrowserKind() {
+  const agent = navigator.userAgent;
+  if (/\bLine\//i.test(agent)) return "line";
+  if (/FBAN|FBAV|FB_IAB|Instagram|Barcelona|MicroMessenger|BytedanceWebview|musical_ly|TikTok|TwitterAndroid|Twitter for iPhone|LinkedInApp|Snapchat|Pinterest\/|KAKAOTALK/i.test(agent)) return "app";
+  // 其他 App：Android 的內建瀏覽器有「; wv)」；iPhone 的沒有「Safari/」（從主畫面打開的 Habitly 也沒有，要排除）
+  if (/Android/.test(agent) && /; wv\)/.test(agent)) return "app";
+  if (/iPhone|iPad|iPod/.test(agent) && !/Safari\//.test(agent) && !runningStandalone()) return "app";
+  return "";
+}
 function inAppBrowser() {
-  return /\bLine\/|FBAN|FBAV|FB_IAB|Instagram|MicroMessenger/i.test(navigator.userAgent);
+  return Boolean(inAppBrowserKind());
 }
 function updateInstallNudge() {
   const nudge = document.getElementById("install-nudge");
@@ -4362,7 +4924,7 @@ document.getElementById("save-account-email").addEventListener("click", async (e
   if (isLegacyEmail(email)) return fail("這個 Email 收不到信，請換一個你自己的 Email。");
   if (email === String(accountSecurity.user?.email || "").toLowerCase()) return fail("這就是你目前的 Email。");
   setBusy(button, true);
-  const { data, error } = await supabaseClient.auth.updateUser({ email }, { emailRedirectTo: appUrl() });
+  const { data, error } = await updateOwnAccount(supabaseUser?.id, { email }, { emailRedirectTo: appUrl() });
   setBusy(button, false);
   if (error) return fail(authErrorMessage(error, "Email 更新失敗，請稍後再試。"));
   if (data?.user) accountSecurity.user = data.user;
@@ -4537,6 +5099,7 @@ document.querySelectorAll("[data-link-provider]").forEach((button) => {
       showToast(`已解除 ${label} 連結`, "success");
       return;
     }
+    if (provider === "google" && inAppBrowser()) return showToast("這裡不能連結 Google。請先用 Safari 或 Chrome 打開 Habitly，再到「設定 → 帳號與安全」連結。", "error");
     setBusy(button, true);
     // 等一下會跳到 Google / Facebook，還沒存的變更先寫完
     try {
@@ -4706,12 +5269,12 @@ function updateNotificationBadge() {
 }
 function renderActivity() {
   if (notificationState.items.length) {
-    activityList.innerHTML = notificationState.items.map((item) => {
+    activityList.innerHTML = renderEach(notificationState.items, (item) => {
       const name = item.name || item.handle || "使用者";
       const color = avatarColors.includes(item.color) ? item.color : "avatar-indigo";
       const invite = item.type === "invite" ? `<span class="activity-invite${item.joined ? " joined" : ""}">${item.joined ? "已加入" : "查看"}</span>` : "";
       return `<button class="activity-item${item.read ? "" : " unread"}" type="button" data-notification-type="${escapeHtml(item.type)}" data-handle="${escapeHtml(item.handle || "")}" data-post-id="${escapeHtml(item.post_id || "")}" data-group-id="${escapeHtml(item.group_id || "")}"><span class="avatar ${color}">${avatarFace(item, name)}</span><span class="activity-text"><span><strong>${escapeHtml(name)}</strong> ${notificationText(item)}</span><small>${formatRelativeTime(item.created_at)}</small></span>${invite}</button>`;
-    }).join("");
+    }, "通知").join("");
   } else if (notificationState.error) {
     activityList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(notificationState.error))}</p>`;
   } else {
@@ -4727,7 +5290,7 @@ async function loadNotifications() {
     renderActivity();
     return;
   }
-  const items = Array.isArray(data?.items) ? data.items : [];
+  const items = rows(data?.items);
   const fresh = items.filter((item) => !item.read && !notificationState.seen.has(item.id));
   items.forEach((item) => notificationState.seen.add(item.id));
   // 第一次載入不跳提醒，之後只有 App 在背景時才跳；這台裝置收得到推播的話由伺服器送，不重複跳
@@ -4821,7 +5384,7 @@ function personRowHtml(card, { note = "", extra = "", compact = false } = {}) {
 const renderSocialState = () => {
   updateNotificationBadge();
   notificationsList.innerHTML = socialState.incoming.length
-    ? `<h3 class="group-section-title">追蹤要求</h3>${socialState.incoming.map((request) => `<div class="notification-item"><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(request.handle || "")}">${escapeHtml(request.name || request.handle || "使用者")}</button></strong><span>@${escapeHtml(request.handle || "")} 想要追蹤你</span></div><div class="notification-actions"><button class="primary-btn accept-request" type="button" data-request-id="${escapeHtml(request.id)}">確認</button><button class="secondary-btn decline-request" type="button" data-request-id="${escapeHtml(request.id)}">刪除</button></div></div>`).join("")}`
+    ? `<h3 class="group-section-title">追蹤要求</h3>${renderEach(socialState.incoming, (request) => `<div class="notification-item"><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(request.handle || "")}">${escapeHtml(request.name || request.handle || "使用者")}</button></strong><span>@${escapeHtml(request.handle || "")} 想要追蹤你</span></div><div class="notification-actions"><button class="primary-btn accept-request" type="button" data-request-id="${escapeHtml(request.id)}">確認</button><button class="secondary-btn decline-request" type="button" data-request-id="${escapeHtml(request.id)}">刪除</button></div></div>`, "追蹤要求").join("")}`
     : "";
   renderActivity();
   const myHandle = escapeHtml(appData.user?.handle || "");
@@ -4833,7 +5396,7 @@ const renderSocialState = () => {
   renderCommunityStrip();
   const following = socialState.following;
   friendsList.innerHTML = following.length
-    ? following.slice(0, 8).map((card) => personRowHtml({ ...card, following: card.status || "accepted" }, { compact: true })).join("")
+    ? renderEach(following.slice(0, 8), (card) => personRowHtml({ ...card, following: card.status || "accepted" }, { compact: true }), "追蹤名單").join("")
       + (following.length > 8 ? `<button class="link-btn" type="button" data-follow-list="following" data-handle="${myHandle}">查看全部 ${following.length} 人</button>` : "")
     : '<p class="modal-help">還沒有追蹤任何人。按「＋ 找人追蹤」開始吧！</p>';
 };
@@ -4849,7 +5412,7 @@ function renderCommunityStrip() {
   const people = socialState.following.filter((card) => (card.status || "accepted") === "accepted");
   communityStrip.hidden = false;
   communityStrip.innerHTML = `<div class="strip-counts"><button class="strip-me" type="button" data-user-handle="${myHandle}"><span class="avatar ${safeAvatarColor(me.color)}">${avatarFace(me, me.name || "我")}</span><span>我的個人頁</span></button><button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong> 粉絲</button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong> 追蹤中</button></div>${people.length
-    ? `<div class="strip-people">${people.map((card) => `<button class="strip-person" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${avatarFace(card, card.name || card.handle || "?")}</span><span>${escapeHtml(card.name || card.handle || "")}</span></button>`).join("")}</div>`
+    ? `<div class="strip-people">${renderEach(people, (card) => `<button class="strip-person" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${avatarFace(card, card.name || card.handle || "?")}</span><span>${escapeHtml(card.name || card.handle || "")}</span></button>`, "追蹤名單").join("")}</div>`
     : ""}`;
 }
 communityStrip.addEventListener("click", (event) => {
@@ -4861,14 +5424,14 @@ const loadSocialState = async () => {
   const { data, error } = await supabaseClient.rpc("get_habitly_social_state");
   if (error) {
     console.warn("無法載入社群通知：", error.message);
-    notificationsList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(error.message)}</p>`;
+    notificationsList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(error.message))}</p>`;
     return;
   }
-  socialState.incoming = Array.isArray(data?.incoming) ? data.incoming : [];
+  socialState.incoming = rows(data?.incoming);
   // 資料庫還沒更新成追蹤制時，退回用好友名單
   socialState.following = Array.isArray(data?.following)
-    ? data.following
-    : (Array.isArray(data?.friends) ? data.friends.map((friend) => ({ ...friend, status: "accepted" })) : []);
+    ? rows(data.following)
+    : (Array.isArray(data?.friends) ? rows(data.friends).map((friend) => ({ ...friend, status: "accepted" })) : []);
   socialState.followingCount = Number(data?.following_count ?? socialState.following.filter((card) => card.status !== "pending").length) || 0;
   socialState.followerCount = Number(data?.follower_count) || 0;
   renderSocialState();
@@ -4900,7 +5463,7 @@ async function loadPeople() {
     ? await supabaseClient.rpc("search_habitly_users", { search_text: query })
     : await supabaseClient.rpc("get_habitly_follow_suggestions");
   if (seq !== peopleState.seq) return;
-  Object.assign(peopleState, { query, mode: query ? "search" : "suggest", items: Array.isArray(data) ? data : [], error: error ? friendlyError(error.message) : "" });
+  Object.assign(peopleState, { query, mode: query ? "search" : "suggest", items: rows(data), error: error ? friendlyError(error.message) : "" });
   renderPeople();
 }
 function suggestionNote(card) {
@@ -4915,12 +5478,12 @@ function renderPeople() {
   const items = peopleState.items;
   if (peopleState.mode === "search") {
     peopleResults.innerHTML = items.length
-      ? items.map((card) => personRowHtml(card, { note: card.follows_me === "accepted" ? "追蹤了你" : "" })).join("")
+      ? renderEach(items, (card) => personRowHtml(card, { note: card.follows_me === "accepted" ? "追蹤了你" : "" }), "搜尋結果").join("")
       : `<p class="modal-help">找不到「${escapeHtml(peopleState.query)}」，換個 ID 或暱稱試試。</p>`;
     return;
   }
   peopleResults.innerHTML = items.length
-    ? `<h3 class="group-section-title">推薦追蹤</h3>${items.map((card) => personRowHtml(card, { note: suggestionNote(card) })).join("")}`
+    ? `<h3 class="group-section-title">推薦追蹤</h3>${renderEach(items, (card) => personRowHtml(card, { note: suggestionNote(card) }), "推薦").join("")}`
     : '<p class="modal-help">輸入朋友的使用者 ID 或暱稱來找人。和你一起養成共同習慣的夥伴也會出現在這裡。</p>';
 }
 let peopleSearchTimer = 0;
@@ -5001,7 +5564,7 @@ async function loadFollowList() {
   followBody.innerHTML = skeletonRows(3);
   const { data, error } = await supabaseClient.rpc("get_habitly_follow_list", { target_handle: handle, kind });
   if (seq !== followState.seq) return;
-  followState.items = Array.isArray(data) ? data : [];
+  followState.items = rows(data);
   followState.error = error ? `名單暫時無法載入：${friendlyError(error.message)}` : data ? "" : "這是私人帳號，追蹤並經對方核准後才看得到名單。";
   renderFollowList();
 }
@@ -5016,9 +5579,9 @@ function renderFollowList() {
     ? (mine ? "你還沒有追蹤任何人。" : "還沒有追蹤任何人。")
     : (mine ? "還沒有粉絲。分享你的個人頁，讓朋友追蹤你吧！" : "還沒有粉絲。");
   followBody.innerHTML = followState.items.length
-    ? followState.items.map((card) => personRowHtml(card, {
+    ? renderEach(followState.items, (card) => personRowHtml(card, {
       extra: followersOfMine ? `<button class="person-remove" type="button" data-follow-action="remove" data-handle="${escapeHtml(card.handle || "")}">移除</button>` : ""
-    })).join("")
+    }), "追蹤名單").join("")
     : `<p class="modal-help">${empty}</p>`;
 }
 document.getElementById("close-follow-modal").addEventListener("click", () => followModal.classList.remove("open"));
@@ -5089,7 +5652,7 @@ const inviteBanner = document.getElementById("invite-banner");
 const inviteState = { mode: "", data: null, from: "", habit: null, link: "", groupId: "", people: null, query: "", error: "" };
 function inviteLink(groupId) {
   const from = cleanHandle(appData.user?.handle);
-  return `${appUrl()}?join=${groupId}${from ? `&from=${encodeURIComponent(from)}` : ""}`;
+  return `${appUrl()}?join=${groupId}${from ? `&from=${encodeURIComponent(from)}` : ""}&openExternalBrowser=1`;
 }
 function habitScheduleText(template) {
   const timeText = template.timeType === "range" && template.startTime && template.endTime ? `${template.startTime} - ${template.endTime}` : template.time;
@@ -5110,7 +5673,10 @@ async function renderInviteBanner(invite) {
   const { data, error } = await supabaseClient.rpc("get_habitly_invite", { target_group: invite.group, inviter_handle: invite.from || null });
   if (error || !data) {
     // 連結失效就不用再提；只是暫時連不上的話先留著，登入後再試
-    if (!error) localStorage.removeItem(PENDING_INVITE_KEY);
+    if (!error) {
+      localStorage.removeItem(PENDING_INVITE_KEY);
+      updateWebviewNote();
+    }
     return;
   }
   if (document.body.classList.contains("authenticated")) return;
@@ -5125,8 +5691,16 @@ function renderProfileBanner(handle) {
   slideIn(inviteBanner, { dy: 6, duration: 240 });
 }
 // 登入完成：邀請連結優先，其次是個人頁連結
-async function resumePendingLinks() {
+async function resumePendingLinks(user) {
   inviteBanner.classList.add("hidden");
+  // 內建瀏覽器裡把邀請放在網址上（updateWebviewNote），登入後就不需要了
+  if (inAppBrowser()) history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
+  try {
+    await adoptAccountLink(user);
+  } catch (error) {
+    console.warn("無法讀取帳號資料裡的邀請：", error);
+  }
+  if (!supabaseUser) return;
   const profileTarget = readPendingProfile();
   localStorage.removeItem(PENDING_PROFILE_KEY);
   const openedInvite = await resumePendingInvite();
@@ -5222,7 +5796,7 @@ const INVITE_SEARCH_FROM = 8;
 async function loadInvitePeople(groupId) {
   const { data, error } = await supabaseClient.rpc("get_habitly_invite_candidates", { target_group: groupId });
   if (inviteState.groupId !== groupId || inviteState.mode !== "share") return;
-  inviteState.people = Array.isArray(data) ? data : [];
+  inviteState.people = rows(data);
   inviteState.error = error ? friendlyError(error.message) : "";
   const container = document.getElementById("invite-people");
   if (!container) return;
@@ -5251,11 +5825,11 @@ function renderInvitePeople() {
   const list = document.getElementById("invite-people-list");
   if (!list) return;
   const matched = (inviteState.people || []).filter((person) => `${person.name || ""} ${person.handle}`.toLowerCase().includes(inviteState.query.replace(/^@/, "")));
-  list.innerHTML = matched.map((person) => {
+  list.innerHTML = renderEach(matched, (person) => {
     const name = person.name || person.handle;
     const done = person.status !== "none";
     return `<div class="group-member"><span class="avatar ${safeAvatarColor(person.color)}">${avatarFace(person, name)}</span><div class="group-member-main"><strong>${escapeHtml(name)}</strong><span>@${escapeHtml(person.handle)}</span></div><button class="follow-btn${done ? " following" : ""}" type="button" data-invite-action="person" data-handle="${escapeHtml(person.handle)}"${done ? " disabled" : ` aria-label="${escapeHtml(`邀請 ${name}`)}"`}>${inviteStatusText(person.status)}</button></div>`;
-  }).join("") || '<p class="modal-help">找不到符合的人。</p>';
+  }, "邀請名單").join("") || '<p class="modal-help">找不到符合的人。</p>';
 }
 async function invitePerson(button) {
   const person = inviteState.people?.find((item) => item.handle === button.dataset.handle);
@@ -5381,20 +5955,21 @@ async function loadUserProfile() {
   if (userModalState.handle !== handle) return;
   const previous = userModalState.data;
   if (data && Array.isArray(data.posts)) {
-    const fresh = data.posts;
-    const kept = previous && Array.isArray(previous.posts) && fresh.length >= PROFILE_POSTS_PAGE ? previous.posts : [];
+    const fresh = rows(data.posts);
+    const received = data.posts.length;
+    const kept = previous && Array.isArray(previous.posts) && received >= PROFILE_POSTS_PAGE ? previous.posts : [];
     const oldest = fresh[fresh.length - 1];
     const freshIds = new Set(fresh.map((post) => post.id));
     const older = oldest ? kept.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest)) : [];
     data.posts = fresh.concat(older);
-    userModalState.postsDone = fresh.length < PROFILE_POSTS_PAGE || (older.length > 0 && userModalState.postsDone);
+    userModalState.postsDone = received < PROFILE_POSTS_PAGE || (older.length > 0 && userModalState.postsDone);
   }
   userModalState.data = data || null;
   userModalState.error = error ? `個人頁暫時無法載入：${friendlyError(error.message)}` : data ? "" : "找不到這位使用者。";
   renderUserProfile();
 }
 function profileLink(handle) {
-  return `${appUrl()}?u=${encodeURIComponent(cleanHandle(handle))}`;
+  return `${appUrl()}?u=${encodeURIComponent(cleanHandle(handle))}&openExternalBrowser=1`;
 }
 async function shareProfileLink() {
   const link = profileLink(appData.user?.handle);
@@ -5453,7 +6028,7 @@ function renderUserProfile() {
     userBody.innerHTML = `${head}<div class="user-locked">🔒 這是私人帳號，追蹤並經對方核准後，才看得到貼文和習慣。</div>`;
     return;
   }
-  const groups = (data.groups || []).map((group) => {
+  const groups = renderEach(rows(data.groups), (group) => {
     const template = group.habit || {};
     const stats = memberStats({ days: group.days }, template);
     const unit = template.frequencyType === "daily" ? "天" : "次";
@@ -5467,8 +6042,8 @@ function renderUserProfile() {
         ? `<button class="join-habit joined" type="button" data-user-group="${escapeHtml(group.id)}">✓ 已加入</button>`
         : `<button class="join-habit" type="button" data-user-join="${escapeHtml(group.id)}">＋ 一起養成</button>`;
     return `<div class="user-group"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(habitSymbol(template))}</span><div class="group-member-main"><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${progressText} · ${Number(group.member_count) || 1} 人一起養成</span></div>${action}</div>`;
-  }).join("");
-  const posts = (data.posts || []).map(profilePostHtml).join("");
+  }, "共同習慣").join("");
+  const posts = renderEach(data.posts, profilePostHtml, "貼文").join("");
   const emptyGroups = isMe ? "你還沒有共同習慣。在習慣詳情按「邀請朋友」就能建立。" : "還沒有共同習慣。";
   const emptyPosts = isMe ? "你還沒有發過貼文。完成習慣時勾選「分享到社群」，或按「✦ 分享進度」。" : "還沒有分享過動態。";
   // 共同習慣放前面：貼文可以一直往下載，放後面才不會把共同習慣擠到看不到
@@ -5517,18 +6092,18 @@ function loadMoreUserPosts() {
       showToast(`更多貼文載入失敗：${friendlyError(error.message)}`, "error");
       return;
     }
-    const list = Array.isArray(page) ? page : [];
+    const list = rows(page);
     const known = new Set(data.posts.map((post) => post.id));
     const added = list.filter((post) => !known.has(post.id));
     data.posts = data.posts.concat(added);
-    if (list.length < PROFILE_POSTS_PAGE) userModalState.postsDone = true;
+    if (!Array.isArray(page) || page.length < PROFILE_POSTS_PAGE || !list.length) userModalState.postsDone = true;
     // 只把新的貼文接在後面：已經顯示的照片不用重新載入，捲動位置也不會跳
     const container = document.getElementById("user-posts");
     if (!container || !currentButton) {
       renderUserProfile();
       return;
     }
-    container.insertAdjacentHTML("beforeend", added.map(profilePostHtml).join(""));
+    container.insertAdjacentHTML("beforeend", renderEach(added, profilePostHtml, "貼文").join(""));
     const footer = document.createElement("template");
     footer.innerHTML = userPostsFooterHtml(data);
     currentButton.replaceWith(footer.content);
@@ -5667,20 +6242,22 @@ deleteAccountButton.addEventListener("click", async () => {
   } catch (error) {
     // 推播訂閱在資料庫那邊也會一起刪掉
   }
+  // 帳號刪掉後登入就失效了，這是預期中的，不是登入過期
+  expectedSignOuts += 1;
   const { error } = await supabaseClient.rpc("delete_habitly_account", { confirm_text: typed });
   if (error) {
+    expectedSignOuts -= 1;
     setBusy(deleteAccountButton, false);
     deleteAccountError.textContent = friendlyError(error.message);
     return;
   }
   stopPersisting();
-  ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, PENDING_INVITE_KEY, PENDING_PROFILE_KEY, "habitly-local-import"].forEach((key) => localStorage.removeItem(key));
+  sessionEnding = true;
+  if (supabaseUser) discardUnsynced(supabaseUser.id);
+  ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, PENDING_INVITE_KEY, PENDING_PROFILE_KEY, PENDING_SHARE_KEY, "habitly-local-import"].forEach((key) => localStorage.removeItem(key));
   sessionStorage.setItem(ACCOUNT_DELETED_KEY, "1");
-  try {
-    await supabaseClient.auth.signOut({ scope: "local" });
-  } catch (signOutError) {
-    // 帳號已經不在了，登出失敗也沒關係
-  }
+  // 帳號已經不在了，伺服器說登出失敗也沒關係
+  await signOutHere();
   window.location.reload();
 });
 if (sessionStorage.getItem(ACCOUNT_DELETED_KEY)) {
@@ -5827,7 +6404,7 @@ submitPost.addEventListener("click", async () => {
     if (upload.error) {
       submitPost.textContent = "發佈";
       updatePostComposer();
-      showToast(`照片上傳失敗：${upload.error.message}\n（如果是第一次使用照片功能，請確認已在 Supabase 執行最新的 SQL。）`, "error");
+      showToast(`照片上傳失敗：${friendlyError(upload.error.message)}`, "error");
       return;
     }
     imagePath = upload.path;
@@ -5837,7 +6414,7 @@ submitPost.addEventListener("click", async () => {
   if (error) {
     if (imagePath) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([imagePath]);
     updatePostComposer();
-    showToast(`分享失敗：${error.message}`, "error");
+    showToast(`分享失敗：${friendlyError(error.message)}`, "error");
     return;
   }
   postBody.value = "";
@@ -5945,7 +6522,9 @@ function renderFeed() {
       : feedEmptyState("目前還沒有社群動態", "完成第一個習慣後，分享你的進步吧。"), "empty");
     return;
   }
-  setFeedHtml(feedState.posts.map(renderPostHtml).join(""), "posts");
+  const html = renderEach(feedState.posts, renderPostHtml, "貼文").join("");
+  if (html) setFeedHtml(html, "posts");
+  else setFeedHtml(feedEmptyState("社群動態暫時無法載入", "請稍後再試。"), "error");
 }
 // 剛發的貼文：在動態最上面浮上來並亮一下框
 function highlightNewestOwnPost() {
@@ -5964,11 +6543,16 @@ const groupTitle = document.getElementById("group-title");
 const groupModalState = { groupId: null, data: null, loading: false, error: "" };
 let groupsReloadTimer = null;
 
-// 網站先上線、資料庫還沒執行新的 SQL 時，給看得懂的提示
+// 沒有網路、或網站先上線但資料庫還沒執行新的 SQL 時，給看得懂的提示
 function friendlyError(message) {
-  return /schema cache|does not exist|could not find/i.test(String(message || ""))
+  if (isNetworkError(message)) return OFFLINE_TEXT;
+  return /schema cache|does not exist|could not find|bucket not found/i.test(String(message || ""))
     ? "資料庫還沒更新，請在 Supabase 執行最新的 SQL。"
     : String(message || "");
+}
+// 伺服器的次數上限（十分鐘內或一天內做太多次）：馬上再試也不會成功
+function isRateLimitError(error) {
+  return /動作太快了|次數已經用完/.test(String(error?.message || error || ""));
 }
 function isGroupId(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || ""));
@@ -6057,7 +6641,7 @@ async function loadGroups({ resync = false } = {}) {
     renderGroupSide();
     return;
   }
-  groupState.byId = new Map((Array.isArray(data) ? data : []).filter((group) => isGroupId(group?.id)).map((group) => [group.id, group]));
+  groupState.byId = new Map(rows(data).filter((group) => isGroupId(group.id)).map((group) => [group.id, { ...group, members: rows(group.members) }]));
   groupState.loaded = true;
   groupState.error = "";
   // 在別的裝置離開了共同習慣：這裡的習慣和紀錄保留，只解除連結
@@ -6096,7 +6680,7 @@ function leaveGroupRemote(groupId) {
   });
   renderGroupSide();
   return supabaseClient.rpc("leave_habitly_group", { target_group: groupId }).then(({ error }) => {
-    if (error) showToast(`離開共同習慣失敗：${error.message}`, "error");
+    if (error) showToast(`離開共同習慣失敗：${friendlyError(error.message)}`, "error");
     refreshGroupsSoon();
     return !error;
   });
@@ -6116,8 +6700,16 @@ function groupMemberLabel(group) {
   const names = others.slice(0, 2).map((member) => member.name || member.handle || "朋友");
   return `你和 ${names.join("、")}${total - 1 > names.length ? ` 等 ${total} 人` : ""}`;
 }
-// 習慣清單上的夥伴標籤
+// 習慣清單上的夥伴標籤：夥伴的資料有問題時就不放標籤，習慣照常顯示
 function buildGroupTag(habit) {
+  try {
+    return createGroupTag(habit);
+  } catch (error) {
+    console.warn("共同習慣的夥伴標籤無法顯示，已略過：", habit.groupId, error);
+    return null;
+  }
+}
+function createGroupTag(habit) {
   const group = habit.groupId ? groupState.byId.get(habit.groupId) : null;
   if (!group) return null;
   const tag = document.createElement("button");
@@ -6127,12 +6719,13 @@ function buildGroupTag(habit) {
   if (others.length) {
     const stack = document.createElement("span");
     stack.className = "avatar-stack";
-    others.forEach((member) => {
+    renderEach(others, (member) => {
       const avatar = document.createElement("span");
       avatar.className = `avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}`;
       avatar.innerHTML = avatarFace(member, member.name || member.handle || "?");
       stack.appendChild(avatar);
-    });
+      return "";
+    }, "成員");
     tag.appendChild(stack);
   }
   const text = document.createElement("span");
@@ -6160,12 +6753,12 @@ function renderGroupSide() {
   } else if (!groups.length) {
     body = '<div class="empty-state compact"><span>還沒有共同習慣。分享你的習慣，或在動態按「＋ 一起養成」加入別人的習慣。</span></div>';
   } else {
-    body = `<div class="group-side-list">${groups.map((group) => {
-      const avatars = (group.members || []).filter((member) => !member.is_me).slice(0, 3)
-        .map((member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${avatarFace(member, member.name || member.handle || "?")}</span>`)
+    body = `<div class="group-side-list">${renderEach(groups, (group) => {
+      const avatars = renderEach((group.members || []).filter((member) => !member.is_me).slice(0, 3),
+        (member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${avatarFace(member, member.name || member.handle || "?")}</span>`, "成員")
         .join("");
       return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">${escapeHtml(groupSymbol(group))}</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
-    }).join("")}</div>`;
+    }, "共同習慣").join("")}</div>`;
   }
   container.innerHTML = `<h2>我的共同習慣</h2>${body}`;
 }
@@ -6245,8 +6838,8 @@ function renderGroupModal() {
     return;
   }
   const scheduledToday = isScheduledOn(template, new Date());
-  const members = (data.members || [])
-    .map((member) => ({ ...member, stats: memberStats(member, template) }))
+  const members = renderEach(rows(data.members), (member) => ({ ...member, stats: memberStats(member, template) }), "成員")
+    .filter(Boolean)
     .sort((a, b) => Number(b.stats.doneToday) - Number(a.stats.doneToday) || b.stats.streak - a.stats.streak);
   const doneCount = members.filter((member) => member.stats.doneToday).length;
   const myTodayDone = localHabit ? isHabitCompletedOn(localHabit, dateKey(new Date())) : true;
@@ -6255,7 +6848,7 @@ function renderGroupModal() {
     ? `<div class="group-today"><div class="group-today-text"><strong>今天 ${doneCount}/${total} 人完成</strong><span>${cheer}</span></div>${myTodayDone ? "" : '<button class="primary-btn small-btn" type="button" data-group-action="checkin">打卡</button>'}<div class="group-today-bar"><i style="width:${Math.min(100, Math.round((doneCount / total) * 100))}%"></i></div></div>`
     : '<div class="group-today rest"><div class="group-today-text"><strong>今天是休息日</strong><span>這個習慣今天不用做</span></div></div>';
   const unit = template.frequencyType === "daily" ? "天" : "次";
-  const memberRows = members.map((member) => {
+  const memberRows = renderEach(members, (member) => {
     const name = member.name || member.handle || "使用者";
     const status = !scheduledToday ? '<span class="group-status rest">休息</span>'
       : member.stats.doneToday ? '<span class="group-status done">✓ 完成</span>' : '<span class="group-status">還沒打卡</span>';
@@ -6263,22 +6856,22 @@ function renderGroupModal() {
       ? `累積 ${Number(member.total) || 0} 次`
       : `連續 ${member.stats.streak > GROUP_HISTORY_DAYS ? `${GROUP_HISTORY_DAYS}+` : member.stats.streak} ${unit}`;
     return `<button class="group-member" type="button" data-user-handle="${escapeHtml(member.handle || "")}"><span class="avatar ${safeAvatarColor(member.color)}">${avatarFace(member, name)}</span><div class="group-member-main"><strong>${escapeHtml(name)}${member.is_me ? "（你）" : ""}</strong><span>${streakText} · 本週 ${member.stats.week} 次</span></div>${status}</button>`;
-  }).join("");
+  }, "成員").join("");
   const byDay = new Map();
-  (data.checkins || []).forEach((checkin) => {
+  rows(data.checkins).forEach((checkin) => {
     if (!byDay.has(checkin.day)) byDay.set(checkin.day, []);
     byDay.get(checkin.day).push(checkin);
   });
-  const dayRows = [...byDay.entries()].slice(0, 7).map(([day, items]) => {
+  const dayRows = renderEach([...byDay.entries()].slice(0, 7), ([day, items]) => {
     const names = items.map((item) => (item.is_me ? tr("你") : item.name || item.handle || "夥伴"));
     const avatars = items.slice(0, 4).map((item) => `<span class="avatar ${safeAvatarColor(item.color)}">${avatarFace(item, item.name || item.handle || "?")}</span>`).join("");
     return `<div class="group-day"><span class="group-day-label">${escapeHtml(dayLabel(day))}</span><span class="avatar-stack">${avatars}</span><span class="group-day-text">${escapeHtml(names.slice(0, 3).join("、"))}${names.length > 3 ? ` 等 ${names.length} 人` : ""} 完成</span></div>`;
-  }).join("") || '<p class="modal-help">還沒有人打卡，當第一個吧！</p>';
-  const posts = (data.posts || []).slice(0, 5).map((post) => {
+  }, "打卡紀錄").join("") || '<p class="modal-help">還沒有人打卡，當第一個吧！</p>';
+  const posts = renderEach(rows(data.posts).slice(0, 5), (post) => {
     const name = post.name || post.handle || "使用者";
     const imageUrl = postImageUrl(post.image_path);
     return `<button class="group-post" type="button" data-post-id="${escapeHtml(post.id)}" data-created-at="${escapeHtml(post.created_at || "")}"><span class="avatar ${safeAvatarColor(post.color)}">${avatarFace(post, name)}</span><span class="group-post-main"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(post.body || (post.image_path ? "分享了一張照片" : ""))}</span><small>${formatRelativeTime(post.created_at)}</small></span>${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" />` : ""}</button>`;
-  }).join("");
+  }, "貼文").join("");
   const mainAction = localHabit
     ? '<button class="primary-btn" type="button" data-group-action="invite">邀請朋友一起養成</button>'
     : '<button class="primary-btn" type="button" data-group-action="add-local">加到我的習慣</button>';
@@ -6400,7 +6993,7 @@ function renderCommentsHtml(post) {
   if (state.error) list = `<p class="comment-empty">留言暫時無法載入：${escapeHtml(friendlyError(state.error))}</p>`;
   else if (state.loading && state.items.length === 0) list = '<p class="comment-empty">載入留言中…</p>';
   else if (state.items.length === 0) list = '<p class="comment-empty">還沒有留言，留下第一句鼓勵吧。</p>';
-  else list = state.items.map((comment) => {
+  else list = renderEach(state.items, (comment) => {
     const name = comment.name || comment.handle || "使用者";
     const color = avatarColors.includes(comment.color) ? comment.color : "avatar-indigo";
     const more = `<button class="post-more comment-more" type="button" data-comment-id="${escapeHtml(comment.id)}" data-post-id="${escapeHtml(post.id)}" aria-label="留言選項" aria-haspopup="menu" aria-expanded="false">⋯</button>`;
@@ -6410,7 +7003,7 @@ function renderCommentsHtml(post) {
       : `<span class="avatar ${color}">${avatarFace(comment, name)}</span>`;
     const author = handle ? `<button class="user-name-link" type="button" data-user-handle="${handle}">${escapeHtml(name)}</button>` : escapeHtml(name);
     return `<div class="comment">${face}<div class="comment-main"><div class="comment-meta"><strong>${author}</strong><small>${formatRelativeTime(comment.created_at)}${comment.edited_at ? " · 已編輯" : ""}</small>${more}</div>${isEditing("comment", comment.id) ? editFormHtml("comment", comment.id, post.id) : `<p>${escapeHtml(comment.body)}</p>`}</div></div>`;
-  }).join("");
+  }, "留言").join("");
   const draft = commentState.drafts.get(post.id) || "";
   const sending = commentSending.has(post.id);
   // 別人的貼文、自己還沒留言時：給幾句現成的鼓勵，點了填進留言框，再按送出
@@ -6460,7 +7053,7 @@ async function loadComments(postId) {
   commentState.data.set(postId, { loading: true, items: previous?.items || [], error: "" });
   updatePostComments(postId);
   const { data, error } = await supabaseClient.rpc("get_habitly_comments", { target_post: postId });
-  const items = Array.isArray(data) ? data : [];
+  const items = rows(data);
   commentState.data.set(postId, { loading: false, items: error ? previous?.items || [] : items, error: error?.message || "" });
   const post = feedState.posts.find((item) => item.id === postId);
   if (post && !error) post.comment_count = items.length;
@@ -6487,14 +7080,14 @@ function renderOverviewFeed() {
     container.innerHTML = skeletonRows(3);
     return;
   }
-  const posts = feedState.posts.slice(0, 3);
-  container.innerHTML = posts.length
-    ? posts.map((post) => {
-      const name = post.name || post.handle || "使用者";
-      const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
-      const summary = postSummary(post);
-      return `<button class="overview-post" type="button" data-view-target="community"><span class="avatar ${color}">${avatarFace(post, name)}</span><span class="overview-post-text"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(summary)}</span></span><small>${formatRelativeTime(post.created_at)}</small></button>`;
-    }).join("")
+  const previews = renderEach(feedState.posts.slice(0, 6), (post) => {
+    const name = post.name || post.handle || "使用者";
+    const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
+    const summary = postSummary(post);
+    return `<button class="overview-post" type="button" data-view-target="community"><span class="avatar ${color}">${avatarFace(post, name)}</span><span class="overview-post-text"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(summary)}</span></span><small>${formatRelativeTime(post.created_at)}</small></button>`;
+  }, "貼文").filter(Boolean).slice(0, 3);
+  container.innerHTML = previews.length
+    ? previews.join("")
     : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';
 }
 // 打卡完成時分享：貼文附上習慣資訊，別人看到可以一鍵加入
@@ -6525,16 +7118,25 @@ async function insertPost(body, habit, imagePath = null) {
   });
   return error;
 }
-// quiet：打卡的提示已經說過會分享，成功時不用再跳一次
-async function shareHabitToFeed(habit, note, { quiet = false } = {}) {
-  if (!supabaseEnabled || !supabaseUser) return;
+// auto：一鍵打卡的自動分享。提示已經說過會分享，成功時不用再跳一次；沒有網路就先留著，連上後補發
+let shareRateLimited = false;
+async function shareHabitToFeed(habit, note, { auto = false } = {}) {
+  if (!supabaseEnabled || !supabaseUser) return false;
+  shareRateLimited = false;
   const error = await insertPost((note || tr(`今天完成了「${habit.name}」！`)).slice(0, 500), habit);
-  if (error) {
-    showToast(`紀錄已儲存，但分享失敗：${error.message}`, "error");
-    return;
+  if (auto && isNetworkError(error)) {
+    showToast("網路不穩，今天連上後會自動分享到動態", "info", { group: "share" });
+    return false;
   }
-  if (!quiet) showToast("已分享到社群動態", "success");
+  if (auto) setPendingShare(habit.id, false);
+  shareRateLimited = isRateLimitError(error);
+  if (error) {
+    showToast(`紀錄已儲存，但分享失敗：${friendlyError(error.message)}`, "error");
+    return false;
+  }
+  if (!auto) showToast("已分享到社群動態", "success");
   await loadFeed();
+  return true;
 }
 function createHabitFromTemplate(source, extra = {}) {
   const frequencyType = ["daily", "weekly", "custom"].includes(source.frequencyType) ? source.frequencyType : "custom";
@@ -6643,15 +7245,16 @@ async function loadFeed() {
   if (error) {
     console.warn("無法載入社群動態：", error.message);
     // 已經有動態時留著舊的，不要因為一時沒網路就整頁換成錯誤訊息
-    if (!feedState.posts.length) feedState.error = error.message;
+    if (!feedState.posts.length) feedState.error = friendlyError(error.message);
   } else {
-    const fresh = Array.isArray(data) ? data : [];
+    const fresh = rows(data);
     const oldest = fresh[fresh.length - 1];
     const freshIds = new Set(fresh.map((post) => post.id));
     // 已經往下載過的更舊貼文接在後面，畫面不會因為重新整理又縮回前 20 則
-    const older = fresh.length < count || !oldest ? [] : feedState.posts.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest));
+    const received = Array.isArray(data) ? data.length : 0;
+    const older = received < count || !oldest ? [] : feedState.posts.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest));
     feedState.posts = fresh.concat(older);
-    feedState.done = fresh.length < count || wasDone;
+    feedState.done = received < count || wasDone;
   }
   renderFeed();
   updateFeedMore();
@@ -6751,10 +7354,10 @@ async function fetchMoreFeed() {
     showToast(`更多動態載入失敗：${friendlyError(error.message)}`, "error");
     return;
   }
-  const page = Array.isArray(data) ? data : [];
+  const page = rows(data);
   const known = new Set(feedState.posts.map((post) => post.id));
   feedState.posts = feedState.posts.concat(page.filter((post) => !known.has(post.id)));
-  if (page.length < FEED_PAGE) feedState.done = true;
+  if (!Array.isArray(data) || data.length < FEED_PAGE || !page.length) feedState.done = true;
   renderFeed();
   updateFeedMore();
 }
@@ -6918,7 +7521,7 @@ feedList.addEventListener("submit", async (event) => {
     setCommentFormBusy(postId, false);
   }
   if (error) {
-    showToast(`留言失敗：${error.message}`, "error");
+    showToast(`留言失敗：${friendlyError(error.message)}`, "error");
     return;
   }
   commentState.drafts.delete(postId);
@@ -7007,7 +7610,7 @@ feedList.addEventListener("click", async (event) => {
       post.liked = wasLiked;
       post.like_count = Math.max(0, (Number(post.like_count) || 0) + (wasLiked ? 1 : -1));
       updateLikeButton(post);
-      showToast(`按讚失敗：${error.message}`, "error");
+      showToast(`按讚失敗：${friendlyError(error.message)}`, "error");
     }
     return;
   }
@@ -7016,7 +7619,7 @@ async function deletePost(postId) {
   if (!window.confirm("確定要刪除這則貼文嗎？")) return;
   const { data, error } = await supabaseClient.from("habitly_posts").delete().eq("id", postId).eq("user_id", supabaseUser.id).select("id");
   if (error || !data?.length) {
-    showToast(`刪除失敗：${error?.message || "沒有刪除權限，請確認已在 Supabase 執行最新的 SQL。"}`, "error");
+    showToast(`刪除失敗：${error ? friendlyError(error.message) : "找不到這則貼文，可能已經刪除了。"}`, "error");
     return;
   }
   const removed = feedState.posts.find((item) => item.id === postId);
@@ -7251,12 +7854,12 @@ async function loadBlocks() {
     blocksList.innerHTML = `<p class="modal-help">封鎖名單暫時無法載入：${escapeHtml(friendlyError(error.message))}</p>`;
     return;
   }
-  const items = Array.isArray(data) ? data : [];
+  const items = rows(data);
   blocksList.innerHTML = items.length
-    ? items.map((item) => {
+    ? renderEach(items, (item) => {
       const name = item.name || item.handle || "使用者";
       return `<div class="block-item"><span class="avatar ${safeAvatarColor(item.color)}">${avatarFace(item, name)}</span><div class="block-item-main"><strong>${escapeHtml(name)}</strong><span>@${escapeHtml(item.handle || "")}</span></div><button class="secondary-btn small-btn" type="button" data-unblock="${escapeHtml(item.handle || "")}">解除封鎖</button></div>`;
-    }).join("")
+    }, "封鎖名單").join("")
     : '<p class="modal-help">你沒有封鎖任何人。</p>';
 }
 document.getElementById("open-blocks-modal").addEventListener("click", () => {
@@ -7285,12 +7888,36 @@ document.getElementById("settings-logout").addEventListener("click", () => {
   document.getElementById("settings-modal").classList.remove("open");
   document.getElementById("logout").click();
 });
-document.getElementById("logout").addEventListener("click", async () => {
-  // 還沒寫完的變更先存好，再清掉這台裝置上的資料
+let loggingOut = false;
+document.getElementById("logout").addEventListener("click", async (event) => {
+  if (loggingOut) return;
+  loggingOut = true;
+  const button = event.currentTarget;
+  setBusy(button, true);
+  const slow = setTimeout(() => showToast("正在儲存還沒同步的紀錄…"), 1000);
+  // 還沒寫完、還沒傳上雲端的變更先存好，再清掉這台裝置上的資料；網路很慢時最多等 8 秒
   try {
-    await flushPersist();
+    await Promise.race([
+      (async () => {
+        await flushPersist();
+        if (syncPending && supabaseUser) await saveRemoteData();
+        // 其他分頁還沒同步的變更也一起存好
+        if (supabaseEnabled && supabaseUser) await syncOtherTabs(supabaseUser.id, { includeOpen: true });
+      })(),
+      wait(8000)
+    ]);
   } catch (error) {
     console.error("登出前存檔失敗：", error);
+  }
+  clearTimeout(slow);
+  // 存檔時才發現登入已經失效：已經在回登入畫面的路上，紀錄也留在這台裝置了
+  if (sessionEnding) return;
+  // 還是沒傳上去（例如離線）：先問過再登出
+  const unsynced = Boolean(supabaseEnabled && supabaseUser) && (syncPending || otherUnsynced(supabaseUser.id).length > 0);
+  if (unsynced && !window.confirm("還有變更沒有同步到雲端，現在登出就會遺失。確定要登出嗎？")) {
+    loggingOut = false;
+    setBusy(button, false);
+    return;
   }
   // 搬本機資料、連結第三方帳號、重設密碼到一半的紀錄也一起清掉
   localStorage.removeItem("habitly-local-import");
@@ -7298,22 +7925,16 @@ document.getElementById("logout").addEventListener("click", async () => {
   sessionStorage.removeItem("habitly-link-after-login");
   sessionStorage.removeItem("habitly-recovery");
   if (supabaseEnabled) {
-    // 還有變更沒傳上雲端（例如離線）：再試一次，還是不行就先問過再登出
-    if (syncPending && supabaseUser) {
-      await saveRemoteData();
-      if (syncPending && !window.confirm("還有變更沒有同步到雲端，現在登出就會遺失。確定要登出嗎？")) return;
-    }
-    await stopReminderPush();
-    supabaseClient.auth.signOut().then(({ error }) => {
-      if (error) {
-        showToast(authErrorMessage(error, "登出失敗，請稍後再試。"), "error");
-        return;
-      }
-      // 清掉這台裝置上快取的帳號資料，下一位登入或註冊的人才不會看到前一位的習慣
-      stopPersisting();
-      ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", SYNC_STATE_KEY, SYNC_PENDING_KEY, REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY].forEach((key) => localStorage.removeItem(key));
-      window.location.reload();
-    });
+    // 先停止存檔，下一位登入或註冊的人才不會看到前一位的習慣
+    stopPersisting();
+    sessionEnding = true;
+    // 選了放棄：其他分頁手上的也不能再留，之後登入才不會又跑回來
+    if (unsynced) discardUnsynced(supabaseUser.id);
+    await Promise.race([stopReminderPush(), wait(4000)]);
+    // 只登出這台裝置，其他裝置照常登入
+    await signOutHere();
+    ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, PENDING_SHARE_KEY].forEach((key) => localStorage.removeItem(key));
+    window.location.reload();
     return;
   }
   const currentHandle = localStorage.getItem("habitly-session");

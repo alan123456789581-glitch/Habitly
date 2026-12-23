@@ -57,6 +57,11 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .welcome-row h1,.page-heading h1{font-size:28px;letter-spacing:-.6px;font-weight:800}
 .welcome-row h1 span{color:var(--ink);font-size:inherit}
 .welcome-row h1 span:last-child{display:none}
+/* 很長又沒有空格的暱稱要換行，不能把畫面撐寬 */
+.welcome-row>div{min-width:0}
+.welcome-row h1{overflow-wrap:anywhere}
+.profile-card>div{min-width:0}
+.profile-card strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .subtitle,.section-heading p,.panel-title p,.community-side>p,.modal-help{color:var(--muted)}
 .section-heading h2,.panel h2,.community-side h2{font-size:17px;letter-spacing:-.2px}
 .count{background:var(--surface-2);color:var(--ink);font-weight:700}
@@ -217,13 +222,16 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .post-modal-foot .primary-btn:disabled{opacity:.45;cursor:not-allowed}
 
 /* 窄螢幕：格線欄位不要被內容撐寬（1fr 的最小值預設是內容寬度） */
-.panel,.stat-card,.post,.feed,.community-side{min-width:0}
+.panel,.stat-card,.post,.feed,.community-side,.modal-row label{min-width:0}
 @media(max-width:900px){
   .dashboard-bottom,.community-layout{grid-template-columns:minmax(0,1fr)}
   .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-.overview-feed{grid-template-columns:minmax(0,1fr)}
+/* 直排的清單沒寫欄寬時，會被最長的習慣名稱或暱稱撐開，右邊的打卡圓圈、追蹤按鈕就跑到螢幕外 */
+.overview-feed,.habit-list,.day-rows,.extra-habit-options,.habit-journal,.people-list,.group-side-list,.group-members,.group-days,.group-posts,.post-comments,.comment-list,.notifications-list,.blocks-list,.invite-banner{grid-template-columns:minmax(0,1fr)}
 .overview-post{min-width:0}
+/* 名稱是一長串不能斷行的英文時也要能換行，不然別人的一個暱稱就會把整個動態撐寬 */
+.habit-main strong,.post-habit-main strong,.post-head strong,.post-head span,.comment-meta,.group-day-text,.modal h2{overflow-wrap:anywhere}
 
 /* 彈出視窗固定標題列：標題與叉叉留在頂端，只有下方內容捲動 */
 .modal-backdrop .modal{padding-top:0}
@@ -634,6 +642,11 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .oauth-btn:hover{background:var(--surface-2)}
 .oauth-btn:active:not(:disabled){transform:scale(.97)}
 .oauth-btn svg{width:18px;height:18px;flex:none}
+.webview-note{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--ink);font-size:13px;line-height:1.6}
+.webview-note p{margin:0;color:var(--muted);font-size:12px}
+.webview-actions{display:flex;flex-wrap:wrap;gap:8px}
+.webview-actions>*{flex:1;min-height:42px;display:inline-flex;align-items:center;justify-content:center;text-align:center;text-decoration:none}
+.webview-note input{width:100%;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-size:12px}
 .auth-divider{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px;margin:20px 0 2px}
 .auth-divider::before,.auth-divider::after{content:"";flex:1;border-top:1px solid var(--line)}
 .auth-form select{display:block;width:100%;margin-top:7px;border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit;background:var(--surface);color:var(--ink);outline:0}
