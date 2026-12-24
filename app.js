@@ -5692,12 +5692,16 @@ async function registerPushDevice() {
     if (supabaseUser && !anyNotificationOn() && localStorage.getItem(PUSH_OWNER_KEY) !== supabaseUser.id) await stopReminderPush();
     return;
   }
+  const userId = supabaseUser.id;
   try {
     await Promise.race([subscribePushDevice(), wait(PUSH_SETUP_TIMEOUT).then(() => { throw new Error("等太久沒有回應"); })]);
     reminderPushActive = !sessionEnding;
   } catch (error) {
     reminderPushActive = false;
     console.warn("無法開啟推播提醒：", error?.message || error);
+    // 還登記在別人名下：先取消，寧可暫時收不到，也不要收到別人的通知。自己的就留著，下次再登記
+    const owner = localStorage.getItem(PUSH_OWNER_KEY);
+    if (owner && owner !== userId) await Promise.race([stopReminderPush(), wait(4000)]);
   }
 }
 async function subscribePushDevice() {
