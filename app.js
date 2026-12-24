@@ -509,7 +509,7 @@ document.body.classList.toggle("authenticated", Boolean(sessionHandle && authAcc
 const authPanelText = {
   loading: ["請稍候", "Habitly", "正在確認登入狀態…"],
   login: ["建立你的日常", "登入 Habitly", "登入後繼續管理你的習慣與日程。"],
-  register: ["建立你的日常", "建立 Habitly 帳號", "建立帳號後開始養成你的第一個習慣。"],
+  register: ["記錄習慣，和朋友一起養成", "建立 Habitly 帳號", "做完點一下就打卡，不用下載。要不要發到社群，你自己選。"],
   forgot: ["找回密碼", "忘記密碼了嗎？", "輸入註冊時用的 Email，我們會寄一封重設密碼的信給你。"],
   "forgot-sent": ["找回密碼", "請查看你的信箱", ""],
   "signup-sent": ["快完成了", "請到信箱確認", ""],
@@ -635,11 +635,15 @@ function providerEnabled(provider) {
 function oauthAvailable() {
   return supabaseEnabled && Object.keys(OAUTH_PROVIDERS).some(providerEnabled);
 }
+// 在 LINE、IG 這類 App 裡，Google 登入一定會被擋：整塊收起來，表單放最上面
+function updateOauthBlock() {
+  const entry = authState.panel === "login" || authState.panel === "register";
+  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable() || inAppBrowser());
+}
 function applyProviderAvailability() {
   document.querySelectorAll("[data-oauth-provider]").forEach((button) => button.classList.toggle("hidden", !providerEnabled(button.dataset.oauthProvider)));
   document.querySelectorAll("[data-provider-row]").forEach((row) => row.classList.toggle("hidden", !providerEnabled(row.dataset.providerRow)));
-  const entry = authState.panel === "login" || authState.panel === "register";
-  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable());
+  updateOauthBlock();
   updateWebviewNote();
 }
 // 在 LINE、Instagram 這類 App 的內建瀏覽器裡：說明 Google 登入要換瀏覽器，並給做得到的辦法
@@ -651,13 +655,13 @@ function updateWebviewNote() {
   if (!show) return;
   const url = continueUrl();
   document.getElementById("webview-note-text").textContent = kind === "line"
-    ? "Google 不讓人在 LINE 裡面登入。按「用瀏覽器開啟」就會換到手機的瀏覽器，接著登入就好。"
-    : isAndroidDevice()
-      ? "Google 不讓人在 App 裡面的網頁登入。請點畫面角落的選單「⋯」，選「用瀏覽器開啟」；找不到的話，複製連結貼到 Chrome。"
-      : "Google 不讓人在 App 裡面的網頁登入。請點畫面角落的選單「⋯」，選「用瀏覽器開啟」；找不到的話，複製連結貼到 Safari。";
+    ? "Google 登入要換到瀏覽器。"
+    : "想用 Google 登入，點畫面角落的「⋯」，選「用瀏覽器開啟」。";
   const open = document.getElementById("webview-open");
   open.classList.toggle("hidden", kind !== "line");
   open.href = url;
+  // LINE 按了就會換過去；其他 App 網頁沒辦法自己換，只能複製連結
+  document.getElementById("webview-copy").classList.toggle("hidden", kind === "line");
   document.getElementById("webview-link").value = url;
   // 從選單「用瀏覽器開啟」時，App 會用目前的網址：把邀請放回網址上，換過去才不會弄丟
   history.replaceState(history.state, "", url);
@@ -702,7 +706,7 @@ function showAuthPanel(name, { subtitle } = {}) {
     if (active) shown = panel;
   });
   const entry = name === "login" || name === "register";
-  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable());
+  updateOauthBlock();
   updateWebviewNote();
   document.getElementById("auth-footer").classList.toggle("hidden", !entry);
   document.getElementById("toggle-auth").textContent = name === "register" ? "已經有帳號？登入" : "還沒有帳號？註冊";
@@ -1351,6 +1355,7 @@ function refreshAfterSync() {
   document.getElementById("setting-auto-share").checked = autoShareEnabled();
   refreshShareAsk();
   refreshInviteConfirm();
+  updateInstallNudge();
 }
 async function pushRemoteData() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1545,6 +1550,7 @@ async function registerWithSupabase({ name, handle, email, password }, button) {
     return;
   }
   authState.lastEmail = email;
+  rememberDevice();
   showAuthPanel("signup-sent", { subtitle: `確認信已寄到 ${email}。` });
   startCooldown(document.getElementById("signup-resend"));
 }
@@ -1570,6 +1576,7 @@ async function signInWithSupabase(identifier, password, button) {
     }
     if (error?.code === "email_not_confirmed" || /email not confirmed/i.test(error?.message || "")) {
       authState.lastEmail = email;
+      rememberDevice();
       showAuthPanel("signup-sent", { subtitle: `${email} 還沒完成驗證，請到信箱點確認連結。` });
       return;
     }
@@ -1596,6 +1603,20 @@ function setRecoveryPending(pending) {
   authState.recovery = pending;
   if (pending) sessionStorage.setItem("habitly-recovery", "1");
   else sessionStorage.removeItem("habitly-recovery");
+}
+
+// 這台裝置有沒有人登入或註冊過：第一次來的先顯示註冊，來過的顯示登入。登出不清掉。
+// 更新前就登出的人沒有這個記號，所以登出時間、舊的本機帳號也算
+const KNOWN_DEVICE_KEY = "habitly-known-device";
+function rememberDevice() {
+  safeSetItem(KNOWN_DEVICE_KEY, "1");
+}
+function knownDevice() {
+  try {
+    return localStorage.getItem(KNOWN_DEVICE_KEY) === "1" || Boolean(localStorage.getItem(SIGNED_OUT_KEY)) || Object.keys(authAccounts).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 // 開機：處理信件或第三方登入帶回來的結果，再決定顯示哪個畫面
@@ -1631,7 +1652,7 @@ async function bootSupabaseAuth() {
     const invite = readPendingInvite();
     const profileTarget = invite ? null : readPendingProfile();
     if (ended) showSessionEnded(ended, { toast: !redirectProblem });
-    else showAuthPanel(invite || profileTarget ? "register" : "login");
+    else showAuthPanel(invite || profileTarget || !(redirectProblem || error || knownDevice()) ? "register" : "login");
     if (invite) renderInviteBanner(invite);
     else if (profileTarget) renderProfileBanner(profileTarget.handle);
     if (error && !ended) showToast(authErrorMessage(error, "無法取得登入狀態，請重新登入。"), "error");
@@ -1645,6 +1666,7 @@ async function continueWithSession(session) {
   // 從重設密碼的信回來時，PASSWORD_RECOVERY 事件會晚一步才發出，先等它
   await nextTask();
   localStorage.removeItem(SIGNED_OUT_KEY);
+  rememberDevice();
   authState.user = session.user;
   const { data: aal, error } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
   if (error) {
@@ -1853,10 +1875,11 @@ async function handleAvailable(handle, userId) {
 }
 async function createRemoteProfile(user, { name, handle }) {
   const localImport = readLocalImport(user);
-  const source = localImport?.data || initialAppData;
+  // 新帳號從空白開始，讓使用者自己選第一個習慣；從本機帳號搬過來的，原本的習慣和紀錄都留著
+  const source = localImport?.data || { ...initialAppData, user: { ...initialAppData.user, bio: "" }, habits: [] };
   Object.keys(appData).forEach((key) => delete appData[key]);
   Object.assign(appData, JSON.parse(JSON.stringify(source)));
-  appData.user = { ...initialAppData.user, ...(source.user || {}), name, handle, id: user.id };
+  appData.user = { ...initialAppData.user, bio: "", ...(source.user || {}), name, handle, id: user.id };
   appData.settings = { ...initialAppData.settings, ...(appData.settings || {}) };
   // 新的雲端帳號一定還沒選過要不要分享，從本機帳號搬過來的資料也一樣
   delete appData.settings.autoShareChosen;
@@ -2533,6 +2556,7 @@ function openShareAsk(checkin) {
   shareAskModal.classList.add("open");
   const dialog = shareAskModal.querySelector(".modal");
   dialog.scrollTop = 0;
+  updateInstallNudge();
   // 焦點放在視窗本身，不放在任何一個選項：不預選，按著 Enter 也不會誤選
   dialog.focus({ preventScroll: true });
 }
@@ -2542,6 +2566,7 @@ function hideShareAsk() {
   shareAskClosedAt = performance.now();
   shareAskKeyHeld = true;
   shareAskModal.classList.remove("open");
+  updateInstallNudge();
   return ask;
 }
 // 登出或換帳號：關掉視窗，不存選擇也不發
@@ -2705,7 +2730,8 @@ async function resumeSharesLocked() {
   let shared = 0;
   for (const id of ids) {
     const habit = appData.habits.find((item) => item.id === id);
-    const posted = habit && (data || []).some((post) => post.habit && (post.habit.name === habit.name || (habit.groupId && post.habit.group_id === habit.groupId)));
+    // 兩邊都有共同習慣編號時只比編號：可能有兩個同名、但不同的共同習慣
+    const posted = habit && (data || []).some(({ habit: shared }) => shared && (habit.groupId && shared.group_id ? shared.group_id === habit.groupId : shared.name === publicHabitName(habit)));
     // 這個分頁還看不到打卡：可能是別的分頁剛打的、還沒同步過來。先留著，過了今天就不算；自己取消打卡時會直接拿掉（afterRecordSaved）
     if (!posted && !(habit && isHabitCompletedOn(habit, today))) continue;
     if (posted || !autoShareEnabled()) setPendingShare(id, false);
@@ -2744,6 +2770,7 @@ function afterRecordSaved(habit) {
   renderHabitViews();
   renderHabitDetails();
   renderCalendar();
+  updateInstallNudge();
 }
 document.getElementById("close-reflection-modal").addEventListener("click", () => {
   if (reflectionSaving) return;
@@ -3000,7 +3027,7 @@ document.getElementById("create-habit").addEventListener("click", () => {
     return;
   }
   const habit = {
-    id: `habit-${Date.now()}`,
+    id: newHabitId(),
     name,
     symbol: createPickers.symbol(),
     icon: createPickers.color(),
@@ -4253,11 +4280,11 @@ function createHabitCard(habit, mode) {
 function renderHabitLibrary() {
   const library = document.getElementById("habit-library");
   if (!library) return;
-  library.innerHTML = "";
   if (!appData.habits.length) {
-    library.innerHTML = starterHtml();
+    renderStarter(library);
     return;
   }
+  library.innerHTML = "";
   const today = currentDateKey();
   const dueToday = [];
   const anytime = [];
@@ -4428,7 +4455,7 @@ async function collectShareFiles(habit, date, media) {
       if (!source) continue;
       const blob = await (await fetch(source)).blob();
       const extension = item.type === "video" ? videoExtension(blob.type) : "jpg";
-      files.push(new File([blob], item.name || `${habit.name}-${date}-${files.length + 1}.${extension}`, { type: blob.type }));
+      files.push(new File([blob], item.name || `${publicHabitName(habit)}-${date}-${files.length + 1}.${extension}`, { type: blob.type }));
     }
     return files;
   })();
@@ -4437,11 +4464,12 @@ async function collectShareFiles(habit, date, media) {
 }
 async function shareHabitRecord(habit, date, log, status) {
   const link = !supabaseEnabled ? "" : habit.groupId && supabaseUser ? inviteLink(habit.groupId) : appUrl();
-  const text = `${habit.name} · ${date}\n${tr("狀態：")}${tr(status)}${log?.note ? `\n${tr("筆記：")}${log.note}` : ""}${link ? `\n${tr("一起來養成：")}${link}` : ""}`;
+  const name = publicHabitName(habit);
+  const text = `${name} · ${date}\n${tr("狀態：")}${tr(status)}${log?.note ? `\n${tr("筆記：")}${log.note}` : ""}${link ? `\n${tr("一起來養成：")}${link}` : ""}`;
   try {
     const files = await collectShareFiles(habit, date, logMediaItems(log));
     if (navigator.share) {
-      const shareData = files.length ? { title: habit.name, text, files } : { title: habit.name, text };
+      const shareData = files.length ? { title: name, text, files } : { title: name, text };
       if (!navigator.canShare || navigator.canShare(shareData)) {
         await navigator.share(shareData);
         return;
@@ -4559,6 +4587,7 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
   if (frequencyChanged) {
     recordRuleChange(habit, { frequencyType: previousType, weekdays: (habit.weekdays || []).map(Number), frequency: habit.frequency || "" });
   }
+  if (habit.name !== name) delete habit.sharedAs;
   habit.name = name;
   habit.symbol = settingsPickers.symbol();
   habit.icon = settingsPickers.color();
@@ -4706,24 +4735,97 @@ function updateWeeklyProgressNote({ due, done, waiting }) {
   else text = "這週還沒有完成紀錄，今天就開始吧。";
   note.textContent = text;
 }
-// 新使用者還沒有習慣：給幾個點一下就加入的常見習慣，加入後可以再改時間和頻率
+// 還沒有習慣的人先選第一個習慣。最前面 6 個（STARTER_FIRST）先出現，也是「新增習慣」視窗的建議；
+// 按「看更多習慣」才依分類顯示其他的。沒寫 days 就是每天，沒寫 start 就是整天
+const STARTER_FIRST = 6;
 const STARTER_HABITS = [
-  { name: "喝水 2000 ml", symbol: "💧", icon: "blue" },
-  { name: "11 點前睡覺", symbol: "😴", icon: "purple" },
-  { name: "閱讀 20 分鐘", symbol: "📖", icon: "orange" },
-  { name: "運動 30 分鐘", symbol: "🏃", icon: "mint" },
-  { name: "冥想 5 分鐘", symbol: "🧘", icon: "purple" },
-  { name: "寫一句日記", symbol: "✍️", icon: "orange" }
+  { name: "走路 15 分鐘", symbol: "🚶", icon: "mint" },
+  { name: "多喝一杯水", symbol: "💧", icon: "blue" },
+  { name: "閱讀 10 分鐘", symbol: "📖", icon: "orange" },
+  { name: "伸展 5 分鐘", symbol: "🧘", icon: "mint" },
+  { name: "寫一句日記", symbol: "✍️", icon: "orange" },
+  { name: "整理桌面", symbol: "🧹", icon: "mint" },
+  { group: "動一動", name: "運動 10 分鐘", symbol: "💪", icon: "orange" },
+  { group: "動一動", name: "慢跑 10 分鐘", symbol: "🏃", icon: "blue", days: [3, 6] },
+  { group: "動一動", name: "騎車 15 分鐘", symbol: "🚴", icon: "blue", days: [6] },
+  { group: "好好吃", name: "吃一份蔬菜", symbol: "🥗", icon: "mint" },
+  { group: "好好吃", name: "吃一份水果", symbol: "🍎", icon: "orange" },
+  { group: "好好休息", name: "11 點前睡覺", symbol: "😴", icon: "purple", start: "22:30", end: "23:00" },
+  { group: "好好休息", name: "睡前不滑手機", symbol: "🌙", icon: "purple", start: "22:00", end: "22:30" },
+  { group: "好好休息", name: "曬太陽 10 分鐘", symbol: "☀️", icon: "orange" },
+  { group: "好好休息", name: "冥想 5 分鐘", symbol: "🧘", icon: "purple" },
+  { group: "學一點", name: "背 5 個單字", symbol: "🧠", icon: "blue" },
+  { group: "學一點", name: "念書 25 分鐘", symbol: "✍️", icon: "blue" },
+  { group: "學一點", name: "寫程式 15 分鐘", symbol: "💻", icon: "purple" },
+  { group: "生活整理", name: "記今天的帳", symbol: "💰", icon: "orange" },
+  { group: "生活整理", name: "幫植物澆水", symbol: "🌱", icon: "mint", days: [0, 3] },
+  { group: "生活整理", name: "寫下明天三件事", symbol: "✍️", icon: "purple" },
+  { group: "創作和心情", name: "感謝一件事", symbol: "🙏", icon: "purple" },
+  { group: "創作和心情", name: "畫一張小圖", symbol: "🎨", icon: "orange" },
+  { group: "創作和心情", name: "練樂器 10 分鐘", symbol: "🎸", icon: "purple" }
 ];
+// 總覽和「我的習慣」共用同一份選擇
+const starterState = { picked: new Set(), expanded: false };
+const starterDays = (item) => [...item.days].sort((a, b) => (a || 7) - (b || 7)).map((day) => "日一二三四五六"[day]).join("、");
+function starterItemHtml(item) {
+  const index = STARTER_HABITS.indexOf(item);
+  const note = item.days ? `週${starterDays(item)}` : item.start ? `${item.start}–${item.end}` : "";
+  return `<button class="starter-item" type="button" data-starter="${index}" aria-pressed="${starterState.picked.has(index)}"><span class="habit-icon ${item.icon}" aria-hidden="true">${item.symbol}</span><span>${escapeHtml(item.name)}${note ? `<small>${note}</small>` : ""}</span></button>`;
+}
+function starterMoreHtml() {
+  if (!starterState.expanded) return '<button class="secondary-btn starter-more" type="button" data-starter-more>看更多習慣</button>';
+  const more = STARTER_HABITS.slice(STARTER_FIRST);
+  return [...new Set(more.map((item) => item.group))].map((group) => `<h3 class="starter-group" tabindex="-1">${group}</h3><div class="starter-grid">${more.filter((item) => item.group === group).map(starterItemHtml).join("")}</div>`).join("");
+}
 function starterHtml() {
-  return `<div class="starter"><div class="starter-head"><strong>從一個小習慣開始</strong><span>點一下就加入，之後隨時能改時間和頻率。</span></div><div class="starter-grid">${STARTER_HABITS.map((item, index) => `<button class="starter-item" type="button" data-starter="${index}"><span class="habit-icon ${item.icon}">${item.symbol}</span><span>${escapeHtml(item.name)}</span></button>`).join("")}</div><button class="text-btn starter-custom" type="button" data-starter-custom>＋ 自己建立習慣</button></div>`;
+  return `<div class="starter"><div class="starter-head"><strong>想從哪個開始？</strong><span>先選 1～3 個就好，之後隨時能改。</span></div><div class="starter-grid">${STARTER_HABITS.slice(0, STARTER_FIRST).map(starterItemHtml).join("")}</div><div data-starter-rest>${starterMoreHtml()}</div><div class="starter-bar"><button class="text-btn starter-custom" type="button" data-starter-custom>自己建立習慣</button><button class="primary-btn" type="button" data-starter-add disabled>加入習慣</button></div></div>`;
+}
+// 背景同步會一直重畫畫面：已經有這組按鈕就只更新選了哪些，捲動位置和鍵盤焦點才不會跑掉
+function renderStarter(container) {
+  if (!container.querySelector(".starter")) container.innerHTML = starterHtml();
+  syncStarter();
+}
+function syncStarter() {
+  const count = starterState.picked.size;
+  document.querySelectorAll(".starter").forEach((starter) => {
+    starter.querySelectorAll("[data-starter]").forEach((button) => button.setAttribute("aria-pressed", String(starterState.picked.has(Number(button.dataset.starter)))));
+    const add = starter.querySelector("[data-starter-add]");
+    add.disabled = !count;
+    add.textContent = count ? `加入 ${count} 個習慣` : "加入習慣";
+  });
+}
+function addStarterHabits() {
+  const picked = [...starterState.picked].sort((a, b) => a - b).map((index) => STARTER_HABITS[index]);
+  if (!picked.length) return;
+  starterState.picked.clear();
+  starterState.expanded = false;
+  const today = currentDateKey();
+  // 英文介面就用英文名稱建立，之後顯示和分享都一致
+  const habits = picked.map((item) => habitFromTemplate({
+    name: tr(item.name),
+    symbol: item.symbol,
+    icon: item.icon,
+    ...(item.days ? { frequencyType: "weekly", weekdays: item.days, frequency: `每週${starterDays(item)}` } : { frequencyType: "daily", frequency: "每日" }),
+    ...(item.start ? { timeType: "range", startTime: item.start, endTime: item.end, time: `${item.start}-${item.end}` } : { timeType: "all-day" })
+  }));
+  // 選的全都不是今天要做的：讓它們今天也出現一次，馬上就能打卡
+  if (!habits.some((habit) => isHabitDueOn(habit, today))) habits.forEach((habit) => addExtra(habit, today));
+  afterHabitsCreated();
+  showView("overview");
+  window.scrollTo({ top: 0 });
+  document.querySelector("#overview .habit-list .habit-check")?.focus({ preventScroll: true });
+  // 連按兩下時，第二下會落在剛換上來的清單：先擋一下，才不會誤打卡
+  const list = document.querySelector("#overview .habit-list");
+  list.style.pointerEvents = "none";
+  setTimeout(() => { list.style.pointerEvents = ""; }, 400);
+  showToast("做完了，點右邊的圓圈打卡");
 }
 // 新增習慣視窗：名稱下面放幾個常見習慣，點一下就填好名稱和圖示，還是可以再改
 const habitSuggestions = document.getElementById("habit-suggestions");
 const habitNameInput = document.getElementById("habit-name");
 function suggestedHabits() {
   const owned = new Set(appData.habits.map((habit) => habit.name));
-  return STARTER_HABITS.filter((item) => !owned.has(tr(item.name)) && !owned.has(item.name));
+  return STARTER_HABITS.slice(0, STARTER_FIRST).filter((item) => !owned.has(tr(item.name)) && !owned.has(item.name));
 }
 function syncHabitSuggestions() {
   habitSuggestions.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(tr(button.dataset.name) === habitNameInput.value.trim())));
@@ -4759,28 +4861,34 @@ document.addEventListener("click", (event) => {
     openCreateHabit();
     return;
   }
-  const button = event.target.closest("[data-starter]");
-  const item = STARTER_HABITS[Number(button?.dataset.starter)];
-  if (!item) return;
-  // 英文介面就用英文名稱建立，之後顯示和分享都一致
-  const name = tr(item.name);
-  if (appData.habits.some((habit) => habit.name === name)) {
-    showToast("你已經有這個習慣了。");
+  const more = event.target.closest("[data-starter-more]");
+  if (more) {
+    const starter = more.closest(".starter");
+    starterState.expanded = true;
+    document.querySelectorAll("[data-starter-rest]").forEach((rest) => { rest.innerHTML = starterMoreHtml(); });
+    starter.querySelector(".starter-group").focus({ preventScroll: true });
     return;
   }
-  const habit = createHabitFromTemplate({ ...item, name, frequencyType: "daily", frequency: "每日", timeType: "all-day" });
-  showToast(`已加入「${item.name}」，今天就從這裡開始！`, "success", inviteToastOptions(habit));
+  if (event.target.closest("[data-starter-add]")) {
+    addStarterHabits();
+    return;
+  }
+  const button = event.target.closest("[data-starter]");
+  if (!button) return;
+  const index = Number(button.dataset.starter);
+  if (!starterState.picked.delete(index)) starterState.picked.add(index);
+  syncStarter();
 });
 function renderHabitViews() {
   const todayList = document.querySelector(".habit-list");
   const today = currentDateKey();
   const todayHabits = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, today) || (isCustomHabit(habit) && !isSkipped(habit, today))));
-  todayList.innerHTML = "";
-  todayHabits.forEach((habit) => todayList.appendChild(createHabitItem(habit, today)));
-  if (!todayHabits.length) {
-    todayList.innerHTML = appData.habits.length
-      ? '<div class="empty-state compact today-empty"><span>今天沒有要做的習慣，好好休息吧。</span></div>'
-      : starterHtml();
+  if (!appData.habits.length) {
+    renderStarter(todayList);
+  } else {
+    todayList.innerHTML = "";
+    todayHabits.forEach((habit) => todayList.appendChild(createHabitItem(habit, today)));
+    if (!todayHabits.length) todayList.innerHTML = '<div class="empty-state compact today-empty"><span>今天沒有要做的習慣，好好休息吧。</span></div>';
   }
   const todayDone = todayHabits.filter((habit) => isHabitCompletedOn(habit, today)).length;
   const todayCount = document.getElementById("today-habit-count");
@@ -4832,6 +4940,15 @@ function applyLanguage() {
     flushPersist().catch(() => {}).finally(() => window.location.reload());
   }
 }
+document.getElementById("copy-contact-email").addEventListener("click", async () => {
+  const email = document.querySelector(".contact-email");
+  if (await copyText(email.textContent)) {
+    showToast("信箱已複製，貼到信件的收件人就可以了。", "success");
+    return;
+  }
+  window.getSelection().selectAllChildren(email);
+  showToast("請長按信箱手動複製。");
+});
 const syncSettingSegments = ["setting-theme", "setting-week-start", "setting-language"].map((id) => segmentSelect(document.getElementById(id)));
 function openSettings() {
   document.getElementById("setting-notifications").checked = settings.notifications;
@@ -5017,12 +5134,17 @@ function inAppBrowserKind() {
 function inAppBrowser() {
   return Boolean(inAppBrowserKind());
 }
+// 第一次打卡之後才請人把 Habitly 加到主畫面；正在問要不要公開時先不出現，一次只問一件事。
+// 在 LINE、IG 這類 App 裡沒辦法加，也不出現
+function installNudgeReady() {
+  return !shareAsk && !inAppBrowser() && appData.habits.some((habit) => (habit.logs || []).some((log) => log?.status === "completed"));
+}
 function updateInstallNudge() {
   const nudge = document.getElementById("install-nudge");
   const standalone = runningStandalone();
   const snoozedUntil = Number(localStorage.getItem(INSTALL_NUDGE_KEY) || 0);
   const emailNudgeShown = !document.getElementById("email-nudge").hidden;
-  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || emailNudgeShown || Date.now() < snoozedUntil;
+  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || emailNudgeShown || Date.now() < snoozedUntil || !installNudgeReady();
   document.getElementById("install-nudge-open").textContent = deferredInstallPrompt ? "安裝" : "看怎麼安裝";
   document.getElementById("install-setting-row").classList.toggle("hidden", standalone);
 }
@@ -5719,7 +5841,7 @@ function renderPeople() {
   }
   peopleResults.innerHTML = items.length
     ? `<h3 class="group-section-title">推薦追蹤</h3>${renderEach(items, (card) => personRowHtml(card, { note: suggestionNote(card) }), "推薦").join("")}`
-    : '<p class="modal-help">輸入朋友的使用者 ID 或暱稱來找人。和你一起養成共同習慣的夥伴也會出現在這裡。</p>';
+    : '<p class="modal-help">輸入朋友的使用者 ID 或暱稱來找人。和你一起養成共同習慣的夥伴也會出現在這裡。</p><p class="modal-help">還沒有朋友在用？先到「推薦」看看大家在做什麼。</p>';
 }
 let peopleSearchTimer = 0;
 friendIdInput.addEventListener("input", () => {
@@ -6001,16 +6123,17 @@ function sharedHabitAudience({ past = false } = {}) {
   const days = past ? "看得到你哪幾天有完成，包括以前的，" : "看得到你哪幾天有完成，";
   return `${settings.private ? "夥伴和你核准的粉絲" : "夥伴和其他登入 Habitly 的人"}，${days}看不到你的筆記和照片。`;
 }
-// 加入這個共同習慣時會接上的習慣：同名、而且還不是共同習慣
-function habitToLink(name) {
-  return appData.habits.find((item) => !item.groupId && item.name.trim() === String(name || "").trim()) || null;
+// 加入這個共同習慣時會接上的習慣：還不是共同習慣，而且以前就在這個共同習慣裡，或是同名
+function habitToLink(name, groupId) {
+  const free = appData.habits.filter((item) => !item.groupId);
+  return free.find((item) => groupId && item.sharedAs?.group === groupId) || free.find((item) => item.name.trim() === String(name || "").trim()) || null;
 }
 function joinInviteText() {
   const habit = appData.habits.find((item) => item.id === inviteState.linkId);
   return habit ? `會接上你現有的「${habit.name}」。${sharedHabitAudience({ past: true })}` : `加入後會新增到你的習慣。${sharedHabitAudience()}`;
 }
 function openJoinInvite(data, from, { onConfirm = null } = {}) {
-  Object.assign(inviteState, { mode: "join", data, from: from || "", habit: null, link: "", linkId: habitToLink(data.habit?.name)?.id || "", onConfirm, opener: rememberOpener() });
+  Object.assign(inviteState, { mode: "join", data, from: from || "", habit: null, link: "", linkId: habitToLink(data.habit?.name, data.id)?.id || "", onConfirm, opener: rememberOpener() });
   document.getElementById("invite-eyebrow").textContent = onConfirm ? "共同習慣" : "收到邀請";
   document.getElementById("invite-title").textContent = "一起養成這個習慣？";
   inviteBody.innerHTML = `${inviteSummaryHtml(data, { showInviter: !onConfirm })}<p class="modal-help" id="invite-join-text">${escapeHtml(joinInviteText())}</p><p class="auth-error" id="invite-join-error" role="alert"></p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
@@ -6021,7 +6144,7 @@ function openJoinInvite(data, from, { onConfirm = null } = {}) {
 function refreshJoinInvite() {
   const text = document.getElementById("invite-join-text");
   if (!text || inviteState.mode !== "join" || !inviteState.data) return false;
-  const linkId = habitToLink(inviteState.data.habit?.name)?.id || "";
+  const linkId = habitToLink(inviteState.data.habit?.name, inviteState.data.id)?.id || "";
   const changed = linkId !== inviteState.linkId;
   inviteState.linkId = linkId;
   text.textContent = joinInviteText();
@@ -6247,7 +6370,7 @@ inviteBody.addEventListener("click", async (event) => {
       showToast("請長按連結手動複製。");
     }
   } else if (action === "share") {
-    const name = inviteState.habit?.name || "";
+    const name = inviteState.habit ? publicHabitName(inviteState.habit) : "";
     try {
       await navigator.share({ title: tr(`一起養成「${name}」`), text: tr(`我在 Habitly 養成「${name}」，一起來吧！`), url: inviteState.link });
     } catch (error) {
@@ -6269,7 +6392,7 @@ inviteBody.addEventListener("click", async (event) => {
     setBusy(button, true);
     const habit = onConfirm
       ? await onConfirm(linkId, onFailed)
-      : await joinHabitFromPost({ habit: { ...data.habit, group_id: data.id }, handle: from }, { linkId, onFailed });
+      : await joinHabitFromPost({ habit: { ...data.habit, group_id: data.id }, handle: from, name: data.inviter?.name }, { linkId, onFailed });
     setBusy(button, false);
     // 沒有加入成功：視窗留著可以再試；等的時候已經關掉或換成別的邀請，就用提示說
     if (failure) {
@@ -6515,7 +6638,7 @@ userBody.addEventListener("click", async (event) => {
     const group = (data.groups || []).find((item) => item.id === joinButton.dataset.userJoin);
     if (!group) return;
     setBusy(joinButton, true);
-    await joinHabitFromPost({ habit: { ...group.habit, group_id: group.id }, handle: data.handle, group_member_count: group.member_count }, {
+    await joinHabitFromPost({ habit: { ...group.habit, group_id: group.id }, handle: data.handle, name: data.name, group_member_count: group.member_count }, {
       onJoined: (habit) => {
         if (habit.groupId !== group.id) return;
         group.joined = true;
@@ -6764,7 +6887,7 @@ document.getElementById("share-post").addEventListener("click", () => openPostMo
 document.getElementById("close-post-modal").addEventListener("click", () => postModal.classList.remove("open"));
 submitPost.addEventListener("click", async () => {
   const habit = appData.habits.find((item) => item.id === postHabitSelect.value);
-  const body = postBody.value.trim() || (habit ? tr(`我正在養成「${habit.name}」，一起來吧！`) : "");
+  const body = postBody.value.trim() || (habit ? tr(`我正在養成「${publicHabitName(habit)}」，一起來吧！`) : "");
   if (!body && !postPhoto) return;
   submitPost.disabled = true;
   submitPost.textContent = "發佈中…";
@@ -7286,7 +7409,7 @@ groupBody.addEventListener("click", async (event) => {
     groupModalState.groupId = null;
     openInviteShare(localHabit);
   } else if (action === "add-local") {
-    const findExisting = () => appData.habits.find((habit) => !habit.groupId && habit.name.trim() === String(data.habit?.name || "").trim());
+    const findExisting = () => habitToLink(data.habit?.name, data.id);
     const addLocal = () => {
       const existing = findExisting();
       if (existing) {
@@ -7295,7 +7418,7 @@ groupBody.addEventListener("click", async (event) => {
         queueGroupSync(existing);
         renderHabitViews();
       } else {
-        createHabitFromTemplate(data.habit || {}, { groupId: data.id });
+        createHabitFromTemplate(data.habit || {}, { groupId: data.id, ...privateHabitName(data.habit?.name, "", data.id) });
       }
       renderGroupModal();
     };
@@ -7476,9 +7599,13 @@ function renderOverviewFeed() {
     : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';
 }
 // 打卡完成時分享：貼文附上習慣資訊，別人看到可以一鍵加入
+// 名稱加了對方暱稱的習慣（privateHabitName），對外一律用共同習慣的原名；自己改過名稱後就用改的
+function publicHabitName(habit) {
+  return habit.sharedAs?.name && habit.sharedAs.label === habit.name ? habit.sharedAs.name : habit.name;
+}
 function habitPayload(habit) {
   return {
-      name: habit.name,
+      name: publicHabitName(habit),
       icon: habit.icon || "purple",
       symbol: habitSymbol(habit),
       frequency: habit.frequency || "",
@@ -7508,7 +7635,7 @@ let shareRateLimited = false;
 async function shareHabitToFeed(habit, note, { auto = false } = {}) {
   if (!supabaseEnabled || !supabaseUser) return false;
   shareRateLimited = false;
-  const error = await insertPost((note || tr(`今天完成了「${habit.name}」！`)).slice(0, 500), habit);
+  const error = await insertPost((note || tr(`今天完成了「${publicHabitName(habit)}」！`)).slice(0, 500), habit);
   if (auto && isNetworkError(error)) {
     showToast("網路不穩，今天連上後會自動分享到動態", "info", { group: "share" });
     return false;
@@ -7523,10 +7650,32 @@ async function shareHabitToFeed(habit, note, { auto = false } = {}) {
   await loadFeed();
   return true;
 }
-function createHabitFromTemplate(source, extra = {}) {
+// 一次加好幾個時會在同一毫秒建立，編號要避開已經有的
+function newHabitId() {
+  let time = Date.now();
+  while (appData.habits.some((habit) => habit.id === `habit-${time}`)) time += 1;
+  return `habit-${time}`;
+}
+// 已經有同名的習慣：名稱加上對方暱稱，例如「走路 15 分鐘（小米）」，再重複就加數字，最多 60 字。
+// 這個名稱只有自己看得到，sharedAs 記下共同習慣的原名（publicHabitName）
+function privateHabitName(name, nickname, groupId) {
+  const original = String(name || "").trim().slice(0, 60);
+  if (!hasHabitNamed(original)) return {};
+  const who = Array.from(String(nickname || "").trim()).slice(0, 20).join("");
+  for (let number = who ? 1 : 2; ; number += 1) {
+    const note = [who, number > 1 ? number : ""].filter(Boolean).join(" ");
+    const suffix = !who || settings.language === "en" ? ` (${note})` : `（${note}）`;
+    const letters = Array.from(original);
+    while (letters.join("").length + suffix.length > 60) letters.pop();
+    const label = letters.join("").trimEnd() + suffix;
+    if (!hasHabitNamed(label)) return { name: label, sharedAs: { name: original, label, group: groupId } };
+  }
+}
+// 只放進清單，不存檔也不重畫；都加好之後呼叫 afterHabitsCreated
+function habitFromTemplate(source, extra = {}) {
   const frequencyType = ["daily", "weekly", "custom"].includes(source.frequencyType) ? source.frequencyType : "custom";
   const habit = {
-    id: `habit-${Date.now()}`,
+    id: newHabitId(),
     name: String(source.name).slice(0, 60),
     time: source.time || (source.timeType === "all-day" ? "整天" : ""),
     timeType: source.timeType === "range" ? "range" : "all-day",
@@ -7543,47 +7692,81 @@ function createHabitFromTemplate(source, extra = {}) {
     ...extra
   };
   appData.habits.push(habit);
+  return habit;
+}
+function afterHabitsCreated() {
   persistCurrentData();
   renderHabitViews();
   renderCalendar();
   applyProfile();
+}
+function createHabitFromTemplate(source, extra) {
+  const habit = habitFromTemplate(source, extra);
+  afterHabitsCreated();
   return habit;
 }
+// 資料庫還沒更新，沒有這個功能
+function missingInDatabase(error) {
+  return /schema cache|does not exist|could not find/i.test(error?.message || "");
+}
+// 加入共同習慣失敗時的說法：次數用完不是網路問題，要請人等一下再試
+function joinFailureText(error) {
+  if (!isRateLimitError(error)) return "沒有加入成功，請確認網路後再試一次。";
+  return /次數已經用完/.test(error.message || "") ? "今天的次數已經用完，明天再繼續。" : "動作太快了，請稍後再試。";
+}
 // linkId：已經看過說明、同意接上的習慣；onJoined：加入成功後要做的事（中間可能先停下來確認）；
-// onFailed：沒加入成功時怎麼告訴使用者，沒給就用提示
-async function joinHabitFromPost(post, { linkId = "", onJoined, onFailed = (message) => showToast(message, "error") } = {}) {
-  const source = post?.habit;
-  if (!source?.name) return;
-  const groupId = isGroupId(source.group_id) ? source.group_id : null;
-  if (groupId && appData.habits.some((habit) => habit.groupId === groupId)) {
+// onFailed：沒加入成功時怎麼告訴使用者，沒給就用提示；original：已經查到的共同習慣內容
+async function joinHabitFromPost(post, { linkId = "", original = null, onJoined, onFailed = (message) => showToast(message, "error") } = {}) {
+  if (!post?.habit?.name) return;
+  const groupId = isGroupId(post.habit.group_id) ? post.habit.group_id : null;
+  const alreadyIn = () => {
+    if (!groupId || !appData.habits.some((habit) => habit.groupId === groupId)) return false;
     showToast("你已經在這個共同習慣裡了。");
+    return true;
+  };
+  if (alreadyIn()) return;
+  let source = original || post.habit;
+  let memberCount = post.group_member_count;
+  if (groupId && post.id && !original) {
+    // 貼文上是發文的人自己取的名稱，加入後用的是共同習慣的原名：先查原名，同名檢查才會準
+    const { data, error } = await supabaseClient.rpc("get_habitly_group", { target_group: groupId, since: groupWindowStart() });
+    if (error && !missingInDatabase(error)) {
+      console.warn("無法查詢共同習慣：", error.message);
+      onFailed(joinFailureText(error));
+      return;
+    }
+    if (alreadyIn()) return;
+    if (data?.habit?.name) source = { symbol: post.habit.symbol, ...data.habit };
+    memberCount = data?.member_count ?? memberCount;
+  }
+  if (!groupId && hasHabitNamed(source.name)) {
+    showToast("你已經有這個習慣了。");
     return;
   }
-  const sameName = appData.habits.find((habit) => habit.name.trim() === String(source.name).trim());
-  if (sameName && (!groupId || sameName.groupId)) {
-    showToast(sameName.groupId ? "你已經有一個同名的共同習慣，先改名或刪除後再加入。" : "你已經有這個習慣了。");
-    return;
-  }
+  const sameName = groupId ? habitToLink(source.name, groupId) : null;
   // 會接上同名的習慣：以前的完成日期也會公開，看過說明、按了確認才加入
   if (sameName && sameName.id !== linkId) {
-    openJoinInvite({ id: groupId, habit: source, member_count: post.group_member_count }, post.handle, {
-      onConfirm: (confirmedId, onConfirmFailed) => joinHabitFromPost(post, { linkId: confirmedId, onJoined, onFailed: onConfirmFailed })
+    openJoinInvite({ id: groupId, habit: source, member_count: memberCount }, post.handle, {
+      onConfirm: (confirmedId, onConfirmFailed) => joinHabitFromPost(post, { linkId: confirmedId, original: source, onJoined, onFailed: onConfirmFailed })
     });
     return;
   }
   let template = source;
   let joinedGroup = false;
+  let copiedNote = "";
   if (groupId) {
     const { data, error } = await supabaseClient.rpc("join_habitly_group", { target_group: groupId });
     if (error) {
       console.warn("無法加入共同習慣：", error.message);
       // 共同習慣已不存在、額滿，或資料庫還沒更新：再試也沒用，沒有同名習慣時退回只複製習慣
       const closed = /找不到這個共同習慣|這個共同習慣的人數已滿/.exec(error.message || "")?.[0];
-      const unavailable = closed || /schema cache|does not exist|could not find/i.test(error.message || "");
-      if (sameName || !unavailable) {
-        onFailed(closed ? `${closed}。` : "沒有加入成功，請確認網路後再試一次。");
+      const unavailable = closed || missingInDatabase(error);
+      if (hasHabitNamed(source.name) || sameName || !unavailable) {
+        onFailed(closed ? `${closed}。` : joinFailureText(error));
         return;
       }
+      // 只複製了習慣，沒有加入共同習慣：老實說明原因
+      if (closed) copiedNote = closed.includes("已滿") ? "人數已滿，先加到你自己的習慣" : "這個共同習慣已經不在了，先加到你自己的習慣";
     } else {
       joinedGroup = true;
       // 舊的共同習慣範本沒有圖示時，沿用貼文上的圖示
@@ -7598,7 +7781,8 @@ async function joinHabitFromPost(post, { linkId = "", onJoined, onFailed = (mess
     habit = sameName;
     queueGroupSync(habit);
   } else {
-    habit = createHabitFromTemplate(template, { joinedFrom: post.handle || "", ...(joinedGroup ? { groupId } : {}) });
+    // 同名的習慣已經屬於另一個共同習慣：另外新增一個，名稱加上對方暱稱
+    habit = createHabitFromTemplate(template, { joinedFrom: post.handle || "", ...(joinedGroup ? { groupId, ...privateHabitName(template.name, post.name || post.handle, groupId) } : {}) });
   }
   if (joinedGroup) {
     post.group_joined = true;
@@ -7607,12 +7791,14 @@ async function joinHabitFromPost(post, { linkId = "", onJoined, onFailed = (mess
   }
   renderHabitViews();
   renderFeed();
-  if (supabaseEnabled && supabaseUser && post.id) {
+  // 額滿或已不存在、只複製了習慣，就不通知發文的人
+  if (supabaseEnabled && supabaseUser && post.id && !copiedNote) {
     supabaseClient.rpc("notify_habitly_join", { target_post: post.id }).then(({ error }) => {
       if (error) console.warn("無法通知貼文作者：", error.message);
     });
   }
-  showToast(sameName
+  if (copiedNote) showToast(copiedNote);
+  else showToast(sameName
     ? `已把你的「${habit.name}」接上共同習慣，和大家一起養成！`
     : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`, "success");
   onJoined?.(habit);

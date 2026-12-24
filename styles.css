@@ -647,7 +647,9 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .webview-note{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--ink);font-size:13px;line-height:1.6}
 .webview-note p{margin:0;color:var(--muted);font-size:12px}
 .webview-actions{display:flex;flex-wrap:wrap;gap:8px}
-.webview-actions>*{flex:1;min-height:42px;display:inline-flex;align-items:center;justify-content:center;text-align:center;text-decoration:none}
+.webview-actions>*{flex:1;min-height:44px;display:inline-flex;align-items:center;justify-content:center;text-align:center;text-decoration:none}
+.webview-note{margin-top:20px}
+.webview-note p{color:var(--ink);font-size:13px}
 .webview-note input{width:100%;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-size:12px}
 .auth-divider{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px;margin:20px 0 2px}
 .auth-divider::before,.auth-divider::after{content:"";flex:1;border-top:1px solid var(--line)}
@@ -657,15 +659,20 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .auth-link:hover{color:var(--accent-strong)}
 .auth-link:active{opacity:.55}
 .auth-note{margin:0 0 14px;padding:12px 14px;border-radius:10px;background:var(--surface-2);color:var(--ink);font-size:13px;line-height:1.6}
+.auth-note p{margin:0}
+.auth-note p+p{margin-top:8px}
+@media(max-width:360px){.auth-card{padding:28px 24px}}
 .auth-hint{margin:12px 0 0;color:var(--muted);font-size:12px;line-height:1.6;text-align:center}
 .auth-hint-left{text-align:left;margin:-4px 0 0}
 .auth-footer .auth-hint{margin-top:14px}
 /* 聯絡信箱：點一下就選取整個信箱，沒有信件程式時可以複製 */
 .contact-email{display:inline-block;color:var(--ink);-webkit-user-select:all;user-select:all}
+.contact-actions{flex:none;display:flex;gap:8px}
+#contact-row{gap:10px}
 .contact-btn{position:relative;text-decoration:none}
 .contact-btn::after{content:"";position:absolute;inset:-8px 0}
-.auth-legal{display:flex;flex-wrap:wrap;justify-content:center;gap:0 4px;margin-top:6px}
-.auth-legal a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;color:var(--muted);text-decoration:underline;text-underline-offset:2px}
+.auth-legal{display:flex;flex-wrap:wrap;justify-content:center;gap:0 20px;margin-top:12px}
+.auth-legal a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted);text-decoration:underline;text-underline-offset:2px}
 .otp-input{font-size:22px!important;letter-spacing:.35em;text-align:center;font-variant-numeric:tabular-nums}
 .otp-input::placeholder{letter-spacing:.35em;opacity:.35}
 .auth-loading{display:grid;place-items:center;padding:26px 0 18px}
@@ -815,6 +822,7 @@ button.info:hover{color:var(--ink)}
 .invite-people-list{max-height:260px;overflow-y:auto;overscroll-behavior:contain}
 .invite-people-list .follow-btn{min-height:34px}
 .invite-people-list .follow-btn:disabled{color:var(--muted);cursor:default}
+.community-side .modal-help{margin:0 0 18px}
 .invite-modal .group-section-title{margin:18px 0 6px}
 .invite-modal .group-section-title+.modal-help{margin-top:0}
 .invite-modal .group-summary+.modal-help{margin-top:0}
@@ -925,7 +933,31 @@ span.user-count{cursor:default}
 .starter-item:hover{border-color:var(--accent);background:var(--accent-soft)}
 .starter-item .habit-icon{width:30px;height:30px;font-size:15px;border-radius:9px;display:grid;place-items:center;flex:none}
 .starter-custom{padding:8px 2px;color:var(--accent);font-weight:600}
-@media(max-width:620px){.starter-grid{grid-template-columns:1fr 1fr}}
+.starter{border:0;border-radius:0;padding:0;background:transparent}
+.starter-head strong{font-size:20px;line-height:1.35}
+.starter-head span{margin-top:4px;font-size:13px;line-height:1.5}
+.starter-group:focus{outline:none}
+.starter-group{margin:22px 0 0;font-size:13px;font-weight:600;color:var(--muted)}
+.starter-grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr));margin:14px 0 0}
+.starter-group+.starter-grid{margin-top:8px}
+.starter-item{min-height:56px;font-family:inherit;line-height:1.35}
+.starter-item .habit-icon{position:relative;width:34px;height:34px;font-size:17px}
+.starter-item>span:last-child{min-width:0;overflow-wrap:anywhere}
+.starter-item small{display:block;margin-top:1px;color:var(--muted);font-size:12px;font-weight:400}
+.starter-item[aria-pressed="true"]{border-color:var(--btn);background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--btn)}
+.starter-item[aria-pressed="true"] small{color:var(--ink)}
+.starter-item[aria-pressed="true"] .habit-icon::after{content:"";position:absolute;right:-8px;bottom:-8px;width:18px;height:18px;border:2px solid var(--surface);border-radius:50%;background:var(--btn) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 12.5 4 4 8-9'/%3E%3C/svg%3E") center/12px no-repeat}
+.starter-more{width:100%;min-height:44px;margin-top:10px;font-family:inherit}
+.starter-bar{position:sticky;bottom:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:12px 0;background:var(--bg)}
+.starter-bar .starter-custom{min-height:44px;padding:0 4px;font-family:inherit;font-size:13px;color:var(--ink)}
+.starter-bar .primary-btn{min-width:150px;min-height:44px;font-family:inherit}
+.starter-bar .primary-btn:disabled{opacity:.55;cursor:not-allowed}
+#overview.no-habits .section-heading,#overview.no-habits .streak-chip{display:none}
+@media(max-width:620px){
+  .starter-grid{grid-template-columns:1fr 1fr}
+  .starter-bar{bottom:calc(62px + env(safe-area-inset-bottom));padding-bottom:18px}
+}
+@media(max-width:360px){:lang(en) .starter-grid{grid-template-columns:1fr}}
 
 /* 手機社群頁上方：我的個人頁、粉絲／追蹤中、追蹤中的人 */
 .community-strip{display:none}
@@ -1011,6 +1043,9 @@ span.user-count{cursor:default}
   .page-heading{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 12px;margin-bottom:18px}
   .page-heading .eyebrow,.page-heading .subtitle{display:none}
   .page-heading h1{margin:0}
+  /* 社群頁的說明要留給第一次來的人看：標題和按鈕同一排，說明自己一整行 */
+  #community .page-heading>div:first-child{display:contents}
+  #community .page-heading .subtitle{display:block;order:1;flex:0 0 100%;margin:0;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
   .page-heading .page-actions{display:flex;gap:8px;margin-left:auto}
   .page-heading>.primary-btn{margin-left:auto}
   .page-heading .primary-btn,.page-heading .secondary-btn{padding:9px 13px;font-size:13px;white-space:nowrap}
