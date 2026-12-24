@@ -622,6 +622,8 @@
     "整理桌面": "Tidy my desk",
     "記今天的帳": "Log today's spending",
     "幫植物澆水": "Water the plants",
+    "寫明天三件事": "Plan 3 things for tomorrow",
+    // 舊名稱，已經加過的人還會用到
     "寫下明天三件事": "Plan 3 things for tomorrow",
     "感謝一件事": "Note one thing I'm grateful for",
     "畫一張小圖": "Draw a small sketch",

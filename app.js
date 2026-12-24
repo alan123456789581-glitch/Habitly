@@ -4809,7 +4809,7 @@ const STARTER_HABITS = [
   { group: "學一點", name: "寫程式 15 分鐘", symbol: "💻", icon: "purple" },
   { group: "生活整理", name: "記今天的帳", symbol: "💰", icon: "orange" },
   { group: "生活整理", name: "幫植物澆水", symbol: "🌱", icon: "mint", days: [0, 3] },
-  { group: "生活整理", name: "寫下明天三件事", symbol: "✍️", icon: "purple" },
+  { group: "生活整理", name: "寫明天三件事", symbol: "✍️", icon: "purple" },
   { group: "創作和心情", name: "感謝一件事", symbol: "🙏", icon: "purple" },
   { group: "創作和心情", name: "畫一張小圖", symbol: "🎨", icon: "orange" },
   { group: "創作和心情", name: "練樂器 10 分鐘", symbol: "🎸", icon: "purple" }
@@ -5194,6 +5194,18 @@ function updateInstallNudge() {
   document.getElementById("install-nudge-open").textContent = deferredInstallPrompt ? "安裝" : "看怎麼安裝";
   document.getElementById("install-setting-row").classList.toggle("hidden", standalone);
 }
+// 一次只問一件事：剛回應過通知卡片，安裝卡片隔幾天再出現。原本隔得更久就不縮短
+function holdInstallNudge(days) {
+  const until = Date.now() + days * 24 * 60 * 60 * 1000;
+  safeSetItem(INSTALL_NUDGE_KEY, String(Math.max(Number(localStorage.getItem(INSTALL_NUDGE_KEY)) || 0, until)));
+}
+// 總覽的卡片按完收起來，鍵盤焦點會跟著不見：移到今日習慣清單。視窗開著、或焦點已經在別的地方，就不動
+function focusHabitList() {
+  const focused = document.activeElement;
+  const lost = !focused || focused === document.body || !focused.getClientRects().length;
+  if (!lost || currentViewId !== "overview" || document.querySelector(".modal-backdrop.open")) return;
+  document.querySelector("#overview .habit-list").focus({ preventScroll: true });
+}
 function selectInstallTab(platform) {
   document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.installTab === platform)));
   document.querySelectorAll("[data-install-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.installPanel !== platform));
@@ -5247,6 +5259,7 @@ document.getElementById("install-nudge-open").addEventListener("click", () => (d
 document.getElementById("install-nudge-later").addEventListener("click", () => {
   safeSetItem(INSTALL_NUDGE_KEY, String(Date.now() + INSTALL_NUDGE_SNOOZE));
   updateInstallNudge();
+  focusHabitList();
 });
 document.getElementById("install-now").addEventListener("click", promptInstall);
 document.getElementById("open-install-guide").addEventListener("click", () => openInstallGuide());
@@ -5827,6 +5840,7 @@ navigator.permissions?.query?.({ name: "notifications" })
 // 回傳 "on"、"denied"（按了不允許）、"dismissed"（沒選就關掉）、"failed"（訂閱沒成功）
 async function turnOnThisDevice() {
   if (Notification.permission === "default") {
+    holdInstallNudge(3);
     try {
       await Notification.requestPermission();
     } catch (error) {
@@ -5851,6 +5865,7 @@ document.getElementById("push-status-action").addEventListener("click", async (e
   const state = pushDeviceState();
   if (state === "home") return openInstallGuide();
   if (state === "on") return openPushTest();
+  holdInstallNudge(3);
   setBusy(button, true);
   const result = await turnOnThisDevice();
   setBusy(button, false);
@@ -5908,8 +5923,10 @@ function postponeReminderNudge() {
 }
 document.getElementById("reminder-nudge-later").addEventListener("click", () => {
   postponeReminderNudge();
+  holdInstallNudge(14);
   reminderNudgeStarted = false;
   updateInstallNudge();
+  focusHabitList();
 });
 document.getElementById("reminder-nudge-on").addEventListener("click", async (event) => {
   const button = event.currentTarget;
@@ -5920,6 +5937,7 @@ document.getElementById("reminder-nudge-on").addEventListener("click", async (ev
     return;
   }
   reminderNudgeStarted = true;
+  holdInstallNudge(3);
   setBusy(button, true);
   const result = await turnOnThisDevice();
   setBusy(button, false);
@@ -5936,6 +5954,7 @@ document.getElementById("reminder-nudge-on").addEventListener("click", async (ev
     }
   }
   updateInstallNudge();
+  if (result !== "failed") focusHabitList();
 });
 
 // ── 測試通知：由伺服器送到這台裝置，通常一分鐘內會到；60 秒後問有沒有收到，沒收到就列出檢查項目 ──
@@ -8973,7 +8992,7 @@ document.getElementById("logout").addEventListener("click", async (event) => {
     await Promise.race([stopReminderPush(), wait(4000)]);
     // 只登出這台裝置，其他裝置照常登入
     await signOutHere();
-    ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, PENDING_SHARE_KEY].forEach((key) => localStorage.removeItem(key));
+    ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, PENDING_SHARE_KEY].forEach((key) => localStorage.removeItem(key));
     window.location.reload();
     return;
   }

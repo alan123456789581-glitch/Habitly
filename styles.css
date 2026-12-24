@@ -1280,6 +1280,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 .push-group-note{margin:12px 0 0;font-size:12px}
 .setting-row[hidden],.reminder-mode[hidden]{display:none}
 .push-status-row>div{flex:1;min-width:0}
+.push-status-row [role="status"]>span:last-child{text-wrap:pretty}
 .push-status-row button:disabled{opacity:.55;cursor:not-allowed}
 .setting-row .push-status{display:flex;align-items:center;gap:6px;margin-top:6px;color:var(--ink);font-size:14px;font-weight:700}
 .push-status .icon-svg{flex:none;width:18px;height:18px}
