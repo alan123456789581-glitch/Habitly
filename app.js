@@ -4601,8 +4601,12 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
   habit.frequency = frequencyType === "daily" ? "每日" : frequencyType === "weekly"
     ? `每週${[...weekdays].sort((a, b) => weekdayRank(a) - weekdayRank(b)).map((day) => weekdayNames[day]).join("、")}`
     : customFrequency;
-  Object.values(appData.schedule).forEach((entries) => entries.forEach((entry) => {
-    if (entry.habitId === habit.id) entry.title = name;
+  // 今天和之後加做的也跟著用新時間；過去的維持當時的安排
+  const today = currentDateKey();
+  Object.entries(appData.schedule).forEach(([key, entries]) => entries.forEach((entry) => {
+    if (entry.habitId !== habit.id) return;
+    entry.title = name;
+    if (key >= today) Object.assign(entry, { time: habit.time, timeType, startTime: habit.startTime, endTime: habit.endTime });
   }));
   persistCurrentData();
   renderHabitViews();
