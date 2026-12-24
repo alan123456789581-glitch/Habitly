@@ -5884,7 +5884,8 @@ if (supabaseUser) loadSocialState();
 const inviteModal = document.getElementById("invite-modal");
 const inviteBody = document.getElementById("invite-body");
 const inviteBanner = document.getElementById("invite-banner");
-const inviteState = { mode: "", data: null, from: "", habit: null, link: "", groupId: "", people: null, query: "", error: "" };
+// linkId：加入時會接上的同名習慣；onConfirm：不是從邀請連結來的（貼文、個人頁、共同習慣），按下確認後要做的事
+const inviteState = { mode: "", data: null, from: "", habit: null, link: "", groupId: "", people: null, query: "", error: "", linkId: "", onConfirm: null, opener: null };
 function inviteLink(groupId) {
   const from = cleanHandle(appData.user?.handle);
   return `${appUrl()}?join=${groupId}${from ? `&from=${encodeURIComponent(from)}` : ""}&openExternalBrowser=1`;
@@ -5893,11 +5894,11 @@ function habitScheduleText(template) {
   const timeText = template.timeType === "range" && template.startTime && template.endTime ? `${template.startTime} - ${template.endTime}` : template.time;
   return [template.frequency, timeText].filter(Boolean).join(" · ");
 }
-function inviteSummaryHtml(data) {
+function inviteSummaryHtml(data, { showInviter = true } = {}) {
   const template = data.habit || {};
   const inviter = data.inviter;
   const inviterName = inviter ? inviter.name || inviter.handle || "朋友" : "";
-  const from = inviter
+  const from = !showInviter ? "" : inviter
     ? `<div class="invite-from"><span class="avatar ${safeAvatarColor(inviter.color)}">${avatarFace(inviter, inviterName)}</span><span><strong>${escapeHtml(inviterName)}</strong> 邀請你一起養成</span></div>`
     : '<div class="invite-from"><span>朋友邀請你一起養成</span></div>';
   const schedule = habitScheduleText(template);
@@ -5996,22 +5997,74 @@ async function openInvite(groupId, from) {
   return true;
 }
 // 共同習慣的完成日期誰看得到：私人帳號是核准的粉絲，一般帳號是登入的人
-function sharedHabitAudience() {
-  return settings.private
-    ? "夥伴和你核准的粉絲，看得到你哪幾天有完成，看不到你的筆記和照片。"
-    : "夥伴和其他登入 Habitly 的人，看得到你哪幾天有完成，看不到你的筆記和照片。";
+function sharedHabitAudience({ past = false } = {}) {
+  const days = past ? "看得到你哪幾天有完成，包括以前的，" : "看得到你哪幾天有完成，";
+  return `${settings.private ? "夥伴和你核准的粉絲" : "夥伴和其他登入 Habitly 的人"}，${days}看不到你的筆記和照片。`;
 }
-function openJoinInvite(data, from) {
-  Object.assign(inviteState, { mode: "join", data, from: from || "", habit: null, link: "" });
-  document.getElementById("invite-eyebrow").textContent = "收到邀請";
+// 加入這個共同習慣時會接上的習慣：同名、而且還不是共同習慣
+function habitToLink(name) {
+  return appData.habits.find((item) => !item.groupId && item.name.trim() === String(name || "").trim()) || null;
+}
+function joinInviteText() {
+  const habit = appData.habits.find((item) => item.id === inviteState.linkId);
+  return habit ? `會接上你現有的「${habit.name}」。${sharedHabitAudience({ past: true })}` : `加入後會新增到你的習慣。${sharedHabitAudience()}`;
+}
+function openJoinInvite(data, from, { onConfirm = null } = {}) {
+  Object.assign(inviteState, { mode: "join", data, from: from || "", habit: null, link: "", linkId: habitToLink(data.habit?.name)?.id || "", onConfirm, opener: rememberOpener() });
+  document.getElementById("invite-eyebrow").textContent = onConfirm ? "共同習慣" : "收到邀請";
   document.getElementById("invite-title").textContent = "一起養成這個習慣？";
-  inviteBody.innerHTML = `${inviteSummaryHtml(data)}<p class="modal-help">加入後會新增到你的習慣。${sharedHabitAudience()}</p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
+  inviteBody.innerHTML = `${inviteSummaryHtml(data, { showInviter: !onConfirm })}<p class="modal-help" id="invite-join-text">${escapeHtml(joinInviteText())}</p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
   inviteModal.classList.add("open");
+  focusInviteModal();
+}
+// 說明和實際會做的事不一樣了（例如習慣在別的裝置改名、刪除）：更新說明並回傳 true
+function refreshJoinInvite() {
+  const text = document.getElementById("invite-join-text");
+  if (!text || inviteState.mode !== "join" || !inviteState.data) return false;
+  const linkId = habitToLink(inviteState.data.habit?.name)?.id || "";
+  const changed = linkId !== inviteState.linkId;
+  inviteState.linkId = linkId;
+  text.textContent = joinInviteText();
+  return changed;
+}
+// 最後按下的按鈕：Safari 點按鈕不會移動焦點，所以不能只看 document.activeElement
+let lastPressed = null;
+document.addEventListener("click", (event) => {
+  lastPressed = event.target.closest?.("button, a[href], [tabindex]") || null;
+}, true);
+// 記下是誰打開邀請視窗。清單重畫後按鈕會換成新的，所以連找得回它的選擇器一起記
+function rememberOpener() {
+  const element = lastPressed;
+  if (!element) return null;
+  const data = [...element.attributes].filter((item) => item.name.startsWith("data-")).map((item) => `[${item.name}="${CSS.escape(item.value)}"]`).join("");
+  const selector = element.id ? `#${CSS.escape(element.id)}` : data ? `${element.localName}${element.classList.length ? `.${CSS.escape(element.classList[0])}` : ""}${data}` : "";
+  return { element, selector, postId: element.closest("[data-post]")?.dataset.post || "", fromNotifications: notificationsModal.contains(element) };
+}
+// 關掉邀請視窗：焦點回到打開它的按鈕；不在畫面上了，就依序找最接近的地方
+function returnInviteFocus(opener, { habit, groupId }) {
+  const find = (selector) => (selector ? [...document.querySelectorAll(selector)] : []);
+  const top = [...document.querySelectorAll(".modal-backdrop.open")].pop();
+  const candidates = [
+    ...(opener ? [opener.element, ...find(opener.selector)] : []),
+    ...(opener?.postId ? find(`[data-post="${CSS.escape(opener.postId)}"] button`) : []),
+    ...(top ? [...top.querySelectorAll(".close-modal")] : []),
+    ...(opener?.fromNotifications ? find("#open-notifications") : []),
+    ...(habit ? find(`[data-habit-id="${CSS.escape(habit.id)}"] .habit-check`) : []),
+    ...(groupId ? find(`.group-side-item[data-group-id="${CSS.escape(groupId)}"]`) : []),
+    ...find(".nav-item.active, .mobile-nav-item.active")
+  ];
+  for (const element of candidates) {
+    if (!element.isConnected || element.disabled || !element.getClientRects().length) continue;
+    // 其他視窗還開著時，只能放在最上面那個視窗裡
+    if (top ? !top.contains(element) : element.closest(".modal-backdrop")) continue;
+    element.focus({ preventScroll: true });
+    if (document.activeElement === element) return;
+  }
 }
 // 分享自己的習慣。變成共同習慣後，別人就看得到習慣和過去的完成日期，所以還不是的先說清楚，按了確認才建立
 function openInviteShare(habit) {
   if (!habit || !supabaseEnabled || !supabaseUser) return;
-  Object.assign(inviteState, { mode: "share", data: null, from: "", habit, link: "", groupId: "", people: null });
+  Object.assign(inviteState, { mode: "share", data: null, from: "", habit, link: "", groupId: "", people: null, linkId: "", onConfirm: null, opener: rememberOpener() });
   document.getElementById("invite-eyebrow").textContent = "邀請朋友";
   document.getElementById("invite-title").textContent = "邀請朋友一起養成";
   if (habit.groupId) showInviteShare(habit);
@@ -6040,6 +6093,8 @@ function showInviteConfirm(habit) {
 function refreshInviteConfirm() {
   const text = document.getElementById("invite-confirm-text");
   if (text) text.textContent = inviteConfirmText();
+  // 正在加入時不動，按下去之前看到的說明才是準的
+  if (!inviteBody.querySelector('[data-invite-action="join"].is-busy')) refreshJoinInvite();
 }
 async function createInviteGroup(habit) {
   const button = document.getElementById("invite-confirm");
@@ -6161,16 +6216,19 @@ async function copyText(text, input = null) {
   if (!input) field.remove();
   return copied;
 }
-function closeInviteModal() {
+function closeInviteModal({ returnFocus = true } = {}) {
+  const { opener, habit, data, groupId } = inviteState;
+  const wasOpen = inviteModal.classList.contains("open");
   inviteModal.classList.remove("open");
-  Object.assign(inviteState, { habit: null, data: null, groupId: "", people: null });
+  Object.assign(inviteState, { habit: null, data: null, groupId: "", people: null, linkId: "", onConfirm: null, opener: null });
+  if (wasOpen && returnFocus) returnInviteFocus(opener, { habit, groupId: groupId || data?.id });
 }
 function notifyInviteJoin(groupId, handle) {
   supabaseClient.rpc("notify_habitly_invite_join", { target_group: groupId, inviter_handle: handle || null }).then(({ error }) => {
     if (error) console.warn("無法通知邀請人：", error.message);
   });
 }
-document.getElementById("close-invite-modal").addEventListener("click", closeInviteModal);
+document.getElementById("close-invite-modal").addEventListener("click", () => closeInviteModal());
 inviteBody.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-invite-action]");
   if (!button) return;
@@ -6197,18 +6255,26 @@ inviteBody.addEventListener("click", async (event) => {
     }
   } else if (action === "post") {
     const habit = inviteState.habit;
-    closeInviteModal();
+    closeInviteModal({ returnFocus: false });
     if (habit) openPostModal(habit.id);
   } else if (action === "join") {
-    const { data, from } = inviteState;
+    const { data, from, onConfirm } = inviteState;
     if (!data) return;
+    // 按下去的那一刻，會接上的習慣和說明寫的不一樣了：先換成對的說明，看過再按一次
+    if (refreshJoinInvite()) return;
+    const { linkId } = inviteState;
     setBusy(button, true);
-    const habit = await joinHabitFromPost({ habit: { ...data.habit, group_id: data.id }, handle: from });
+    const habit = onConfirm
+      ? await onConfirm(linkId)
+      : await joinHabitFromPost({ habit: { ...data.habit, group_id: data.id }, handle: from }, { linkId });
     setBusy(button, false);
-    closeInviteModal();
-    if (habit?.groupId === data.id) {
+    const openGroup = !onConfirm && habit?.groupId === data.id;
+    // 等的時候已經換成別的邀請了，就不要關到它
+    if (inviteState.data === data) closeInviteModal({ returnFocus: !openGroup });
+    if (openGroup) {
       notifyInviteJoin(data.id, from);
       openGroupModal(data.id);
+      document.getElementById("close-group-modal").focus({ preventScroll: true });
       loadNotifications();
     }
   }
@@ -6436,13 +6502,16 @@ userBody.addEventListener("click", async (event) => {
     const group = (data.groups || []).find((item) => item.id === joinButton.dataset.userJoin);
     if (!group) return;
     setBusy(joinButton, true);
-    const habit = await joinHabitFromPost({ habit: { ...group.habit, group_id: group.id }, handle: data.handle });
+    await joinHabitFromPost({ habit: { ...group.habit, group_id: group.id }, handle: data.handle, group_member_count: group.member_count }, {
+      onJoined: (habit) => {
+        if (habit.groupId !== group.id) return;
+        group.joined = true;
+        group.member_count = (Number(group.member_count) || 0) + 1;
+        notifyInviteJoin(group.id, data.handle);
+        if (userModalState.data === data) renderUserProfile();
+      }
+    });
     setBusy(joinButton, false);
-    if (habit?.groupId === group.id) {
-      group.joined = true;
-      group.member_count = (Number(group.member_count) || 0) + 1;
-      notifyInviteJoin(group.id, data.handle);
-    }
     if (userModalState.data === data) renderUserProfile();
     return;
   }
@@ -7204,16 +7273,22 @@ groupBody.addEventListener("click", async (event) => {
     groupModalState.groupId = null;
     openInviteShare(localHabit);
   } else if (action === "add-local") {
-    const existing = appData.habits.find((habit) => !habit.groupId && habit.name.trim() === String(data.habit?.name || "").trim());
-    if (existing) {
-      existing.groupId = data.id;
-      persistCurrentData();
-      queueGroupSync(existing);
-      renderHabitViews();
-    } else {
-      createHabitFromTemplate(data.habit || {}, { groupId: data.id });
-    }
-    renderGroupModal();
+    const findExisting = () => appData.habits.find((habit) => !habit.groupId && habit.name.trim() === String(data.habit?.name || "").trim());
+    const addLocal = () => {
+      const existing = findExisting();
+      if (existing) {
+        existing.groupId = data.id;
+        persistCurrentData();
+        queueGroupSync(existing);
+        renderHabitViews();
+      } else {
+        createHabitFromTemplate(data.habit || {}, { groupId: data.id });
+      }
+      renderGroupModal();
+    };
+    // 會接上同名的習慣：以前的完成日期也會公開，先說清楚
+    if (findExisting()) openJoinInvite(data, "", { onConfirm: addLocal });
+    else addLocal();
   } else if (action === "leave") {
     const name = data.habit?.name || "這個共同習慣";
     if (!window.confirm(`確定要離開「${name}」嗎？\n你的習慣和打卡紀錄都會保留，只是不再和大家一起顯示。`)) return;
@@ -7461,7 +7536,8 @@ function createHabitFromTemplate(source, extra = {}) {
   applyProfile();
   return habit;
 }
-async function joinHabitFromPost(post) {
+// linkId：已經看過說明、同意接上的習慣；onJoined：加入成功後要做的事（中間可能先停下來確認）
+async function joinHabitFromPost(post, { linkId = "", onJoined } = {}) {
   const source = post?.habit;
   if (!source?.name) return;
   const groupId = isGroupId(source.group_id) ? source.group_id : null;
@@ -7472,6 +7548,13 @@ async function joinHabitFromPost(post) {
   const sameName = appData.habits.find((habit) => habit.name.trim() === String(source.name).trim());
   if (sameName && (!groupId || sameName.groupId)) {
     showToast(sameName.groupId ? "你已經有一個同名的共同習慣，先改名或刪除後再加入。" : "你已經有這個習慣了。");
+    return;
+  }
+  // 會接上同名的習慣：以前的完成日期也會公開，看過說明、按了確認才加入
+  if (sameName && sameName.id !== linkId) {
+    openJoinInvite({ id: groupId, habit: source, member_count: post.group_member_count }, post.handle, {
+      onConfirm: (confirmedId) => joinHabitFromPost(post, { linkId: confirmedId, onJoined })
+    });
     return;
   }
   let template = source;
@@ -7515,6 +7598,7 @@ async function joinHabitFromPost(post) {
   showToast(sameName
     ? `已把你的「${habit.name}」接上共同習慣，和大家一起養成！`
     : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`, "success");
+  onJoined?.(habit);
   return habit;
 }
 function postIsOlder(post, than) {

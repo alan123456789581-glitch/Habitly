@@ -813,8 +813,12 @@ button.info:hover{color:var(--ink)}
 .invite-people-list .follow-btn:disabled{color:var(--muted);cursor:default}
 .invite-modal .group-section-title{margin:18px 0 6px}
 .invite-modal .group-section-title+.modal-help{margin-top:0}
+.invite-modal .group-summary+.modal-help{margin-top:0}
+#invite-confirm-error:empty{min-height:0;margin:0}
+#invite-confirm:disabled{opacity:.55;cursor:default}
 .invite-link-row{display:flex;gap:8px;margin:12px 0 4px}
 .invite-link-row input{flex:1;min-width:0;border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:13px inherit;color:var(--ink);background:var(--surface-2)}
+.modal .invite-link-row input{margin:0}
 .invite-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
 .invite-actions>button{flex:1 1 140px;min-height:44px}
 .user-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:2px 0 6px}

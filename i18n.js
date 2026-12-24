@@ -1017,6 +1017,8 @@
     [/^正在養成「(.+)」$/, (_, name) => `Building "${name}"`],
     [/^今天完成了「(.+)」！$/, (_, name) => `Completed "${name}" today!`],
     [/^我正在養成「(.+)」，一起來吧！$/, (_, name) => `I'm building "${name}" — join me!`],
+    [/^會接上你現有的「(.+)」。夥伴和其他登入 Habitly 的人，看得到你哪幾天有完成，包括以前的，看不到你的筆記和照片。$/, (_, name) => `This will link your existing "${name}". Partners and anyone logged in to Habitly can see which days you completed it, including past ones, but not your notes or photos.`],
+    [/^會接上你現有的「(.+)」。夥伴和你核准的粉絲，看得到你哪幾天有完成，包括以前的，看不到你的筆記和照片。$/, (_, name) => `This will link your existing "${name}". Partners and followers you have approved can see which days you completed it, including past ones, but not your notes or photos.`],
     [/^已把你的「(.+)」接上共同習慣，和大家一起養成！$/, (_, name) => `Linked your "${name}" to the shared habit — building it together!`],
     [/^已加入「(.+)」共同習慣，一起加油！$/, (_, name) => `Joined the shared habit "${name}" — let's go!`],
     [/^已把「(.+)」加入你的習慣，一起加油！$/, (_, name) => `Added "${name}" to your habits — let's go!`],
