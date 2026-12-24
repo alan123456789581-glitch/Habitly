@@ -304,6 +304,10 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
   - 重新執行 `supabase-migration-2026-12-23-rate-limits.sql` 會把主機檢查蓋掉，之後要再執行一次這份 SQL。
 
 - 開始前提醒也不算沒用過的範例習慣；自己改過時間的照送。沒有時段限制：00:00–00:09 開始的習慣，前一天深夜就提醒，該不該做和「提醒過了」都看習慣那天的日期。
+- 開始前提醒送過的記成「習慣 id@開始時間」（例如 `habit-1766000000000@09:00`），日期是習慣那天。
+  - 提醒過之後把時間改得更晚（只改那天，或改平常的時間都算），新的時間前 10 分鐘會再提醒一次。同一個時間不會重複；改早幾分鐘也不會，因為剛剛才提醒過。已經完成或略過的不提醒。
+  - 時間先看 `schedule[日期]` 裡那個習慣的 `startTime`，沒有才用習慣自己的。同一天同一個習慣只能有一筆，有兩筆時只看第一筆。伺服器不看 `customTime`。
+  - 通知的 `tag`：那天第一次提醒是 `reminder-習慣 id-日期`，和 App 自己跳的（`checkHabitReminders`）一樣，兩邊都送時只會蓋掉前一則，不會響兩次；改時間後的再次提醒，後面多加 `-開始時間`，才會再響。
 - **社群通知**任何時間都送，每人每天（當地日期）最多 5 則：幾台裝置都收到算一則，合併成一則的也算一則。超過的只留在 App 裡，不補送。次數記在 `habitly_push_sent`（`@social-1` 到 `@social-5`），不需要另外執行 SQL。
 
 **部署**
@@ -315,6 +319,18 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 4. 正常之後前端再上線。
 
 **退回**
+
+- 只想拿掉「改時間後再提醒一次」：先執行這段，馬上重新部署 git `a8576da` 的四個檔案。沒先執行的話，10 分鐘內提醒過的人可能再收到一次。只新增紀錄，可以重複執行。
+
+<!-- 退回提醒 -->
+```sql
+insert into public.habitly_push_sent (user_id, habit_id, local_date, sent_at)
+select user_id, left(habit_id, -6), local_date, max(sent_at)
+from public.habitly_push_sent
+where habit_id ~ '@[0-9]{2}:[0-9]{2}$' and local_date >= current_date - 1
+group by 1, 2, 3
+on conflict do nothing;
+```
 
 - 重新部署上一版的四個檔案（內容在 git `2c1cfcd`，一樣 `verify_jwt=false`），SQL 不用退。留著的主機檢查和新欄位，舊函式都能用。
 - 只想拿掉不定時：改用 git `a05d647` 的四個檔案，每日提醒和測試通知都照常，社群通知會回到沒有上限；選不定時的人會收不到提醒，前端要先收起這個選項。

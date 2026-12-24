@@ -73,13 +73,18 @@ export function localNow(timeZone, now = new Date()) {
 
 const DAY_MINUTES = 24 * 60;
 
+function clockText(minutes) {
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
 function nextDay(key) {
   const [year, month, day] = key.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
 }
 
 // 這個使用者接下來 LEAD_MINUTES 分鐘內要開始、還沒完成的習慣，快開始的在前面。任何時間都提醒；
-// 剛過午夜就開始的習慣，前一天深夜就要提醒，而且要不要做看的是習慣那天。key 是習慣那天的日期
+// 剛過午夜就開始的習慣，前一天深夜就要提醒，而且要不要做看的是習慣那天。
+// key 是習慣那天的日期，start 是那天的開始時間（HH:MM），index.ts 用這兩個記「提醒過了」
 export function upcomingReminders(data, { key, minutes }) {
   const today = remindersOn(data, key, minutes);
   if (minutes < DAY_MINUTES - LEAD_MINUTES) return today;
@@ -108,7 +113,9 @@ function remindersOn(data, key, minutes) {
     return [{
       key,
       habitId: String(habit.id),
+      start: clockText(start),
       minutesLeft,
+      // App 的 checkHabitReminders 用一樣的 tag：兩邊都送時，後到的只會蓋掉前一則，不會響兩次
       payload: { title: english ? "Habitly reminder" : "Habitly 習慣提醒", body, tag: `reminder-${habit.id}-${key}` }
     }];
   }).sort((a, b) => a.minutesLeft - b.minutesLeft);
