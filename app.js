@@ -6013,7 +6013,7 @@ function openJoinInvite(data, from, { onConfirm = null } = {}) {
   Object.assign(inviteState, { mode: "join", data, from: from || "", habit: null, link: "", linkId: habitToLink(data.habit?.name)?.id || "", onConfirm, opener: rememberOpener() });
   document.getElementById("invite-eyebrow").textContent = onConfirm ? "共同習慣" : "收到邀請";
   document.getElementById("invite-title").textContent = "一起養成這個習慣？";
-  inviteBody.innerHTML = `${inviteSummaryHtml(data, { showInviter: !onConfirm })}<p class="modal-help" id="invite-join-text">${escapeHtml(joinInviteText())}</p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
+  inviteBody.innerHTML = `${inviteSummaryHtml(data, { showInviter: !onConfirm })}<p class="modal-help" id="invite-join-text">${escapeHtml(joinInviteText())}</p><p class="auth-error" id="invite-join-error" role="alert"></p><div class="invite-actions"><button class="primary-btn" type="button" data-invite-action="join">＋ 一起養成</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
   inviteModal.classList.add("open");
   focusInviteModal();
 }
@@ -6263,11 +6263,24 @@ inviteBody.addEventListener("click", async (event) => {
     // 按下去的那一刻，會接上的習慣和說明寫的不一樣了：先換成對的說明，看過再按一次
     if (refreshJoinInvite()) return;
     const { linkId } = inviteState;
+    let failure = "";
+    const onFailed = (message) => { failure = message; };
+    document.getElementById("invite-join-error").textContent = "";
     setBusy(button, true);
     const habit = onConfirm
-      ? await onConfirm(linkId)
-      : await joinHabitFromPost({ habit: { ...data.habit, group_id: data.id }, handle: from }, { linkId });
+      ? await onConfirm(linkId, onFailed)
+      : await joinHabitFromPost({ habit: { ...data.habit, group_id: data.id }, handle: from }, { linkId, onFailed });
     setBusy(button, false);
+    // 沒有加入成功：視窗留著可以再試；等的時候已經關掉或換成別的邀請，就用提示說
+    if (failure) {
+      if (inviteState.data !== data) {
+        showToast(failure, "error");
+        return;
+      }
+      document.getElementById("invite-join-error").textContent = failure;
+      button.focus({ preventScroll: true });
+      return;
+    }
     const openGroup = !onConfirm && habit?.groupId === data.id;
     // 等的時候已經換成別的邀請了，就不要關到它
     if (inviteState.data === data) closeInviteModal({ returnFocus: !openGroup });
@@ -7536,8 +7549,9 @@ function createHabitFromTemplate(source, extra = {}) {
   applyProfile();
   return habit;
 }
-// linkId：已經看過說明、同意接上的習慣；onJoined：加入成功後要做的事（中間可能先停下來確認）
-async function joinHabitFromPost(post, { linkId = "", onJoined } = {}) {
+// linkId：已經看過說明、同意接上的習慣；onJoined：加入成功後要做的事（中間可能先停下來確認）；
+// onFailed：沒加入成功時怎麼告訴使用者，沒給就用提示
+async function joinHabitFromPost(post, { linkId = "", onJoined, onFailed = (message) => showToast(message, "error") } = {}) {
   const source = post?.habit;
   if (!source?.name) return;
   const groupId = isGroupId(source.group_id) ? source.group_id : null;
@@ -7553,7 +7567,7 @@ async function joinHabitFromPost(post, { linkId = "", onJoined } = {}) {
   // 會接上同名的習慣：以前的完成日期也會公開，看過說明、按了確認才加入
   if (sameName && sameName.id !== linkId) {
     openJoinInvite({ id: groupId, habit: source, member_count: post.group_member_count }, post.handle, {
-      onConfirm: (confirmedId) => joinHabitFromPost(post, { linkId: confirmedId, onJoined })
+      onConfirm: (confirmedId, onConfirmFailed) => joinHabitFromPost(post, { linkId: confirmedId, onJoined, onFailed: onConfirmFailed })
     });
     return;
   }
@@ -7561,9 +7575,16 @@ async function joinHabitFromPost(post, { linkId = "", onJoined } = {}) {
   let joinedGroup = false;
   if (groupId) {
     const { data, error } = await supabaseClient.rpc("join_habitly_group", { target_group: groupId });
-    // 資料庫還沒更新或共同習慣已不存在：退回只複製習慣
-    if (error) console.warn("無法加入共同習慣：", error.message);
-    else {
+    if (error) {
+      console.warn("無法加入共同習慣：", error.message);
+      // 共同習慣已不存在、額滿，或資料庫還沒更新：再試也沒用，沒有同名習慣時退回只複製習慣
+      const closed = /找不到這個共同習慣|這個共同習慣的人數已滿/.exec(error.message || "")?.[0];
+      const unavailable = closed || /schema cache|does not exist|could not find/i.test(error.message || "");
+      if (sameName || !unavailable) {
+        onFailed(closed ? `${closed}。` : "沒有加入成功，請確認網路後再試一次。");
+        return;
+      }
+    } else {
       joinedGroup = true;
       // 舊的共同習慣範本沒有圖示時，沿用貼文上的圖示
       if (data?.name) template = { symbol: source.symbol, ...data };
@@ -7571,10 +7592,6 @@ async function joinHabitFromPost(post, { linkId = "", onJoined } = {}) {
   }
   let habit;
   if (sameName) {
-    if (!joinedGroup) {
-      showToast("你已經有這個習慣了。");
-      return;
-    }
     // 已經有同名的習慣：直接把它接上共同習慣，過去的打卡也一起算
     sameName.groupId = groupId;
     persistCurrentData();

@@ -385,6 +385,7 @@
     "你已經在這個共同習慣裡了。": "You're already in this shared habit.",
     "你已經有一個同名的共同習慣，先改名或刪除後再加入。": "You already have a shared habit with this name. Rename or delete it before joining.",
     "你已經有這個習慣了。": "You already have this habit.",
+    "沒有加入成功，請確認網路後再試一次。": "Couldn't join. Check your connection and try again.",
 
     // 好友、通知
     "擴展你的社群": "Grow your circle",
@@ -417,6 +418,7 @@
     "找不到這個共同習慣。": "Couldn't find this shared habit.",
     "找不到這個共同習慣": "Couldn't find this shared habit",
     "這個共同習慣的人數已滿": "This shared habit is full",
+    "這個共同習慣的人數已滿。": "This shared habit is full.",
     "找不到這個使用者 ID": "Couldn't find this user ID",
     "不能追蹤自己": "You can't follow yourself",
     "這個共同習慣": "this shared habit",
@@ -669,6 +671,10 @@
     "補上 Email": "Add email",
     "稍後再說": "Later",
     "隱私權政策": "Privacy Policy",
+    "聯絡我們": "Contact us",
+    "遇到問題或有建議": "Problems or suggestions",
+    "寄信給我們：": "Email us:",
+    "寄信": "Email",
     "檢舉": "Report",
     "檢舉或封鎖": "Report or block",
     "檢舉與封鎖": "Report & block",
