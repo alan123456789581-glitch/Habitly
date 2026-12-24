@@ -4842,6 +4842,7 @@ const STARTER_HABITS = [
   { group: "動一動", name: "騎車 15 分鐘", symbol: "🚴", icon: "blue", days: [6] },
   { group: "好好吃", name: "吃一份蔬菜", symbol: "🥗", icon: "mint" },
   { group: "好好吃", name: "吃一份水果", symbol: "🍎", icon: "orange" },
+  { group: "好好吃", name: "自己煮一餐", symbol: "🍳", icon: "orange", days: [0] },
   { group: "好好休息", name: "11 點前睡覺", symbol: "😴", icon: "purple", start: "22:30", end: "23:00" },
   { group: "好好休息", name: "睡前不滑手機", symbol: "🌙", icon: "purple", start: "22:00", end: "22:30" },
   { group: "好好休息", name: "曬太陽 10 分鐘", symbol: "☀️", icon: "orange" },
@@ -4849,12 +4850,15 @@ const STARTER_HABITS = [
   { group: "學一點", name: "背 5 個單字", symbol: "🧠", icon: "blue" },
   { group: "學一點", name: "念書 25 分鐘", symbol: "📚", icon: "blue" },
   { group: "學一點", name: "寫程式 15 分鐘", symbol: "💻", icon: "purple" },
-  { group: "生活整理", name: "記今天的帳", symbol: "💰", icon: "orange" },
-  { group: "生活整理", name: "幫植物澆水", symbol: "🌱", icon: "mint", days: [0, 3] },
-  { group: "生活整理", name: "寫明天三件事", symbol: "📋", icon: "purple" },
+  { group: "學一點", name: "聽 Podcast", symbol: "🎧", icon: "purple", days: [2, 5] },
+  { group: "日常生活", name: "記今天的帳", symbol: "💰", icon: "orange" },
+  { group: "日常生活", name: "幫植物澆水", symbol: "🌱", icon: "mint", days: [0, 3] },
+  { group: "日常生活", name: "寫明天三件事", symbol: "📋", icon: "purple" },
+  { group: "日常生活", name: "聯絡朋友", symbol: "💬", icon: "mint", days: [0] },
   { group: "創作和心情", name: "感謝一件事", symbol: "🙏", icon: "purple" },
   { group: "創作和心情", name: "畫一張小圖", symbol: "🎨", icon: "orange" },
-  { group: "創作和心情", name: "練樂器 10 分鐘", symbol: "🎸", icon: "purple" }
+  { group: "創作和心情", name: "練樂器 10 分鐘", symbol: "🎸", icon: "purple" },
+  { group: "創作和心情", name: "拍一張照片", symbol: "📷", icon: "blue" }
 ];
 // 總覽和「我的習慣」共用同一份選擇
 const starterState = { picked: new Set(), expanded: false };
