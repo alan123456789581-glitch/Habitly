@@ -1223,7 +1223,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 
 /* 第一次打卡：選公開或只給自己看 */
 .share-ask-modal .modal-header .eyebrow{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;line-height:1.5}
-.share-ask-modal:focus,.invite-modal:focus{outline:none}
+.share-ask-modal:focus,.invite-modal:focus,.day-time-modal:focus{outline:none}
 .share-choices{display:grid;grid-auto-rows:1fr;gap:10px}
 .share-choice{display:flex;align-items:flex-start;gap:12px;width:100%;min-height:72px;padding:14px;border:1px solid var(--muted);border-radius:12px;background:var(--surface);color:var(--ink);font-family:inherit;text-align:left;cursor:pointer}
 .share-choice .icon-svg{flex:none;width:22px;height:22px;margin-top:1px}
@@ -1307,7 +1307,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 .starter-item,.starter-more{scroll-margin:90px 0 84px}
 @media(max-width:620px){.starter-item,.starter-more{scroll-margin-bottom:calc(150px + env(safe-area-inset-bottom))}}
 /* 小手機：習慣名稱多一點空間；七個字以上還是會折行，不要只掉一個字下去 */
-@media(max-width:360px){.starter-item{padding-left:8px;padding-right:6px;gap:8px}.starter-item>span:last-child{text-wrap:balance}}
+@media(max-width:360px){.starter-item{padding-left:8px;padding-right:6px;gap:8px}}
 /* 登入和註冊的說明：最後一個字不要自己一行 */
 #auth-subtitle{text-wrap:balance}
 
@@ -1414,3 +1414,67 @@ html[lang="en"] .group-day-label{min-width:58px}
 :is(.habit-icon,.habit-symbol,.symbol-choice.selected).blue{color:#2563c9}
 :is(.habit-icon,.habit-symbol,.symbol-choice.selected).orange{color:#a35a00}
 :is(.habit-icon,.habit-symbol,.symbol-choice.selected).purple{color:#6a55c9}
+
+/* ===== 只改某一天的時間 =====
+   要放在日程表和今日習慣的樣式後面，才蓋得過去 */
+
+/* 時間那一行：時間可以點，後面接「每日」「加做」或「只有今天」 */
+.habit-main .time-line,.day-row-main .time-line{display:flex;flex-wrap:wrap;align-items:center;gap:0 7px;min-width:0;font-size:13px}
+.time-line>span{margin:0;font-size:inherit}
+.day-time{position:relative;display:inline-flex;align-items:center;gap:2px;padding:0;border:0;background:transparent;color:inherit;font:inherit;white-space:nowrap;cursor:pointer}
+/* 看起來小，按得到的範圍往外放大 */
+.day-time::after{content:"";position:absolute;inset:-7px -10px -15px}
+.day-time .icon-svg{flex:none;width:14px;height:14px;stroke-width:2.2}
+.day-time:hover{color:var(--ink)}
+/* 這天改過：加淺藍底 */
+.day-time.changed{gap:3px;padding:1px 5px 1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--ink);font-weight:600}
+.day-time.changed:focus-visible{border-radius:999px}
+
+/* 總覽 */
+#overview .habit-item .time-line{margin-top:1px;min-height:22px}
+#overview .habit-item .time-line .day-time.changed{color:var(--ink)}
+#overview .habit-item .habit-main .habit-group-tag{position:relative;z-index:1}
+
+/* 日程表：名稱打開紀錄，時間打開改時間 */
+.day-row{padding:12px 0}
+.day-row-info{position:relative;display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+.day-row .day-row-open{display:block;width:100%;overflow-wrap:anywhere;font-size:14px;font-weight:700;line-height:1.4}
+.day-row .day-row-open::after{content:"";position:absolute;inset:-12px 0}
+.day-row .day-row-open:active{transform:none}
+.day-row-main{flex:1}
+.day-row-main .time-line{position:relative;z-index:1;overflow:visible;margin-top:2px;min-height:20px;pointer-events:none}
+.day-row-main .time-line>span{overflow:visible;font-size:13px}
+.day-row-main .time-line .day-time{pointer-events:auto}
+.day-row-main .time-line .day-time.changed{color:var(--ink)}
+.day-row.skipped .day-row-open{color:var(--muted);text-decoration:line-through}
+
+/* 改時間的視窗 */
+.day-time-modal .modal-header{margin-bottom:0;padding-bottom:4px}
+.day-time-modal .modal-help{margin:0}
+.day-time-modal .modal-row{margin:0 0 6px}
+.day-time-modal .restore-time{display:block;width:100%;min-height:44px;margin-top:6px;color:var(--ink);font-family:inherit;font-size:14px}
+.day-time-modal .restore-time[hidden]{display:none}
+
+/* 編輯習慣 */
+#settings-time-hint{margin:-2px 0 16px}
+
+/* 時間欄位：深色模式看得到時鐘圖示；寬 320 的時間不會被切掉（新增、編輯習慣也一起改善） */
+.dark-theme .modal input[type="time"]{color-scheme:dark}
+@media(max-width:360px){
+  .modal .modal-row:has(input[type="time"]){gap:8px}
+  .modal input[type="time"]{padding-right:6px;padding-left:9px}
+  .modal input[type="time"]::-webkit-calendar-picker-indicator{width:16px;margin:0;padding:0}
+}
+
+/* ===== 質感小調整 ===== */
+/* 電腦和平板：提醒卡片不要貼著問候語 */
+@media(min-width:621px){#overview .email-nudge{margin-top:0}}
+/* 選圖示：外觀不變，可以按的範圍多一圈 */
+.symbol-choice{position:relative}
+.symbol-choice::after{content:"";position:absolute;inset:-4px}
+/* 小手機：貼文的「已加入」不是按鈕，不用留按鈕的高度 */
+@media(max-width:360px){.post .join-habit.joined{min-height:0;margin-top:-6px;padding:0}}
+/* 淺綠底上的字 */
+#habit-page-check.done{color:var(--done-text)}
+/* 手機上的新手清單：名稱折行平均一點 */
+@media(max-width:620px){.starter-item>span:last-child{text-wrap:balance}}

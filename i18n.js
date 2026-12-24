@@ -179,7 +179,16 @@
     "打卡": "Check in",
     "補打卡": "Check in late",
     "復原": "Undo",
-    "取消加做": "Cancel extra",
+    "取消加做": "Remove",
+    "只有今天": "Today only",
+    "只有這天": "This day only",
+    "只改今天": "Today only",
+    "平常是整天都可以，其他天不會變。": "Usually any time of day. Other days won't change.",
+    "恢復原本時間（整天）": "Back to usual (all day)",
+    "已恢復原本時間": "Back to the usual time",
+    "改時間": "Change time",
+    "這天的安排剛剛有變動，時間沒有改。請看一下日程表。": "This day's plan just changed, so the time wasn't updated. Check your calendar.",
+    "這裡改的是平常的時間。只想改某一天，到日程表點那天的時間。": "This changes the usual time. To change just one day, tap that day's time in Calendar.",
     "加做": "Extra",
     "這天可以休息，或加做一個習慣。": "Take a rest day, or add an extra habit.",
     "＋ 這天加做其他習慣": "＋ Add another habit this day",
@@ -1118,6 +1127,13 @@
   const dayName = (char) => DAYS[char] || char;
   const shortDate = (month, day) => `${MONTHS_SHORT[Number(month) - 1]} ${Number(day)}`;
   const PATTERNS = [
+    // 只改某一天的時間
+    [/^只改 (\d+) 月 (\d+) 日$/, (_, m, d) => `${shortDate(m, d)} only`],
+    [/^平常是 (.+)，其他天不會變。$/, (_, time) => `Usually ${translateCore(time)}. Other days won't change.`],
+    [/^恢復原本時間（(.+)）$/, (_, time) => `Back to usual (${translateCore(time)})`],
+    [/^今天改成 (\d\d:\d\d–\d\d:\d\d)$/, (_, time) => `Today is now ${time}`],
+    [/^(\d+) 月 (\d+) 日改成 (\d\d:\d\d–\d\d:\d\d)$/, (_, m, d, time) => `${shortDate(m, d)} is now ${time}`],
+    [/^(.+)，改這天的時間$/, (_, time) => `${translateCore(time)}, change the time for this day`],
     // 日期
     [/^(\d+) 月 (\d+) 日 週([日一二三四五六])$/, (_, m, d, w) => `${dayName(w)}, ${shortDate(m, d)}`],
     [/^(\d{4}) 年 (\d+) 月$/, (_, y, m) => `${MONTHS[Number(m) - 1]} ${y}`],

@@ -35,6 +35,7 @@ function slideIn(element, { dx = 0, dy = 6, duration = 260, delay = 0 } = {}) {
 // 依選項出現的欄位（星期、時段…）：顯示時從上方淡入，不是突然冒出來
 // 貼文的愛心、留言、共同習慣圖示：和導覽列同一套線條，不用表情符號（各家手機長得不一樣）
 const UI_ICONS = {
+  chevron: '<path d="m7.5 10 4.5 4.5 4.5-4.5"/>',
   check: '<path class="check-line" d="m5.5 12.5 4.5 4.5 8.5-10"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M9.9 5.7A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.7M6.3 7.3A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5a9.3 9.3 0 0 0 4.5-1.2"/><path d="M10 10a3 3 0 0 0 4.1 4.2M4 4l16 16"/>',
@@ -1294,8 +1295,20 @@ function mergeNotificationChoices(base, local, remote) {
   if (local.notificationsTold === true || remote.notificationsTold === true) merged.push(["notificationsTold", true]);
   return merged;
 }
+// 某一天的時間存在好幾個欄位，要整組採用同一邊的，不然會湊出兩邊都沒選過的時段。
+// 兩邊都改了：單獨改過的優先（另一邊只是跟著平常的時間變），都單獨改過就以這台裝置為準
+const DAY_TIME_FIELDS = ["time", "timeType", "startTime", "endTime", "customTime"];
+function mergeDayTime(base, local, remote) {
+  const [before, mine, theirs] = [base, local, remote].map((source) => JSON.stringify(DAY_TIME_FIELDS.map((key) => source[key] ?? null)));
+  if (mine === theirs) return [];
+  let winner = remote.customTime && !local.customTime ? remote : local;
+  if (theirs === before) winner = local;
+  else if (mine === before) winner = remote;
+  return DAY_TIME_FIELDS.map((key) => [key, winner[key]]);
+}
 function mergeSyncObject(base, local, remote, field = "") {
-  const grouped = field === "settings" ? [...(mergeShareChoice(base, local, remote) || []), ...mergeNotificationChoices(base, local, remote)] : [];
+  const grouped = field === "settings" ? [...(mergeShareChoice(base, local, remote) || []), ...mergeNotificationChoices(base, local, remote)]
+    : local.habitId && "startTime" in local ? mergeDayTime(base, local, remote) : [];
   new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach((key) => {
     const merged = mergeSyncData(base[key], local[key], remote[key], key);
     // 清單合併後變成空的、而且有一邊本來就沒有這個欄位（例如某天的額外行程刪光後整天拿掉）
@@ -3108,7 +3121,7 @@ document.getElementById("create-habit").addEventListener("click", () => {
 
 // ───────────── 日程：依習慣的頻率算出每天要做什麼 ─────────────
 // 不再預先存好幾個月的日程：每天要不要做，直接看習慣的頻率。
-// appData.schedule 只存「這天加做」的紀錄，habit.skips 存「這天跳過」的日期。
+// appData.schedule 存「這天加做」和「只改這天的時間」（customTime）的紀錄，habit.skips 存「這天跳過」的日期。
 const calendarGrid = document.getElementById("calendar-grid");
 const dayPanel = document.getElementById("day-panel");
 const scheduleModal = document.getElementById("schedule-modal");
@@ -3195,6 +3208,10 @@ function ruleDueOn(habit, key) {
   if (type === "weekly") return (rule.weekdays || []).map(Number).includes(keyToDate(key).getDay());
   return false;
 }
+// 照頻率本來就要做的日子（不管有沒有跳過）
+function isRuleDay(habit, key) {
+  return key >= (habit.createdAt || "0000-00-00") && ruleDueOn(habit, key);
+}
 function extraEntry(habit, key) {
   const list = appData.schedule?.[key];
   return Array.isArray(list) ? list.find((entry) => entry.habitId === habit.id) || null : null;
@@ -3204,8 +3221,7 @@ function isSkipped(habit, key) {
 }
 function isHabitDueOn(habit, key) {
   if (!habit || isSkipped(habit, key)) return false;
-  if (extraEntry(habit, key)) return true;
-  return key >= (habit.createdAt || "0000-00-00") && ruleDueOn(habit, key);
+  return Boolean(extraEntry(habit, key)) || isRuleDay(habit, key);
 }
 function isCustomHabit(habit) {
   return getFrequencyType(habit) === "custom";
@@ -3220,12 +3236,40 @@ function habitTimeText(habit, key = null) {
   if (habit.timeType === "all-day" || !habit.time || ["整天", "全天"].includes(habit.time)) return "整天";
   return habit.time;
 }
+function toClock(minutes) {
+  return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+// 這天單獨改過時間
+function hasDayTime(habit, key) {
+  return Boolean(extraEntry(habit, key)?.customTime);
+}
+// 照頻率出現的日子單獨改了時間（daytime-），後來改了頻率、那天不用做了：這筆就不要了。加做的（extra-）留著
+function isStrayDayTime(habit, key, entry) {
+  return String(entry?.id || "").startsWith("daytime-") && !isRuleDay(habit, key);
+}
+// 今天和之後、還沒完成、沒有跳過的，才能改那天的時間
+function canChangeDayTime(habit, key) {
+  return key >= currentDateKey() && isHabitDueOn(habit, key) && !isHabitCompletedOn(habit, key);
+}
+// 時間那一行：能改的時候，時間是按鈕；不能改的時候只是文字。notes 是接在後面的字
+function timeLineHtml(habit, key, notes) {
+  const time = habitTimeText(habit, key);
+  const changed = hasDayTime(habit, key);
+  const note = [...notes, changed && (key === currentDateKey() ? "只有今天" : "只有這天")].filter(Boolean).join(" · ");
+  if (!canChangeDayTime(habit, key)) return `<span class="time-line"><span>${escapeHtml([time, note].filter(Boolean).join(" · "))}</span></span>`;
+  return `<span class="time-line"><button class="day-time${changed ? " changed" : ""}" type="button" data-action="time" aria-label="${escapeHtml(time)}，改這天的時間">${escapeHtml(time)}${uiIcon("chevron")}</button>${note ? `<span>${escapeHtml(note)}</span>` : ""}</span>`;
+}
 function habitStartMinutes(habit) {
   const match = /^(\d{1,2}):(\d{2})/.exec(habit.startTime || (habit.timeType === "all-day" ? "" : habit.time) || "");
   return match ? Number(match[1]) * 60 + Number(match[2]) : -1;
 }
-function sortByTime(habits) {
-  return [...habits].sort((a, b) => habitStartMinutes(a) - habitStartMinutes(b));
+// 有給日期就照那天的時間排
+function dayStartMinutes(habit, key) {
+  const entry = key ? extraEntry(habit, key) : null;
+  return habitStartMinutes(entry?.startTime ? entry : habit);
+}
+function sortByTime(habits, key = null) {
+  return [...habits].sort((a, b) => dayStartMinutes(a, key) - dayStartMinutes(b, key));
 }
 function completedKeySet(habit) {
   return new Set((habit.logs || []).filter((log) => log?.date && (log.status || "completed") === "completed").map((log) => log.date));
@@ -3309,16 +3353,19 @@ function normalizeHabitData() {
     habit.createdAt = candidates.length ? candidates.sort()[0] : currentDateKey();
   });
   Object.keys(appData.schedule).forEach((key) => {
-    const seen = new Set();
+    const seen = new Map();
     const kept = (/^\d{4}-\d{2}-\d{2}$/.test(key) ? [].concat(appData.schedule[key]) : []).filter((entry) => {
       if (!entry || typeof entry !== "object") return false;
       const habit = byId.get(entry.habitId) || appData.habits.find((item) => item.name === entry.title);
-      if (!habit || seen.has(habit.id)) return false;
-      seen.add(habit.id);
+      if (!habit) return false;
       entry.habitId = habit.id;
       const automatic = entry.id === `schedule-${habit.id}-${key}`;
-      return !(automatic && !entry.note && ruleDueOn(habit, key));
-    });
+      if ((automatic && !entry.note && ruleDueOn(habit, key)) || isStrayDayTime(habit, key, entry)) return false;
+      // 同一天同一個習慣只留一筆（兩台裝置各加了一筆時）：單獨改過時間的優先
+      const first = seen.get(habit.id);
+      if (!first || (entry.customTime && !first.customTime)) seen.set(habit.id, entry);
+      return true;
+    }).filter((entry) => seen.get(entry.habitId) === entry);
     if (kept.length) appData.schedule[key] = kept;
     else delete appData.schedule[key];
   });
@@ -3361,7 +3408,7 @@ function afterScheduleChange() {
 // 月曆：每個習慣一個小圓點，實心是完成、空心是沒做到
 function calendarItems(key) {
   const today = currentDateKey();
-  return sortByTime(appData.habits).flatMap((habit) => {
+  return sortByTime(appData.habits, key).flatMap((habit) => {
     const done = isHabitCompletedOn(habit, key);
     const due = isHabitDueOn(habit, key);
     if (!done && !due) return [];
@@ -3402,7 +3449,7 @@ function renderDayPanel() {
     dayPanel.innerHTML = '<div class="day-panel-head"><div><strong>還沒有習慣</strong><span>建立第一個習慣後，就會出現在日程表上。</span></div></div><button class="primary-btn full" type="button" data-action="create">＋ 新增習慣</button>';
     return;
   }
-  const listed = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, key) || isHabitCompletedOn(habit, key) || isSkipped(habit, key)));
+  const listed = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, key) || isHabitCompletedOn(habit, key) || isSkipped(habit, key)), key);
   const counted = listed.filter((habit) => !isSkipped(habit, key) || isHabitCompletedOn(habit, key));
   const doneCount = counted.filter((habit) => isHabitCompletedOn(habit, key)).length;
   const summary = !counted.length ? "這天沒有安排習慣"
@@ -3416,15 +3463,14 @@ function renderDayPanel() {
     let status;
     if (done) status = `<button class="habit-check done" type="button" data-action="record" aria-label="${name}：已完成，查看紀錄">${uiIcon("check")}</button>`;
     else if (skipped) status = '<span class="day-row-note">已跳過</span>';
-    else if (key > today) status = '<span class="day-row-note">還沒到</span>';
+    else if (key > today) status = "";
     else status = `<button class="habit-check" type="button" data-action="record" aria-label="${name}：${key === today ? "打卡" : "補打卡"}" title="${key === today ? "打卡" : "補打卡"}">${uiIcon("check")}</button>`;
     let secondary = "";
     if (skipped) secondary = '<button class="text-btn day-row-more" type="button" data-action="unskip">復原</button>';
     else if (!done && extraOnly) secondary = '<button class="text-btn day-row-more" type="button" data-action="remove-extra">取消加做</button>';
     else if (!done) secondary = '<button class="text-btn day-row-more" type="button" data-action="skip">跳過</button>';
     const state = done ? "done" : skipped ? "skipped" : key < today ? "missed" : key === today ? "today" : "upcoming";
-    const sub = `${habitTimeText(habit, key)}${extraOnly ? " · 加做" : ""}`;
-    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${habitGlyph(habit)}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${secondary}${status}</div></div>`;
+    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><div class="day-row-info"><span class="habit-symbol small ${habitColor(habit)}" aria-hidden="true">${habitGlyph(habit)}</span><div class="day-row-main"><button class="day-row-open" type="button" data-action="open">${name}</button>${timeLineHtml(habit, key, extraOnly ? ["加做"] : [])}</div></div><div class="day-row-actions">${secondary}${status}</div></div>`;
   }).join("");
   dayPanel.innerHTML = `<div class="day-panel-head"><div><strong>${escapeHtml(formatDayTitle(key))}</strong><span>${summary}</span></div></div>`
     + (rows ? `<div class="day-rows">${rows}</div>` : '<p class="day-panel-empty">這天可以休息，或加做一個習慣。</p>')
@@ -3509,6 +3555,7 @@ dayPanel?.addEventListener("click", (event) => {
   else if (action === "add-extra") openExtraModal(key);
   else if (!habit) return;
   else if (action === "open") openHabitDetails(habit);
+  else if (action === "time") openDayTime(habit, key);
   else if (action === "record") quickComplete(habit, key);
   else if (action === "skip" || action === "unskip") {
     setSkipped(habit, key, action === "skip");
@@ -3518,6 +3565,103 @@ dayPanel?.addEventListener("click", (event) => {
     afterScheduleChange();
   }
 });
+// ── 只改某一天的時間 ──
+const dayTimeModal = document.getElementById("day-time-modal");
+const dayTimeStart = document.getElementById("day-time-start");
+const dayTimeEnd = document.getElementById("day-time-end");
+const dayTimeState = { habit: null, key: "", length: 60, openedAt: 0 };
+// 一開始帶入的時段：那天現在的時間；不限時間的，今天帶下一個整點起一小時，其他天帶 08:00–09:00
+function initialDayTime(habit, key) {
+  const entry = extraEntry(habit, key);
+  const source = entry?.startTime ? entry : habit;
+  let start = dayStartMinutes(habit, key);
+  if (start < 0) start = key === currentDateKey() ? Math.min(new Date().getHours() + 1, 22) * 60 : 8 * 60;
+  else if (getDurationMinutes(source.startTime, source.endTime) > 0) return [source.startTime, source.endTime];
+  return [toClock(start), toClock(Math.min(start + 60, DAY_MINUTES - 1))];
+}
+function openDayTime(habit, key) {
+  if (!appData.habits.includes(habit) || !canChangeDayTime(habit, key)) {
+    showDayTimeGone();
+    return;
+  }
+  const today = key === currentDateKey();
+  const date = keyToDate(key);
+  const usual = habitTimeText(habit);
+  const [start, end] = initialDayTime(habit, key);
+  Object.assign(dayTimeState, { habit, key, length: getDurationMinutes(start, end) || 60, openedAt: performance.now() });
+  document.getElementById("day-time-habit").textContent = habit.name;
+  document.getElementById("day-time-title").textContent = today ? "只改今天" : `只改 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  document.getElementById("day-time-usual").textContent = usual === "整天" ? "平常是整天都可以，其他天不會變。" : `平常是 ${usual}，其他天不會變。`;
+  dayTimeStart.value = start;
+  dayTimeEnd.value = end;
+  const restore = document.getElementById("restore-day-time");
+  restore.hidden = !hasDayTime(habit, key);
+  restore.textContent = `恢復原本時間（${usual}）`;
+  dayTimeModal.classList.add("open");
+  dayTimeModal.querySelector(".modal").focus({ preventScroll: true });
+}
+// 連點兩下時間：第二下會落在剛出現的背景上，不要馬上把視窗關掉
+dayTimeModal.addEventListener("click", (event) => {
+  if (event.target === dayTimeModal && performance.now() - dayTimeState.openedAt < 500) event.stopImmediatePropagation();
+}, true);
+// 改開始時間時，結束時間跟著移，長度不變
+dayTimeStart.addEventListener("change", () => {
+  const match = /^(\d\d):(\d\d)$/.exec(dayTimeStart.value);
+  if (match) dayTimeEnd.value = toClock(Math.min(Number(match[1]) * 60 + Number(match[2]) + dayTimeState.length, DAY_MINUTES - 1));
+});
+dayTimeEnd.addEventListener("change", () => {
+  const length = getDurationMinutes(dayTimeStart.value, dayTimeEnd.value);
+  if (length > 0) dayTimeState.length = length;
+});
+// 關掉視窗，焦點回到剛才那個時間（畫面可能重畫過，所以重新找）
+function closeDayTime() {
+  dayTimeModal.classList.remove("open");
+  const selector = `[data-habit-id="${CSS.escape(dayTimeState.habit?.id || "")}"] .day-time`;
+  [...document.querySelectorAll(selector)].find((item) => item.getClientRects().length)?.focus({ preventScroll: true });
+}
+function showDayTimeGone() {
+  showToast("這天的安排剛剛有變動，時間沒有改。請看一下日程表。", "error");
+}
+// 按了儲存或恢復。視窗開著時，習慣可能在別的裝置刪掉、完成，或已經過了午夜：不改，說明原因
+function changeDayTime(change) {
+  if (!dayTimeModal.classList.contains("open")) return;
+  const { habit, key } = dayTimeState;
+  const allowed = appData.habits.includes(habit) && canChangeDayTime(habit, key);
+  const message = allowed ? change(habit, key) : "";
+  if (allowed) afterScheduleChange();
+  closeDayTime();
+  if (allowed) showToast(message, "success");
+  else showDayTimeGone();
+}
+function restoreDayTime(habit, key) {
+  removeExtra(habit, key);
+  if (!isRuleDay(habit, key)) addExtra(habit, key);
+  return "已恢復原本時間";
+}
+document.getElementById("restore-day-time").addEventListener("click", () => changeDayTime(restoreDayTime));
+document.getElementById("save-day-time").addEventListener("click", () => {
+  const startTime = dayTimeStart.value;
+  const endTime = dayTimeEnd.value;
+  if (getDurationMinutes(startTime, endTime) <= 0) {
+    showToast("結束時間必須晚於開始時間。", "error");
+    shakeElement(document.getElementById("day-time-range"));
+    return;
+  }
+  changeDayTime((habit, key) => {
+    const time = `${startTime}–${endTime}`;
+    const restored = restoreDayTime(habit, key);
+    if (time === habitTimeText(habit)) return restored;
+    let entry = extraEntry(habit, key);
+    if (!entry) {
+      entry = { id: `daytime-${habit.id}-${key}`, habitId: habit.id, title: habit.name, note: "" };
+      appData.schedule[key] = [...(appData.schedule[key] || []), entry];
+    }
+    Object.assign(entry, { time: `${startTime}-${endTime}`, timeType: "range", startTime, endTime, customTime: true });
+    const date = keyToDate(key);
+    return key === currentDateKey() ? `今天改成 ${time}` : `${date.getMonth() + 1} 月 ${date.getDate()} 日改成 ${time}`;
+  });
+});
+document.getElementById("close-day-time").addEventListener("click", closeDayTime);
 function openExtraModal(key) {
   extraModalKey = key;
   document.getElementById("schedule-date-title").textContent = formatDayTitle(key);
@@ -3536,7 +3680,8 @@ document.getElementById("extra-habit-options").addEventListener("click", (event)
   afterScheduleChange();
   // 剛加做的那一列滑進來
   if (extraModalKey === selectedCalendarKey) slideIn(dayPanel.querySelector(`.day-row[data-habit-id="${CSS.escape(habit.id)}"]`), { dy: 8, duration: 320 });
-  showToast(`${formatDayTitle(extraModalKey)} 加做「${habit.name}」`, "success");
+  const addedKey = extraModalKey;
+  showToast(`${formatDayTitle(addedKey)} 加做「${habit.name}」`, "success", canChangeDayTime(habit, addedKey) ? { actions: [{ label: "改時間", onClick: () => openDayTime(habit, addedKey) }] } : {});
 });
 document.getElementById("close-schedule-modal").addEventListener("click", () => scheduleModal.classList.remove("open"));
 document.getElementById("calendar-prev").addEventListener("click", () => moveCalendarMonth(-1));
@@ -4272,14 +4417,17 @@ function createHabitItem(habit, key = currentDateKey()) {
   item.innerHTML = `<div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div><button class="habit-check" type="button"></button>`;
   item.querySelector(".habit-icon").innerHTML = habitGlyph(habit);
   item.querySelector("strong").textContent = habit.name;
-  const timeText = isCustomHabit(habit) && !isHabitDueOn(habit, key) ? "隨時可做" : habitTimeText(habit, key);
-  item.querySelector(".habit-main span").textContent = `${timeText} · ${habit.frequency || ""}`;
+  const anytime = isCustomHabit(habit) && !isHabitDueOn(habit, key);
+  item.querySelector(".habit-main > span").outerHTML = anytime
+    ? `<span>隨時可做 · ${escapeHtml(habit.frequency || "")}</span>`
+    : timeLineHtml(habit, key, hasDayTime(habit, key) ? [] : [habit.frequency || ""]);
   bindHabitCheck(item.querySelector(".habit-check"), habit);
   const groupTag = buildGroupTag(habit);
   if (groupTag) item.querySelector(".habit-main").appendChild(groupTag);
   item.addEventListener("click", (event) => {
     if (!event.target.closest("button")) openHabitDetails(habit);
   });
+  item.querySelector(".day-time")?.addEventListener("click", () => openDayTime(habit, key));
   return item;
 }
 const habitDetailsModal = document.getElementById("habit-details-modal");
@@ -4303,7 +4451,7 @@ function createHabitCard(habit, mode) {
   name.textContent = habit.name;
   const sub = document.createElement("span");
   sub.className = "habit-card-sub";
-  sub.textContent = `${habitTimeText(habit, today)} · ${habit.frequency || ""}`;
+  sub.textContent = `${habitTimeText(habit)} · ${habit.frequency || ""}`;
   const meta = document.createElement("div");
   meta.className = "habit-card-meta";
   const streak = document.createElement("span");
@@ -4689,12 +4837,13 @@ document.getElementById("save-habit-settings").addEventListener("click", () => {
   habit.frequency = frequencyType === "daily" ? "每日" : frequencyType === "weekly"
     ? `每週${[...weekdays].sort((a, b) => weekdayRank(a) - weekdayRank(b)).map((day) => weekdayNames[day]).join("、")}`
     : customFrequency;
-  // 今天和之後加做的也跟著用新時間；過去的維持當時的安排
+  // 今天和之後加做的也跟著用新時間；過去的維持當時的安排，單獨改過那天時間的也不動
   const today = currentDateKey();
   Object.entries(appData.schedule).forEach(([key, entries]) => entries.forEach((entry) => {
     if (entry.habitId !== habit.id) return;
     entry.title = name;
-    if (key >= today) Object.assign(entry, { time: habit.time, timeType, startTime: habit.startTime, endTime: habit.endTime });
+    if (isStrayDayTime(habit, key, entry)) removeExtra(habit, key);
+    else if (key >= today && !entry.customTime) Object.assign(entry, { time: habit.time, timeType, startTime: habit.startTime, endTime: habit.endTime });
   }));
   persistCurrentData();
   renderHabitViews();
@@ -4986,7 +5135,7 @@ document.addEventListener("click", (event) => {
 function renderHabitViews() {
   const todayList = document.querySelector(".habit-list");
   const today = currentDateKey();
-  const todayHabits = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, today) || (isCustomHabit(habit) && !isSkipped(habit, today))));
+  const todayHabits = sortByTime(appData.habits.filter((habit) => isHabitDueOn(habit, today) || (isCustomHabit(habit) && !isSkipped(habit, today))), today);
   if (!appData.habits.length) {
     renderStarter(todayList);
   } else {
@@ -5609,10 +5758,6 @@ let reminderPushActive = false;
 const REMINDER_LEAD_MINUTES = 10;
 const REMINDER_KEY = "habitly-reminded";
 const DAY_MINUTES = 24 * 60;
-function reminderStartMinutes(habit, key) {
-  const entry = extraEntry(habit, key);
-  return habitStartMinutes(entry?.startTime ? entry : habit);
-}
 // 舊帳號一開始帶入的範例習慣，名稱和時間都沒改、沒打過卡、也沒拿去邀請朋友：還沒用過，不提醒
 function isUntouchedSample(habit, start) {
   const sample = initialAppData.habits.find((item) => item.id === habit.id);
@@ -5622,11 +5767,11 @@ function isUntouchedSample(habit, start) {
 // 某一天的習慣裡，接下來 10 分鐘內要開始、還沒完成的。minutes 從那天 0 點算起，前一天深夜是負的
 function habitsStartingSoon(key, minutes) {
   return habitsDueOn(key).flatMap((habit) => {
-    const start = reminderStartMinutes(habit, key);
+    const start = dayStartMinutes(habit, key);
     const minutesLeft = start - minutes;
     if (start < 0 || minutesLeft <= 0 || minutesLeft > REMINDER_LEAD_MINUTES) return [];
     if (isHabitCompletedOn(habit, key) || isUntouchedSample(habit, start)) return [];
-    return [{ habit, key, minutesLeft, mark: `${key} ${habit.id}` }];
+    return [{ habit, key, minutesLeft, clock: toClock(start), mark: `${key} ${habit.id}` }];
   });
 }
 function checkHabitReminders() {
@@ -5638,18 +5783,24 @@ function checkHabitReminders() {
   const upcoming = habitsStartingSoon(key, minutes);
   // 剛過午夜就開始的習慣，前一天深夜就要提醒，要不要做看的是明天
   if (minutes >= DAY_MINUTES - REMINDER_LEAD_MINUTES) upcoming.push(...habitsStartingSoon(shiftKey(key, 1), minutes - DAY_MINUTES));
-  // 提醒過的記「習慣那天的日期＋習慣」：重新整理、或過了午夜都不會再跳一次。過去的日子就不用留了
+  // 提醒過的記「習慣那天的日期 習慣 開始時間」：重新整理、或過了午夜都不會再跳一次。過去的日子就不用留了
   const saved = readStoredJson(REMINDER_KEY)?.done;
   const reminded = (Array.isArray(saved) ? saved : []).filter((mark) => typeof mark === "string" && mark.slice(0, 10) >= key);
-  const fresh = upcoming.filter((item) => !reminded.includes(item.mark));
+  // 那天的時間改晚了會再提醒一次；已經提醒過一樣或更晚的時間就不用（舊版的紀錄沒有時間，當成提醒過）。
+  // 伺服器的 claimReminders 也是這個規則，兩邊要一起改
+  const earlierMarks = ({ mark }) => reminded.filter((saved) => saved === mark || saved.startsWith(`${mark} `));
+  const fresh = upcoming.filter((item) => !earlierMarks(item).some((saved) => saved === item.mark || saved.slice(-5) >= item.clock));
   if (!fresh.length) return;
-  fresh.forEach(({ habit, key: habitDay, minutesLeft, mark }) => {
-    reminded.push(mark);
+  fresh.forEach((item) => {
+    const { habit, key: habitDay, minutesLeft, clock, mark } = item;
+    // 再提醒一次的 tag 要和前一則不同，手機才會再響
+    const tag = `reminder-${habit.id}-${habitDay}${earlierMarks(item).length ? `-${clock}` : ""}`;
+    reminded.push(`${mark} ${clock}`);
     const text = `「${habit.name}」再 ${minutesLeft} 分鐘開始（${habitTimeText(habit, habitDay)}）`;
     let notified = false;
     if (document.hidden && browserNotificationsAllowed()) {
       try {
-        new Notification(tr("Habitly 習慣提醒"), { body: tr(text), tag: `reminder-${habit.id}-${habitDay}` });
+        new Notification(tr("Habitly 習慣提醒"), { body: tr(text), tag });
         notified = true;
       } catch (error) {
         console.warn("無法顯示瀏覽器通知：", error);
