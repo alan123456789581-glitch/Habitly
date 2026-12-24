@@ -1043,9 +1043,6 @@ span.user-count{cursor:default}
   .page-heading{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 12px;margin-bottom:18px}
   .page-heading .eyebrow,.page-heading .subtitle{display:none}
   .page-heading h1{margin:0}
-  /* 社群頁的說明要留給第一次來的人看：標題和按鈕同一排，說明自己一整行 */
-  #community .page-heading>div:first-child{display:contents}
-  #community .page-heading .subtitle{display:block;order:1;flex:0 0 100%;margin:0;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
   .page-heading .page-actions{display:flex;gap:8px;margin-left:auto}
   .page-heading>.primary-btn{margin-left:auto}
   .page-heading .primary-btn,.page-heading .secondary-btn{padding:9px 13px;font-size:13px;white-space:nowrap}
@@ -1254,3 +1251,64 @@ html[lang="en"] .group-day-label{min-width:58px}
 .age-check{align-items:center;min-height:44px;cursor:pointer}
 .age-check input{flex:none;margin:0!important;padding:0}
 .age-check input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* 選時間、選次數：設定的通知區用 */
+.time-select{position:relative;display:inline-flex;align-items:center;gap:8px;flex:none;color:var(--ink);font-size:13px;font-weight:600}
+.modal .time-select{display:inline-flex;margin:0}
+.time-select select,.modal .time-select select{display:block;width:auto;min-height:44px;margin:0;padding:0 30px 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-family:inherit;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;appearance:none;-webkit-appearance:none}
+.time-select::after{content:"";position:absolute;right:13px;top:50%;width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:translateY(-70%) rotate(45deg);pointer-events:none}
+/* 通知的卡片：沿用補 Email 卡片，說明完整顯示 */
+.reminder-nudge{flex-wrap:wrap}
+.reminder-nudge .email-nudge-text{flex:1 1 260px}
+.reminder-nudge .email-nudge-text strong{font-size:14px}
+.reminder-nudge .email-nudge-text span{display:block;margin-top:2px;color:var(--ink);line-height:1.5;text-wrap:pretty}
+.reminder-nudge .email-nudge-text span[hidden]{display:none}
+.reminder-nudge .email-nudge-actions{gap:8px;margin-left:auto}
+.reminder-nudge .email-nudge-actions .primary-btn{min-height:44px;padding:0 14px;font-family:inherit;white-space:nowrap}
+.nudge-later{min-height:44px;padding:0 8px;border:0;border-radius:10px;background:transparent;color:var(--ink);font-family:inherit;font-size:13px;font-weight:600;white-space:nowrap;cursor:pointer}
+@media(hover:hover){.nudge-later:hover{background:var(--surface-2)}}
+@media(max-width:620px){
+  .reminder-nudge{align-items:flex-start;padding:14px;gap:12px 10px}
+  .reminder-nudge .email-nudge-text{flex:1 1 0}
+  .reminder-nudge .email-nudge-actions{flex-wrap:wrap;width:100%}
+}
+/* 安裝教學：步驟下面的小字 */
+.install-steps li small{display:block;margin-top:2px;color:var(--muted);font-size:13px}
+.install-note+.install-note{margin-top:8px}
+/* 設定的通知區：這台裝置的狀態 */
+.settings-group{margin:18px 0 0}
+.push-group-note{margin:12px 0 0;font-size:12px}
+.setting-row[hidden],.reminder-mode[hidden]{display:none}
+.push-status-row>div{flex:1;min-width:0}
+.push-status-row button:disabled{opacity:.55;cursor:not-allowed}
+.setting-row .push-status{display:flex;align-items:center;gap:6px;margin-top:6px;color:var(--ink);font-size:14px;font-weight:700}
+.push-status .icon-svg{flex:none;width:18px;height:18px}
+.push-status.is-on .icon-svg{color:var(--done)}
+.push-status.is-blocked .icon-svg{color:var(--miss)}
+.push-status-row.has-steps{border-bottom:0;padding-bottom:8px}
+.push-steps{margin:0;padding:0 0 14px;border-bottom:1px solid var(--line)}
+.push-steps .install-steps{gap:10px;margin:0}
+.push-steps .install-steps li{font-size:13px}
+.push-steps .modal-help{margin:10px 0 0;font-size:12px;text-wrap:pretty}
+/* 每日提醒打開後：提醒方式和下一列是同一組 */
+.setting-row:has(+.reminder-mode:not([hidden])){border-bottom:0;padding-bottom:4px}
+.settings-modal .reminder-mode{margin:8px 0 0}
+/* 測試通知 */
+.push-test-modal h2:focus{outline:none}
+.push-test-note{margin:0 0 16px;color:var(--ink);font-size:14px;line-height:1.6;text-wrap:pretty}
+.push-test-actions{display:flex;gap:10px}
+.push-test-actions button{flex:1;min-height:44px;font-family:inherit}
+.push-test-actions button:disabled{opacity:.55;cursor:not-allowed}
+.push-checks{display:grid;gap:14px;margin:0 0 18px;padding:0;list-style:none}
+.push-checks strong,.push-checks span{display:block}
+.push-checks strong{font-size:14px}
+.push-checks span{margin-top:2px;font-size:13px;line-height:1.5;text-wrap:pretty}
+/* 習慣設定：改名會公開時，名稱欄下面的提醒 */
+.habit-name-hint:not(:empty){margin:-6px 0 14px;color:var(--ink);font-size:12px;line-height:1.5;text-wrap:pretty}
+/* 選習慣：用鍵盤選時，焦點不要躲到底部按鈕列後面 */
+.starter-item,.starter-more{scroll-margin:90px 0 84px}
+@media(max-width:620px){.starter-item,.starter-more{scroll-margin-bottom:calc(150px + env(safe-area-inset-bottom))}}
+/* 小手機：習慣名稱多一點空間；七個字以上還是會折行，不要只掉一個字下去 */
+@media(max-width:360px){.starter-item{padding-left:8px;padding-right:6px;gap:8px}.starter-item>span:last-child{text-wrap:balance}}
+/* 登入和註冊的說明：最後一個字不要自己一行 */
+#auth-subtitle{text-wrap:balance}

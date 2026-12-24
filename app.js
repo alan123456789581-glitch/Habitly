@@ -1270,8 +1270,31 @@ function mergeShareChoice(base, local, remote) {
   else if (mine === before) winner = remote;
   return SHARE_CHOICE_FIELDS.map((key) => [key, winner[key]]);
 }
+// 通知設定：「每日提醒」存在兩個欄位（固定時間和不定時次數），要整組採用同一邊的。
+// 只有一邊改過就用那一邊；App 自動套用的預設不算使用者改的，雲端有值就用雲端；兩邊都是使用者改的，以關掉的為準
+const NOTIFICATION_CHOICES = [
+  { keys: ["dailyReminder", "randomReminder"], isOff: (source) => !reminderMode(source) },
+  { keys: ["notifications"], isOff: (source) => source.notifications === false },
+  { keys: ["socialAlerts"], isOff: (source) => source.socialAlerts !== true }
+];
+function mergeNotificationChoices(base, local, remote) {
+  const defaults = notificationDefaults(base);
+  const merged = NOTIFICATION_CHOICES.flatMap(({ keys, isOff }) => {
+    const [before, mine, theirs, automatic] = [base, local, remote, defaults].map((source) => JSON.stringify(keys.map((key) => source[key] ?? null)));
+    if (mine === theirs) return [];
+    let winner = isOff(remote) ? remote : local;
+    if (theirs === before) winner = local;
+    else if (mine === before) winner = remote;
+    else if (mine === automatic) winner = remote;
+    else if (theirs === automatic) winner = local;
+    return keys.map((key) => [key, winner[key]]);
+  });
+  // 其中一台已經提示過「通知已經開啟」，就不用再提示
+  if (local.notificationsTold === true || remote.notificationsTold === true) merged.push(["notificationsTold", true]);
+  return merged;
+}
 function mergeSyncObject(base, local, remote, field = "") {
-  const shareChoice = field === "settings" ? mergeShareChoice(base, local, remote) : null;
+  const grouped = field === "settings" ? [...(mergeShareChoice(base, local, remote) || []), ...mergeNotificationChoices(base, local, remote)] : [];
   new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach((key) => {
     const merged = mergeSyncData(base[key], local[key], remote[key], key);
     // 清單合併後變成空的、而且有一邊本來就沒有這個欄位（例如某天的額外行程刪光後整天拿掉）
@@ -1279,7 +1302,7 @@ function mergeSyncObject(base, local, remote, field = "") {
     if (merged === undefined || dropEmpty) delete local[key];
     else local[key] = merged;
   });
-  shareChoice?.forEach(([key, value]) => {
+  grouped.forEach(([key, value]) => {
     if (value === undefined) delete local[key];
     else local[key] = value;
   });
@@ -1355,7 +1378,8 @@ function refreshAfterSync() {
   document.getElementById("setting-auto-share").checked = autoShareEnabled();
   refreshShareAsk();
   refreshInviteConfirm();
-  updateInstallNudge();
+  renderNotificationSettings();
+  checkPushDevice();
 }
 async function pushRemoteData() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1493,6 +1517,7 @@ function finishRemoteLogin(user) {
   Object.assign(profile, appData.user);
   normalizeHabitData();
   document.body.classList.add("authenticated");
+  const defaultsApplied = applyNotificationDefaults();
   adoptAccountSettings();
   safeSetItem("habitly-settings", JSON.stringify(settings));
   applyTheme();
@@ -1510,10 +1535,11 @@ function finishRemoteLogin(user) {
   loadFeed();
   migrateInlineMedia();
   // 上次還沒傳上去的變更已經和雲端合併好了：現在存回去
-  if (syncAfterLogin) {
+  if (syncAfterLogin || defaultsApplied) {
     syncAfterLogin = false;
     saveRemoteData();
   }
+  announceNotificationDefaults();
   resumePendingLinks(user);
   resumePendingShares();
 }
@@ -1640,6 +1666,8 @@ async function bootSupabaseAuth() {
   if (redirectProblem) showToast(redirectProblem, "error");
   else if (/confirmation link accepted/i.test(authRedirect.message)) showToast("已確認這個信箱，請再到另一個信箱點確認連結，Email 才會更新。");
   if (error || !data.session) {
+    // 登入已經過期（或在別的分頁登出）：這台裝置不能再收前一個人的通知。只是連不上時不取消，登入還在
+    if (!error) stopReminderPush();
     // 第三方登入按鈕要等知道後台開了哪些，才不會出現又消失
     await Promise.race([providerSettingsReady, new Promise((resolve) => setTimeout(resolve, 1500))]);
     if (authState.recovery) {
@@ -1883,6 +1911,7 @@ async function createRemoteProfile(user, { name, handle }) {
   appData.settings = { ...initialAppData.settings, ...(appData.settings || {}) };
   // 新的雲端帳號一定還沒選過要不要分享，從本機帳號搬過來的資料也一樣
   delete appData.settings.autoShareChosen;
+  applyNotificationDefaults();
   const newData = JSON.stringify(appData);
   let result;
   try {
@@ -1967,6 +1996,7 @@ function handleSessionEnded(switched = false) {
     }
     const userId = authState.user.id;
     setRecoveryPending(false);
+    if (!switched) stopReminderPush();
     authState.user = null;
     // 其他分頁換成別的帳號登入了：重新載入，進到那個帳號
     if (switched) {
@@ -1979,6 +2009,8 @@ function handleSessionEnded(switched = false) {
   }
   sessionEnding = true;
   discardShareAsk();
+  // 取消這台裝置的推播。不等它做完：重新載入後確定沒有登入時會再取消一次
+  if (!switched) stopReminderPush();
   // 還沒寫進這台裝置的變更現在寫好。已經寫好、後來不見的，是登出的分頁幫忙傳上去了，不用再留
   const unsaved = Boolean(persistTimer) || (syncPending && unsyncedKept !== "device");
   stopPersisting();
@@ -2552,6 +2584,8 @@ function renderShareAsk() {
 function openShareAsk(checkin) {
   shareAsk = { checkin, userId: supabaseUser.id, shown: "", readyFrom: 0 };
   shareAskedOn = checkin.date;
+  // 「點右邊的圓圈打卡」已經做到了，先收起來，不要蓋在視窗上
+  toastRegion.querySelectorAll('.toast[data-group="starter"]:not(.leaving)').forEach(dismissToast);
   renderShareAsk();
   shareAskModal.classList.add("open");
   const dialog = shareAskModal.querySelector(".modal");
@@ -4526,10 +4560,22 @@ function recordRuleChange(habit, previousRule) {
   if (history.some((rule) => rule.until === yesterday)) return;
   habit.ruleHistory = [...history, { until: yesterday, ...previousRule }];
 }
+// 名稱後面加了對方暱稱的習慣，那個名稱只有自己看得到（publicHabitName）；自己改名後就會公開，先提醒一聲
+function updateHabitNameHint() {
+  const name = document.getElementById("settings-habit-name").value.trim();
+  const habit = selectedDetailsHabit;
+  const renamed = Boolean(habit) && publicHabitName(habit) !== habit.name && name !== "" && name !== habit.name;
+  const text = renamed ? "改名後，別人看到的也會是新名稱。" : "";
+  const hint = document.getElementById("settings-habit-name-hint");
+  // 內容沒變就不重寫，打字時螢幕閱讀器才不會一直重複念
+  if (Boolean(hint.textContent) !== renamed) hint.textContent = text;
+}
+document.getElementById("settings-habit-name").addEventListener("input", updateHabitNameHint);
 function openHabitSettings() {
   if (!selectedDetailsHabit) return;
   const habit = selectedDetailsHabit;
   document.getElementById("settings-habit-name").value = habit.name;
+  updateHabitNameHint();
   settingsHabitTimeType.value = habit.timeType === "range" && habit.startTime ? "range" : "all-day";
   document.getElementById("settings-habit-start").value = habit.startTime || "08:00";
   document.getElementById("settings-habit-end").value = habit.endTime || "09:00";
@@ -4817,12 +4863,20 @@ function addStarterHabits() {
   afterHabitsCreated();
   showView("overview");
   window.scrollTo({ top: 0 });
-  document.querySelector("#overview .habit-list .habit-check")?.focus({ preventScroll: true });
-  // 連按兩下時，第二下會落在剛換上來的清單：先擋一下，才不會誤打卡
+  // 焦點移到清單本身，不放在打卡圓圈上：連按兩下或按住 Enter、空白鍵都不會誤打卡，再按 Tab 就到第一個習慣
   const list = document.querySelector("#overview .habit-list");
+  list.focus({ preventScroll: true });
+  // 用點的連按兩下時，第二下會落在剛換上來的清單：先擋一下。空白鍵的第二下也不要捲動頁面
   list.style.pointerEvents = "none";
-  setTimeout(() => { list.style.pointerEvents = ""; }, 400);
-  showToast("做完了，點右邊的圓圈打卡");
+  const keepStill = (event) => {
+    if (event.key === " " && event.target === list) event.preventDefault();
+  };
+  list.addEventListener("keydown", keepStill);
+  setTimeout(() => {
+    list.style.pointerEvents = "";
+    list.removeEventListener("keydown", keepStill);
+  }, 400);
+  showToast("做完了，點右邊的圓圈打卡", "info", { group: "starter" });
 }
 // 新增習慣視窗：名稱下面放幾個常見習慣，點一下就填好名稱和圖示，還是可以再改
 const habitSuggestions = document.getElementById("habit-suggestions");
@@ -4953,19 +5007,17 @@ document.getElementById("copy-contact-email").addEventListener("click", async ()
   window.getSelection().selectAllChildren(email);
   showToast("請長按信箱手動複製。");
 });
-const syncSettingSegments = ["setting-theme", "setting-week-start", "setting-language"].map((id) => segmentSelect(document.getElementById(id)));
+const syncSettingSegments = ["setting-theme", "setting-week-start", "setting-language", "setting-reminder-mode"].map((id) => segmentSelect(document.getElementById(id)));
 function openSettings() {
-  document.getElementById("setting-notifications").checked = settings.notifications;
-  document.getElementById("setting-notifications-hint").textContent = reminderHint();
+  resetReminderChoice();
   document.getElementById("setting-sounds").checked = settings.sounds;
   document.getElementById("setting-auto-share").checked = autoShareEnabled();
   document.getElementById("setting-theme").value = settings.theme;
   document.getElementById("setting-week-start").value = settings.weekStart;
   document.getElementById("setting-language").value = settings.language === "en" ? "en" : "zh";
+  renderNotificationSettings();
   syncSettingSegments.forEach((sync) => sync());
   document.getElementById("setting-private").checked = settings.private;
-  document.getElementById("setting-social-alerts").checked = Boolean(settings.socialAlerts) && browserNotificationsAllowed();
-  document.getElementById("setting-social-alerts").closest(".setting-row").querySelector("span").textContent = socialAlertsHint();
   settingsModal.classList.add("open");
   refreshAccountSecurity();
 }
@@ -4977,31 +5029,26 @@ document.getElementById("setting-sounds").addEventListener("change", (event) => 
   if (event.target.checked) playCompleteSound(true);
 });
 // 設定一改就儲存並生效，不用再按「儲存」
-// 開啟通知時才需要瀏覽器的權限：習慣提醒沒有權限還能在 App 畫面上顯示，社群通知沒有權限就等於沒開，開關退回去
-async function askNotificationPermission(kind) {
-  const social = kind === "social";
-  const fallbackText = social ? "App 內的通知列表仍然可以使用。" : "習慣提醒只會顯示在 App 畫面上。";
-  let allowed = browserNotificationsAllowed();
-  if (!allowed && "Notification" in window && Notification.permission === "default") {
-    allowed = await Notification.requestPermission() === "granted";
-    if (!allowed) showToast(`瀏覽器沒有允許通知，${fallbackText}`);
-  } else if (!allowed) {
-    showToast(`這個瀏覽器目前不允許通知，請到瀏覽器的網站設定開啟。${fallbackText}`);
-  }
-  return allowed;
-}
 function saveSettings() {
   appData.settings = { ...appData.settings, ...settings };
   safeSetItem("habitly-settings", JSON.stringify(settings));
   persistCurrentData();
 }
 const settingHandlers = {
+  "setting-daily-reminder": (input) => saveNotificationSettings({ dailyReminder: "", randomReminder: input.checked ? DEFAULT_RANDOM_COUNT : 0 }, input.checked),
+  "setting-reminder-mode": (input) => saveNotificationSettings(input.value === "fixed"
+    ? { dailyReminder: reminderChoice.time, randomReminder: 0 }
+    : { dailyReminder: "", randomReminder: reminderChoice.count }, true),
+  "setting-reminder-time": (input) => {
+    reminderChoice.time = input.value;
+    return saveNotificationSettings({ dailyReminder: input.value, randomReminder: 0 }, true);
+  },
+  "setting-random-count": (input) => {
+    reminderChoice.count = Number(input.value);
+    return saveNotificationSettings({ dailyReminder: "", randomReminder: reminderChoice.count }, true);
+  },
   "setting-notifications": async (input) => {
-    settings.notifications = input.checked;
-    saveSettings();
-    if (input.checked) await askNotificationPermission("habit");
-    document.getElementById("setting-notifications-hint").textContent = reminderHint();
-    setupReminderPush();
+    await saveNotificationSettings({ notifications: input.checked }, input.checked);
     checkHabitReminders();
   },
   "setting-sounds": (input) => {
@@ -5037,13 +5084,7 @@ const settingHandlers = {
     saveSettings();
     showToast(input.checked ? "已改成私人帳號，只有粉絲看得到你的貼文和習慣" : "已改成公開帳號，所有人都看得到你的貼文和習慣", "success");
   },
-  "setting-social-alerts": async (input) => {
-    const wanted = input.checked;
-    settings.socialAlerts = wanted && await askNotificationPermission("social");
-    input.checked = settings.socialAlerts;
-    saveSettings();
-    if (settings.socialAlerts) setupReminderPush();
-  }
+  "setting-social-alerts": (input) => saveNotificationSettings({ socialAlerts: input.checked }, input.checked)
 };
 settingsModal.addEventListener("change", (event) => settingHandlers[event.target.id]?.(event.target));
 document.getElementById("reset-account").addEventListener("click", () => {
@@ -5144,11 +5185,12 @@ function installNudgeReady() {
   return !shareAsk && !inAppBrowser() && appData.habits.some((habit) => (habit.logs || []).some((log) => log?.status === "completed"));
 }
 function updateInstallNudge() {
+  updateReminderNudge();
   const nudge = document.getElementById("install-nudge");
   const standalone = runningStandalone();
   const snoozedUntil = Number(localStorage.getItem(INSTALL_NUDGE_KEY) || 0);
-  const emailNudgeShown = !document.getElementById("email-nudge").hidden;
-  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || emailNudgeShown || Date.now() < snoozedUntil || !installNudgeReady();
+  const otherNudgeShown = !document.getElementById("email-nudge").hidden || !document.getElementById("reminder-nudge").hidden;
+  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || otherNudgeShown || Date.now() < snoozedUntil || !installNudgeReady();
   document.getElementById("install-nudge-open").textContent = deferredInstallPrompt ? "安裝" : "看怎麼安裝";
   document.getElementById("install-setting-row").classList.toggle("hidden", standalone);
 }
@@ -5156,7 +5198,8 @@ function selectInstallTab(platform) {
   document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.installTab === platform)));
   document.querySelectorAll("[data-install-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.installPanel !== platform));
 }
-function openInstallGuide() {
+// reminder：從通知卡片進來，上方改說明加好之後還要做什麼
+function openInstallGuide({ reminder = false } = {}) {
   const standalone = runningStandalone();
   const mobile = isIOSDevice() || isAndroidDevice();
   const warning = document.getElementById("install-warning");
@@ -5166,7 +5209,9 @@ function openInstallGuide() {
     : "";
   warning.textContent = message;
   warning.classList.toggle("hidden", !message);
-  document.getElementById("install-intro").classList.toggle("hidden", standalone);
+  document.getElementById("install-intro").classList.toggle("hidden", standalone || reminder);
+  document.getElementById("install-saved").classList.toggle("hidden", standalone || !reminder);
+  document.getElementById("install-ios-last").textContent = reminder ? "從主畫面打開 Habitly，登入後按「開啟通知」" : "從主畫面打開 Habitly，登入後到「設定」開啟通知";
   document.querySelector(".install-tabs").classList.toggle("hidden", standalone);
   document.getElementById("install-done").classList.toggle("hidden", !standalone);
   document.getElementById("install-now").classList.toggle("hidden", !(deferredInstallPrompt && isAndroidDevice()));
@@ -5204,7 +5249,7 @@ document.getElementById("install-nudge-later").addEventListener("click", () => {
   updateInstallNudge();
 });
 document.getElementById("install-now").addEventListener("click", promptInstall);
-document.getElementById("open-install-guide").addEventListener("click", openInstallGuide);
+document.getElementById("open-install-guide").addEventListener("click", () => openInstallGuide());
 document.getElementById("close-install-modal").addEventListener("click", () => installModal.classList.remove("open"));
 document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.addEventListener("click", () => selectInstallTab(tab.dataset.installTab)));
 async function refreshAccountSecurity() {
@@ -5496,43 +5541,54 @@ const notificationState = { items: [], unread: 0, seen: new Set(), loaded: false
 function browserNotificationsAllowed() {
   return "Notification" in window && Notification.permission === "granted";
 }
-// ── 習慣提醒：有設定時段的習慣，開始前 10 分鐘提醒 ──
-// 瀏覽器支援推播時交給伺服器（supabase/functions/habitly-reminders），網頁關著也收得到，社群通知也走同一個訂閱；
-// 不支援（例如 iPhone 沒有加入主畫面）時，App 開著才會在畫面上提醒
+// ── 開始前提醒：有設定時段的習慣，開始前 10 分鐘提醒 ──
+// 瀏覽器支援推播時交給伺服器（supabase/functions/habitly-reminders），網頁關著也收得到，其他通知也走同一個訂閱；
+// 不支援（例如 iPhone 沒有加入主畫面）時，App 開著才會在畫面上提醒。規則要和伺服器的 upcomingReminders 一樣
 let reminderPushActive = false;
 const REMINDER_LEAD_MINUTES = 10;
 const REMINDER_KEY = "habitly-reminded";
+const DAY_MINUTES = 24 * 60;
 function reminderStartMinutes(habit, key) {
   const entry = extraEntry(habit, key);
   return habitStartMinutes(entry?.startTime ? entry : habit);
+}
+// 舊帳號一開始帶入的範例習慣，名稱和時間都沒改、沒打過卡、也沒拿去邀請朋友：還沒用過，不提醒
+function isUntouchedSample(habit, start) {
+  const sample = initialAppData.habits.find((item) => item.id === habit.id);
+  if (!sample || habit.groupId || habit.name?.trim() !== sample.name || start !== habitStartMinutes(sample)) return false;
+  return !(habit.logs || []).some((log) => log?.date && (log.status || "completed") === "completed");
+}
+// 某一天的習慣裡，接下來 10 分鐘內要開始、還沒完成的。minutes 從那天 0 點算起，前一天深夜是負的
+function habitsStartingSoon(key, minutes) {
+  return habitsDueOn(key).flatMap((habit) => {
+    const start = reminderStartMinutes(habit, key);
+    const minutesLeft = start - minutes;
+    if (start < 0 || minutesLeft <= 0 || minutesLeft > REMINDER_LEAD_MINUTES) return [];
+    if (isHabitCompletedOn(habit, key) || isUntouchedSample(habit, start)) return [];
+    return [{ habit, key, minutesLeft, mark: `${key} ${habit.id}` }];
+  });
 }
 function checkHabitReminders() {
   // 這台裝置已經訂閱推播：提醒由伺服器送，這裡不再重複跳
   if (!settings.notifications || reminderPushActive || !document.body.classList.contains("authenticated")) return;
   const key = currentDateKey();
   const now = new Date();
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  let reminded;
-  try {
-    reminded = JSON.parse(localStorage.getItem(REMINDER_KEY) || "{}");
-  } catch {
-    reminded = {};
-  }
-  // 每天重新記；已經提醒過的習慣不會再跳（重新整理也一樣）
-  if (reminded.date !== key || !Array.isArray(reminded.ids)) reminded = { date: key, ids: [] };
-  const upcoming = habitsDueOn(key).filter((habit) => {
-    if (reminded.ids.includes(habit.id) || isHabitCompletedOn(habit, key)) return false;
-    const minutesLeft = reminderStartMinutes(habit, key) - nowMinutes;
-    return reminderStartMinutes(habit, key) >= 0 && minutesLeft > 0 && minutesLeft <= REMINDER_LEAD_MINUTES;
-  });
-  if (!upcoming.length) return;
-  upcoming.forEach((habit) => {
-    reminded.ids.push(habit.id);
-    const text = `「${habit.name}」再 ${reminderStartMinutes(habit, key) - nowMinutes} 分鐘開始（${habitTimeText(habit, key)}）`;
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  const upcoming = habitsStartingSoon(key, minutes);
+  // 剛過午夜就開始的習慣，前一天深夜就要提醒，要不要做看的是明天
+  if (minutes >= DAY_MINUTES - REMINDER_LEAD_MINUTES) upcoming.push(...habitsStartingSoon(shiftKey(key, 1), minutes - DAY_MINUTES));
+  // 提醒過的記「習慣那天的日期＋習慣」：重新整理、或過了午夜都不會再跳一次。過去的日子就不用留了
+  const saved = readStoredJson(REMINDER_KEY)?.done;
+  const reminded = (Array.isArray(saved) ? saved : []).filter((mark) => typeof mark === "string" && mark.slice(0, 10) >= key);
+  const fresh = upcoming.filter((item) => !reminded.includes(item.mark));
+  if (!fresh.length) return;
+  fresh.forEach(({ habit, key: habitDay, minutesLeft, mark }) => {
+    reminded.push(mark);
+    const text = `「${habit.name}」再 ${minutesLeft} 分鐘開始（${habitTimeText(habit, habitDay)}）`;
     let notified = false;
     if (document.hidden && browserNotificationsAllowed()) {
       try {
-        new Notification(tr("Habitly 習慣提醒"), { body: tr(text), tag: `reminder-${habit.id}-${key}` });
+        new Notification(tr("Habitly 習慣提醒"), { body: tr(text), tag: `reminder-${habit.id}-${habitDay}` });
         notified = true;
       } catch (error) {
         console.warn("無法顯示瀏覽器通知：", error);
@@ -5540,7 +5596,7 @@ function checkHabitReminders() {
     }
     if (!notified) showToast(`⏰ ${text}`);
   });
-  safeSetItem(REMINDER_KEY, JSON.stringify(reminded));
+  safeSetItem(REMINDER_KEY, JSON.stringify({ done: reminded }));
 }
 setInterval(checkHabitReminders, 30 * 1000);
 function reminderPushSupported() {
@@ -5551,62 +5607,457 @@ function pushKeyBytes(text) {
   const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
-// 有登入、開著習慣提醒或社群通知、瀏覽器允許通知時，讓這台裝置訂閱推播並告訴伺服器
-async function setupReminderPush() {
-  reminderPushActive = false;
-  if (!supabaseUser || (!settings.notifications && !settings.socialAlerts) || !reminderPushSupported() || Notification.permission !== "granted") return;
-  try {
-    const registration = await navigator.serviceWorker.register("sw.js");
-    await navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      const { data: publicKey, error } = await supabaseClient.rpc("get_habitly_push_public_key");
-      if (error || !publicKey) throw new Error(error?.message || "伺服器還沒有推播金鑰");
-      subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(publicKey) });
-    }
-    const { endpoint, keys } = subscription.toJSON();
-    const { error } = await supabaseClient.rpc("save_habitly_push_subscription", {
-      sub_endpoint: endpoint,
-      sub_p256dh: keys?.p256dh,
-      sub_auth: keys?.auth,
-      sub_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei"
+// 有登入、至少開著一種通知、瀏覽器允許通知時，讓這台裝置訂閱推播並告訴伺服器。
+// 同時叫好幾次只會跑一次，大家等同一個結果；成功與否看 reminderPushActive
+let pushSetup = null;
+let pushStopping = null;
+const PUSH_SETUP_TIMEOUT = 20 * 1000;
+function setupReminderPush() {
+  if (!pushSetup) {
+    pushSetup = registerPushDevice().finally(() => {
+      pushSetup = null;
+      notificationDeviceChanged();
     });
-    if (error) throw new Error(error.message);
-    reminderPushActive = true;
+    notificationDeviceChanged();
+  }
+  return pushSetup;
+}
+async function registerPushDevice() {
+  if (!supabaseUser || !anyNotificationOn() || !reminderPushSupported() || Notification.permission !== "granted") {
+    reminderPushActive = false;
+    return;
+  }
+  try {
+    await Promise.race([subscribePushDevice(), wait(PUSH_SETUP_TIMEOUT).then(() => { throw new Error("等太久沒有回應"); })]);
+    reminderPushActive = !sessionEnding;
   } catch (error) {
+    reminderPushActive = false;
     console.warn("無法開啟推播提醒：", error?.message || error);
   }
 }
-// 登出時取消這台裝置的推播，下一個登入的人不會收到前一位的提醒
-async function stopReminderPush() {
+async function subscribePushDevice() {
+  // 剛登出時的取消訂閱還沒做完：先等它，才不會把新的訂閱一起取消
+  await pushStopping;
+  const registration = await navigator.serviceWorker.register("sw.js");
+  await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  if (!subscription) {
+    const { data: publicKey, error } = await supabaseClient.rpc("get_habitly_push_public_key");
+    if (error || !publicKey) throw new Error(error?.message || "伺服器還沒有推播金鑰");
+    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(publicKey) });
+  }
+  const { endpoint, keys } = subscription.toJSON();
+  const { error } = await supabaseClient.rpc("save_habitly_push_subscription", {
+    sub_endpoint: endpoint,
+    sub_p256dh: keys?.p256dh,
+    sub_auth: keys?.auth,
+    sub_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei"
+  });
+  if (error) throw new Error(error.message);
+}
+// 登出或登入過期時取消這台裝置的推播，下一個登入的人不會收到前一位的通知
+function stopReminderPush() {
   reminderPushActive = false;
-  if (!("serviceWorker" in navigator)) return;
+  pushStopping = (async () => {
+    if (!("serviceWorker" in navigator)) return;
+    try {
+      const registration = await navigator.serviceWorker.getRegistration();
+      const subscription = await registration?.pushManager?.getSubscription();
+      if (subscription) await subscription.unsubscribe();
+    } catch (error) {
+      console.warn("無法取消推播：", error?.message || error);
+    }
+  })();
+  return pushStopping;
+}
+
+// ── 通知設定：每日提醒（固定時間或不定時）、開始前提醒、社群通知。跟著帳號，預設都是開的 ──
+// dailyReminder：固定時間 "06:00"～"21:30"，每 30 分鐘一格；randomReminder：不定時，每天最多 1、2、3 次。關閉時是 "" 和 0
+const REMINDER_TIMES = Array.from({ length: 32 }, (_, index) => `${pad(6 + Math.floor(index / 2))}:${index % 2 ? "30" : "00"}`);
+const DEFAULT_REMINDER_TIME = "20:00";
+const DEFAULT_RANDOM_COUNT = 2;
+// 兩種都有值（多台裝置同時改）時以不定時為準；看不懂的值當作關閉。和伺服器一樣
+function reminderMode(source = settings) {
+  if ([1, 2, 3].includes(source.randomReminder)) return "random";
+  return REMINDER_TIMES.includes(source.dailyReminder) ? "fixed" : "";
+}
+function notificationSwitches() {
+  return [Boolean(reminderMode()), settings.notifications !== false, settings.socialAlerts === true];
+}
+function anyNotificationOn() {
+  return notificationSwitches().some(Boolean);
+}
+// 從來沒選過的欄位才有預設值；存過的（包括關掉的）都不動。以前關掉「習慣提醒」的人，每日提醒也維持關閉
+function notificationDefaults(saved) {
+  const defaults = {};
+  if (saved.dailyReminder == null && saved.randomReminder == null) {
+    Object.assign(defaults, { dailyReminder: "", randomReminder: saved.notifications === false ? 0 : DEFAULT_RANDOM_COUNT });
+  }
+  if (saved.socialAlerts == null) defaults.socialAlerts = true;
+  return defaults;
+}
+// 登入後把預設寫進帳號的設定。有替使用者打開任何一種，就記下還沒提示過（notificationsTold: false）
+function applyNotificationDefaults() {
+  const defaults = notificationDefaults(appData.settings);
+  if (!Object.keys(defaults).length) return false;
+  Object.assign(appData.settings, defaults);
+  if (defaults.randomReminder || defaults.socialAlerts) appData.settings.notificationsTold = false;
+  return true;
+}
+// 以前就允許過通知的裝置不會出現卡片，馬上就收得到：提示一次，也告訴他在哪裡調整
+function announceNotificationDefaults() {
+  if (!supabaseUser || document.hidden || settings.notificationsTold !== false || !reminderPushSupported() || !browserNotificationsAllowed()) return;
+  settings.notificationsTold = true;
+  saveSettings();
+  if (anyNotificationOn()) showToast("通知已經開啟", "success", { actions: [{ label: "去調整", onClick: openSettings }] });
+}
+
+const DEVICE_KIND = isIOSDevice() ? "ios" : isAndroidDevice() ? "android" : "pc";
+// 這台裝置收不收得到通知，由上往下第一個符合的就是。三種通知都關著時不會訂閱，只看有沒有允許
+function pushDeviceState() {
+  if (DEVICE_KIND === "ios" && !runningStandalone()) return "home";
+  if (!reminderPushSupported()) return "no";
+  if (Notification.permission === "denied") return "blocked";
+  if (Notification.permission !== "granted") return "off";
+  if (reminderPushActive || !anyNotificationOn()) return "on";
+  return pushSetup ? "checking" : "retry";
+}
+const BELL_ICON = '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>';
+const PHONE_ICON = '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>';
+const PUSH_STATUS = {
+  home: { tone: "home", icon: PHONE_ICON, label: "要先加到主畫面", text: "iPhone 和 iPad 要從主畫面打開 Habitly，才收得到通知。", button: "看步驟" },
+  no: { tone: "no", icon: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>', label: "不支援", text: "這個瀏覽器收不到通知，請先更新，或換一個瀏覽器。iPhone 和 iPad 要 iOS 16.4 以上。" },
+  blocked: { tone: "blocked", icon: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>', label: "被封鎖", text: "這台裝置擋住了 Habitly 的通知。照下面的步驟打開：" },
+  off: { tone: "off", icon: BELL_ICON, label: "還沒開啟", text: "按「開啟通知」，系統問你時請選「允許」。", button: "開啟通知" },
+  retry: { tone: "off", icon: BELL_ICON, label: "還沒開啟", text: "上次沒有開好，請檢查網路後再試一次。", button: "開啟通知" },
+  on: { tone: "on", icon: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>', label: "已開啟", text: "這台裝置允許 Habitly 傳通知。", button: "傳送測試通知" },
+  checking: { text: "載入中…" }
+};
+const PUSH_BLOCKED_STEPS = {
+  ios: { steps: ["打開系統的「設定」", "點「通知」，再點「Habitly」", "打開「允許通知」"], notes: ["改好後回到這裡，狀態會更新。沒變的話，關掉 Habitly 再打開。"] },
+  android: { steps: ["點 Chrome 右上角的「⋮」，再點「網站控制項」", "點「權限」，再點「通知」", "選「允許」"], notes: ["改好後回到這裡，狀態會更新。沒變的話，關掉 Habitly 再打開。"] },
+  pc: { steps: ["點網址列左邊的「查看網站資訊」圖示", "打開「通知」"], notes: ["這是 Chrome 的步驟，其他瀏覽器的名稱會有點不同。", "改好後回到這裡，狀態會更新。沒變的話，重新整理這一頁。"] }
+}[DEVICE_KIND];
+document.getElementById("push-steps").innerHTML = `<ol class="install-steps">${PUSH_BLOCKED_STEPS.steps.map((step) => `<li><span>${step}</span></li>`).join("")}</ol>${PUSH_BLOCKED_STEPS.notes.map((note) => `<p class="modal-help">${note}</p>`).join("")}`;
+document.getElementById("setting-reminder-time").innerHTML = REMINDER_TIMES.map((time) => `<option value="${time}">${time}</option>`).join("");
+// 時段中間的「–」前後加不換行的 U+2060，一段時間才不會被拆成兩行
+const RANDOM_HINTS = {
+  1: "18:00\u2060–\u206021:30 之間一次，時間每天不同",
+  2: "12:00\u2060–\u206016:00、18:00\u2060–\u206021:30 各一次，時間每天不同",
+  3: "10:00\u2060–\u206012:00、14:00\u2060–\u206016:00、18:00\u2060–\u206021:30 各一次，時間每天不同"
+};
+// 內容沒變就不重寫，螢幕閱讀器才不會一直重複念
+function renderPushStatus() {
+  const row = document.getElementById("push-status-row");
+  const state = pushDeviceState();
+  const allOff = state === "on" && !anyNotificationOn();
+  const view = allOff ? "all-off" : state;
+  if (row.dataset.view === view) return;
+  row.dataset.view = view;
+  const { tone, icon, label, text, button } = PUSH_STATUS[state];
+  document.getElementById("push-status-text").innerHTML = `<strong>這台裝置</strong>${label ? `<span class="push-status is-${tone}"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${label}</span>` : ""}<span>${allOff ? "三種通知都關著。先打開下面任何一種，才能傳測試通知。" : text}</span>`;
+  const action = document.getElementById("push-status-action");
+  action.hidden = !button;
+  action.textContent = button || "";
+  action.disabled = allOff;
+  row.classList.toggle("has-steps", state === "blocked");
+  document.getElementById("push-steps").hidden = state !== "blocked";
+}
+// 同一次打開設定時，在固定時間和不定時之間切來切去，記得剛才選的時間和次數
+const reminderChoice = { time: DEFAULT_REMINDER_TIME, count: DEFAULT_RANDOM_COUNT };
+function resetReminderChoice() {
+  const mode = reminderMode();
+  reminderChoice.time = mode === "fixed" ? settings.dailyReminder : DEFAULT_REMINDER_TIME;
+  reminderChoice.count = mode === "random" ? settings.randomReminder : DEFAULT_RANDOM_COUNT;
+}
+// 開關顯示的是帳號的設定，和這台裝置允不允許通知無關；差哪一步由最上面的「這台裝置」說明
+function renderNotificationSettings() {
+  const mode = reminderMode();
+  if (mode === "fixed") reminderChoice.time = settings.dailyReminder;
+  if (mode === "random") reminderChoice.count = settings.randomReminder;
+  document.getElementById("setting-daily-reminder").checked = Boolean(mode);
+  document.getElementById("setting-notifications").checked = settings.notifications !== false;
+  document.getElementById("setting-social-alerts").checked = settings.socialAlerts === true;
+  const modeSelect = document.getElementById("setting-reminder-mode");
+  modeSelect.value = mode === "fixed" ? "fixed" : "random";
+  modeSelect.parentElement.querySelectorAll('input[type="radio"]').forEach((input) => { input.checked = input.value === modeSelect.value; });
+  document.getElementById("setting-reminder-time").value = reminderChoice.time;
+  document.getElementById("setting-random-count").value = String(reminderChoice.count);
+  document.getElementById("reminder-mode-field").hidden = !mode;
+  document.getElementById("reminder-time-row").hidden = mode !== "fixed";
+  document.getElementById("reminder-count-row").hidden = mode !== "random";
+  const hint = document.getElementById("setting-random-hint");
+  if (hint.dataset.count !== String(reminderChoice.count)) {
+    hint.dataset.count = String(reminderChoice.count);
+    hint.textContent = RANDOM_HINTS[reminderChoice.count];
+  }
+  renderPushStatus();
+}
+// turningOn：剛打開（或正在調整）某一種通知，這台裝置還沒決定要不要允許時，接著請瀏覽器問
+async function saveNotificationSettings(changes, turningOn) {
+  Object.assign(settings, changes);
+  // 自己動過設定，就不用再提示「通知已經開啟」
+  if (settings.notificationsTold === false) settings.notificationsTold = true;
+  saveSettings();
+  renderNotificationSettings();
+  updateInstallNudge();
+  if (!turningOn) return;
+  if (pushDeviceState() === "off") await turnOnThisDevice();
+  else setupReminderPush();
+}
+function notificationDeviceChanged() {
+  renderPushStatus();
+  updateInstallNudge();
+}
+// 回到 App、重新連上網路、或使用者剛到瀏覽器改了權限：重新看這台裝置的狀態
+function checkPushDevice() {
+  if (supabaseUser && !document.hidden) {
+    if (!browserNotificationsAllowed()) reminderPushActive = false;
+    else if (!reminderPushActive && anyNotificationOn()) setupReminderPush();
+    announceNotificationDefaults();
+  }
+  notificationDeviceChanged();
+}
+document.addEventListener("visibilitychange", checkPushDevice);
+window.addEventListener("online", checkPushDevice);
+navigator.permissions?.query?.({ name: "notifications" })
+  .then((status) => status.addEventListener?.("change", checkPushDevice))
+  .catch(() => {});
+// 請瀏覽器問要不要允許（只能在使用者按了之後呼叫），允許後訂閱推播。
+// 回傳 "on"、"denied"（按了不允許）、"dismissed"（沒選就關掉）、"failed"（訂閱沒成功）
+async function turnOnThisDevice() {
+  if (Notification.permission === "default") {
+    try {
+      await Notification.requestPermission();
+    } catch (error) {
+      console.warn("無法詢問通知權限：", error);
+    }
+  }
+  if (Notification.permission !== "granted") {
+    notificationDeviceChanged();
+    return Notification.permission === "denied" ? "denied" : "dismissed";
+  }
+  await setupReminderPush();
+  if (!reminderPushActive) return "failed";
+  if (settings.notificationsTold === false) {
+    settings.notificationsTold = true;
+    saveSettings();
+  }
+  return "on";
+}
+const PUSH_FAILED_TEXT = "還沒開好，請檢查網路後再試一次。";
+document.getElementById("push-status-action").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const state = pushDeviceState();
+  if (state === "home") return openInstallGuide();
+  if (state === "on") return openPushTest();
+  setBusy(button, true);
+  const result = await turnOnThisDevice();
+  setBusy(button, false);
+  if (result === "failed") showToast(PUSH_FAILED_TEXT, "error");
+});
+
+// ── 總覽的通知卡片：第一次打卡之後才問要不要開啟通知，按了按鈕才請瀏覽器問 ──
+// 「先不要」記在這台裝置，分帳號記：14 天後再問一次，再按一次就不主動問了。
+// home：在 iPhone 的瀏覽器按過「開啟通知」，還差加到主畫面這一步
+const REMINDER_NUDGE_KEY = "habitly-reminder-nudge";
+const REMINDER_NUDGE_SNOOZE = 14 * 24 * 60 * 60 * 1000;
+const REMINDER_NUDGE_TIMES = 2;
+let reminderNudgeStarted = false;
+function reminderNudgeMemo() {
+  const memo = readStoredJson(REMINDER_NUDGE_KEY)?.[supabaseUser?.id];
+  return isPlainObject(memo) ? memo : {};
+}
+function saveReminderNudgeMemo(changes) {
+  if (!supabaseUser) return;
+  const saved = readStoredJson(REMINDER_NUDGE_KEY);
+  safeSetItem(REMINDER_NUDGE_KEY, JSON.stringify({ ...(isPlainObject(saved) ? saved : {}), [supabaseUser.id]: { ...reminderNudgeMemo(), ...changes } }));
+}
+function reminderNudgeView() {
+  if (!supabaseUser || !anyNotificationOn() || !installNudgeReady() || !document.getElementById("email-nudge").hidden) return "";
+  const memo = reminderNudgeMemo();
+  if (memo.times >= REMINDER_NUDGE_TIMES || Date.now() < Number(memo.until || 0)) return "";
+  const state = pushDeviceState();
+  if (state === "home" && memo.home) return "home";
+  // 按了之後還在等，或沒有開成功：卡片留著，可以再按一次
+  return state === "home" || state === "off" || (reminderNudgeStarted && ["checking", "retry"].includes(state)) ? "ask" : "";
+}
+function updateReminderNudge() {
+  const nudge = document.getElementById("reminder-nudge");
+  const view = reminderNudgeView();
+  nudge.hidden = !view;
+  if (!view) return;
+  // 關過某種通知的人，不再列出所有種類
+  const custom = notificationSwitches().includes(false);
+  const content = `${view}${custom ? "-custom" : ""}`;
+  if (nudge.dataset.content === content) return;
+  nudge.dataset.content = content;
+  const home = view === "home";
+  document.getElementById("reminder-nudge-icon").innerHTML = home ? PHONE_ICON : BELL_ICON;
+  document.getElementById("reminder-nudge-title").textContent = home ? "還差一步：加到主畫面" : "要開啟通知嗎？";
+  document.getElementById("reminder-nudge-text").textContent = home ? "加好後，從主畫面打開 Habitly，再按一次「開啟通知」。"
+    : custom ? "會照你在設定裡開著的項目通知，隨時可以改。"
+    : "習慣快開始或還沒做完時提醒你，有人留言或邀請你也會通知。到設定隨時可以關。";
+  const device = home ? "" : pushDeviceState() === "home" ? "iPhone 和 iPad 要先加到主畫面，下一步會教你。" : DEVICE_KIND === "pc" ? "通知只會送到這台電腦，瀏覽器要開著才收得到。" : "";
+  document.getElementById("reminder-nudge-device").textContent = device;
+  document.getElementById("reminder-nudge-device").hidden = !device;
+  document.getElementById("reminder-nudge-on").textContent = home ? "看步驟" : "開啟通知";
+}
+function postponeReminderNudge() {
+  saveReminderNudgeMemo({ until: Date.now() + REMINDER_NUDGE_SNOOZE, times: (Number(reminderNudgeMemo().times) || 0) + 1 });
+}
+document.getElementById("reminder-nudge-later").addEventListener("click", () => {
+  postponeReminderNudge();
+  reminderNudgeStarted = false;
+  updateInstallNudge();
+});
+document.getElementById("reminder-nudge-on").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (pushDeviceState() === "home") {
+    saveReminderNudgeMemo({ home: true });
+    updateInstallNudge();
+    openInstallGuide({ reminder: true });
+    return;
+  }
+  reminderNudgeStarted = true;
+  setBusy(button, true);
+  const result = await turnOnThisDevice();
+  setBusy(button, false);
+  if (result === "failed") {
+    showToast(PUSH_FAILED_TEXT, "error");
+  } else {
+    reminderNudgeStarted = false;
+    if (result === "on") {
+      showToast("通知已經開啟", "success", { actions: [{ label: "傳送測試", onClick: openPushTest }] });
+    } else {
+      // 沒選就關掉系統的視窗，也當作「先不要」
+      if (result === "dismissed") postponeReminderNudge();
+      showToast("沒有開啟通知。想開的話，到「設定」看步驟。");
+    }
+  }
+  updateInstallNudge();
+});
+
+// ── 測試通知：由伺服器送到這台裝置，通常一分鐘內會到；60 秒後問有沒有收到，沒收到就列出檢查項目 ──
+const pushTestModal = document.getElementById("push-test-modal");
+const PUSH_TEST_WAIT = 60 * 1000;
+const pushTest = { view: "", run: 0, askTimer: null, waitTimer: null, againAt: 0 };
+const PUSH_CHECKS = {
+  ios: [["系統通知", "設定 → 通知 → Habitly，確認「允許通知」是開的。"], ["專注模式", "開著專注模式或勿擾時，通知可能不會跳出來。先關掉再試。"], ["網路", "打開任何一個網頁，確認這台裝置連得上網路。"]],
+  android: [["系統通知", "手機的「設定」→ 通知，確認 Chrome 或 Habitly 是開的。"], ["勿擾模式", "開著勿擾時，通知可能不會跳出來。先關掉再試。"], ["網路", "打開任何一個網頁，確認這台裝置連得上網路。"]],
+  pc: [["系統通知", "電腦的系統設定 → 通知，確認你用的瀏覽器是開的。"], ["專注模式", "開著專注模式或勿擾時，通知可能不會跳出來。先關掉再試。"], ["網路和瀏覽器", "確認連得上網路，瀏覽器也開著。"]]
+}[DEVICE_KIND];
+const pushTestButton = (action, label, primary = false) => `<button class="${primary ? "primary-btn" : "secondary-btn"}" type="button" data-push-test="${action}">${label}</button>`;
+const PUSH_TEST_VIEWS = {
+  send: () => ["測試通知傳送中", `<div role="status"><div class="auth-loading"><span class="spinner" aria-hidden="true"></span></div><p class="push-test-note">通常一分鐘內會到。你可以先切到別的 App，或關掉螢幕等一下。</p></div>`, pushTestButton("got", "已經收到了")],
+  ask: () => ["收到了嗎？", `<p class="push-test-note">通知的標題是「Habitly 測試通知」。</p>`, pushTestButton("missing", "沒收到") + pushTestButton("got", "收到了")],
+  help: () => ["檢查這三項", `<ul class="push-checks">${PUSH_CHECKS.map(([title, text]) => `<li><strong>${title}</strong><span>${text}</span></li>`).join("")}</ul>`, pushTestButton("close", "關閉") + pushTestButton("again", "再傳一次", true)],
+  fail: (reason) => ["沒有傳出去", `<p class="push-test-note">${escapeHtml(reason)}</p>`, pushTestButton("close", "關閉") + pushTestButton("again", "再試一次", true)]
+};
+function showPushTest(view, reason) {
+  clearInterval(pushTest.waitTimer);
+  pushTest.view = view;
+  const [title, body, buttons] = PUSH_TEST_VIEWS[view](reason);
+  const heading = document.getElementById("push-test-title");
+  heading.textContent = title;
+  document.getElementById("push-test-body").innerHTML = `${body}<div class="push-test-actions">${buttons}</div>`;
+  pushTestModal.classList.add("open");
+  // 換了內容，焦點移到標題，螢幕閱讀器才會念出來
+  heading.focus({ preventScroll: true });
+  if (view === "help") countDownPushTest();
+}
+// 一分鐘內不能再傳：按鈕上倒數
+function countDownPushTest() {
+  const button = pushTestModal.querySelector('[data-push-test="again"]');
+  const tick = () => {
+    const left = Math.ceil((pushTest.againAt - Date.now()) / 1000);
+    button.disabled = left > 0;
+    button.textContent = left > 0 ? `${left} 秒後可以再傳` : "再傳一次";
+    if (left <= 0) clearInterval(pushTest.waitTimer);
+  };
+  tick();
+  if (button.disabled) pushTest.waitTimer = setInterval(tick, 500);
+}
+function openPushTest() {
+  // 上一則還在路上：接著等，不再傳一次
+  if (pushTest.view === "send") return showPushTest("send");
+  startPushTest();
+}
+async function startPushTest() {
+  pushTest.run += 1;
+  const { run } = pushTest;
+  clearTimeout(pushTest.askTimer);
+  showPushTest("send");
+  let result;
+  let problem = "";
   try {
-    const registration = await navigator.serviceWorker.getRegistration();
-    const subscription = await registration?.pushManager?.getSubscription();
-    if (subscription) await subscription.unsubscribe();
+    result = await requestPushTest();
   } catch (error) {
-    console.warn("無法取消推播：", error?.message || error);
+    console.warn("測試通知沒有傳出去：", error?.message || error);
+    problem = pushTestProblem(error);
   }
-}
-// 設定裡「習慣提醒」的說明：依這台裝置收不收得到推播來寫
-function reminderHint() {
-  if (reminderPushSupported() && Notification.permission === "denied") return "有設定時段的習慣，開始前 10 分鐘提醒。瀏覽器封鎖了 Habitly 的通知，要到網站設定允許，關掉網頁時才收得到";
-  if (reminderPushSupported()) return "有設定時段的習慣，開始前 10 分鐘通知（關掉網頁也收得到）";
-  const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone;
-  if (iPhone && !standalone) return "有設定時段的習慣，開始前 10 分鐘提醒。iPhone 要先在 Safari 按「分享 → 加入主畫面」，從主畫面打開才收得到通知";
-  return "有設定時段的習慣，開始前 10 分鐘提醒（這個瀏覽器要開著 App 才收得到）";
-}
-// 設定裡「社群通知」的說明，同樣依這台裝置來寫
-function socialAlertsHint() {
-  const base = "有人按讚、留言、追蹤你、邀請你或加入你的習慣時通知你";
-  if (!reminderPushSupported()) {
-    return isIOSDevice() && !runningStandalone() ? `${base}。iPhone 要先加入主畫面，從主畫面打開才收得到` : `${base}（這個瀏覽器要開著 App 才收得到）`;
+  // 已經按了「已經收到了」
+  if (run !== pushTest.run) return;
+  const open = pushTestModal.classList.contains("open");
+  if (result?.ok) {
+    // 多留 2 秒，手機和伺服器的時間差一點也不會被擋
+    pushTest.againAt = Date.now() + PUSH_TEST_WAIT + 2000;
+    pushTest.askTimer = setTimeout(() => {
+      if (pushTestModal.classList.contains("open")) showPushTest("ask");
+      else pushTest.view = "";
+    }, PUSH_TEST_WAIT);
+    return;
   }
-  if (Notification.permission === "denied") return `${base}。瀏覽器封鎖了 Habitly 的通知，要到網站設定允許`;
-  return `${base}（關掉 App 也收得到）`;
+  pushTest.view = "";
+  if (result?.reason === "too_soon") {
+    pushTest.againAt = Date.now() + Math.max(1, Number(result.retry_after) || 0) * 1000;
+    if (open) showPushTest("help");
+    return;
+  }
+  const reason = problem || "請檢查網路後再試一次。";
+  if (open) showPushTest("fail", reason);
+  else showToast(`測試通知沒有傳出去。${reason}`, "error");
 }
+// 先確定這台裝置已經登記，再請伺服器送；伺服器說沒登記就重新登記一次
+async function requestPushTest() {
+  let result;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await setupReminderPush();
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = reminderPushActive ? await registration?.pushManager.getSubscription() : null;
+    if (!subscription) throw new Error("這台裝置還沒有訂閱推播");
+    const { data, error } = await supabaseClient.rpc("request_habitly_push_test", { sub_endpoint: subscription.endpoint });
+    if (error) throw error;
+    result = data;
+    if (result?.reason !== "not_registered") break;
+  }
+  return result;
+}
+function pushTestProblem(error) {
+  if (isRateLimitError(error)) return error.message;
+  if (error?.code === "42501") return "登入已過期，請重新登入。";
+  if (error?.code === "PGRST202" || missingInDatabase(error)) return "這個功能還在更新，請晚一點再試。";
+  return "";
+}
+document.getElementById("close-push-test-modal").addEventListener("click", () => {
+  clearInterval(pushTest.waitTimer);
+  // 傳送中關掉視窗不會取消測試，也不用再問有沒有收到
+  if (pushTest.view !== "send") pushTest.view = "";
+  pushTestModal.classList.remove("open");
+});
+pushTestModal.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-push-test]")?.dataset.pushTest;
+  if (!action) return;
+  if (action === "missing") return showPushTest("help");
+  if (action === "again") return startPushTest();
+  if (action === "got") {
+    pushTest.run += 1;
+    pushTest.view = "";
+    clearTimeout(pushTest.askTimer);
+  }
+  closeTopModal();
+  if (action === "got") showToast("這台裝置收得到通知", "success");
+});
 function notificationText(item) {
   const detail = item.detail ? escapeHtml(item.detail) : "";
   if (item.type === "like") return "對你的貼文按讚";
@@ -6752,7 +7203,7 @@ deleteAccountButton.addEventListener("click", async () => {
   stopPersisting();
   sessionEnding = true;
   if (supabaseUser) discardUnsynced(supabaseUser.id);
-  ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, PENDING_INVITE_KEY, PENDING_PROFILE_KEY, PENDING_SHARE_KEY, "habitly-local-import"].forEach((key) => localStorage.removeItem(key));
+  ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, REMINDER_NUDGE_KEY, PENDING_INVITE_KEY, PENDING_PROFILE_KEY, PENDING_SHARE_KEY, "habitly-local-import"].forEach((key) => localStorage.removeItem(key));
   sessionStorage.setItem(ACCOUNT_DELETED_KEY, "1");
   // 帳號已經不在了，伺服器說登出失敗也沒關係
   await signOutHere();

@@ -1,4 +1,4 @@
-// Habitly 背景程式：網頁關著時也能收到伺服器送來的習慣提醒和社群通知，點通知就回到 App
+// Habitly 背景程式：網頁關著時也能收到伺服器送來的提醒和社群通知，點通知就回到 App
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
@@ -12,6 +12,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(data.title || "Habitly", {
     body: data.body || "",
     tag: data.tag || undefined,
+    // 同一個 tag 的新通知會蓋掉舊的；伺服器要求時再提醒一次（沒有 tag 時不能設，瀏覽器會出錯）
+    renotify: Boolean(data.renotify && data.tag),
     icon: "icons/icon-192.png",
     badge: "icons/badge-96.png",
     data: { url: new URL(data.url || "./", self.registration.scope).href }
