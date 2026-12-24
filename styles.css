@@ -1051,12 +1051,10 @@ span.user-count{cursor:default}
   .welcome-row h1{margin:0}
   .streak-chip{margin:0}
 
-  /* 總覽：先看到今天要做的習慣，數字統計放後面 */
   #overview.active{display:flex;flex-direction:column}
   #overview>*{min-width:0}
   #overview>.email-nudge{margin-top:0}
   #overview>.habit-list{margin-bottom:22px}
-  #overview>.stats-grid,#overview>.dashboard-bottom{order:1}
 
   /* 視窗從底部滑出，按鈕離拇指比較近 */
   .modal-backdrop{align-items:flex-end;padding:0 0 var(--keyboard-inset,0px);overflow:hidden}
@@ -1100,7 +1098,6 @@ span.user-count{cursor:default}
 .today-done strong,.today-done div span{display:block}
 .today-done strong{font-size:14px}
 .today-done div span{margin-top:2px;color:var(--muted);font-size:12px}
-.today-done-icon{font-size:22px}
 .today-done .secondary-btn{flex:none}
 
 .comment-more{width:32px;height:32px;margin:-6px -6px -6px auto;font-size:17px}
@@ -1221,7 +1218,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 .comment-cheers button:active{transform:scale(.96);background:var(--surface-2)}
 
 /* 還沒有習慣的新使用者 */
-#overview.no-habits>.stats-grid,#overview.no-habits .week-panel{display:none}
+#overview.no-habits .week-panel{display:none}
 #overview.no-habits .dashboard-bottom{grid-template-columns:minmax(0,1fr)}
 
 /* 第一次打卡：選公開或只給自己看 */
@@ -1313,3 +1310,107 @@ html[lang="en"] .group-day-label{min-width:58px}
 @media(max-width:360px){.starter-item{padding-left:8px;padding-right:6px;gap:8px}.starter-item>span:last-child{text-wrap:balance}}
 /* 登入和註冊的說明：最後一個字不要自己一行 */
 #auth-subtitle{text-wrap:balance}
+
+/* ===== 質感第 1～3 項：今日習慣、打卡的那一下、社群貼文 ===== */
+:root{--done-text:#13704a}
+.dark-theme{--done-text:#5fd3a8}
+
+/* 1 今日習慣：今天要做的事最大，其他變安靜 */
+#overview .welcome-row{align-items:center;margin-bottom:14px}
+#overview .welcome-row .eyebrow{margin-bottom:0;font-weight:500}
+#overview .welcome-row h1{margin:0;font-size:15px;font-weight:600;line-height:1.4;letter-spacing:0}
+#overview .welcome-row .subtitle,#overview .section-heading p{display:none}
+#overview .streak-chip{padding:5px 10px;font-size:12px}
+#overview .section-heading{align-items:center;margin-bottom:12px}
+#overview .section-heading h2{font-size:26px;font-weight:800;line-height:1.3;letter-spacing:-.6px}
+#overview .section-heading .text-btn{color:var(--muted);font-weight:500}
+#overview .section-heading .text-btn:hover{color:var(--ink)}
+#today-habit-count{font-size:14px;letter-spacing:0;vertical-align:3px}
+.count.all-done{color:var(--done-text)}
+#overview .habit-list{gap:10px;margin-bottom:28px}
+#overview .habit-item{padding:16px}
+#overview .habit-item .habit-icon{flex:none;width:44px;height:44px;border-radius:12px;font-size:22px}
+#overview .habit-item .habit-main strong{font-size:16px;line-height:1.4}
+#overview .habit-item .habit-main>span{font-size:13px}
+#overview .habit-item .habit-check{width:44px;height:44px}
+#overview .habit-item .habit-check:not(.done):not(.missed){border-color:var(--muted)}
+#overview .habit-item .habit-check:not(.done):hover{border-color:var(--done)}
+
+/* 2 打卡的那一下 */
+.habit-check .icon-svg{display:block;width:22px;height:22px;stroke-width:3}
+#overview .habit-item.completed,#overview .habit-item.completed:hover{border-color:transparent;background:var(--done-soft);box-shadow:none}
+#overview .habit-item.completed .habit-icon{background:var(--surface)}
+#overview .habit-item.completed .habit-main>span{color:var(--ink)}
+.today-done{padding:14px;border:1px solid var(--line);background:var(--surface)}
+.today-done .brand-mark{flex:none;width:36px;height:36px;border-radius:10px}
+
+/* 3 社群貼文：先看到誰在養成什麼 */
+.post{padding:16px}
+.post-head{gap:12px}
+.post-head .avatar{flex:none;width:40px;height:40px}
+.post-head strong .post-did{display:inline;margin-left:1px;color:var(--ink);font-size:14px;font-weight:400}
+.post .post-habit{flex-wrap:nowrap;gap:12px;margin:14px 0 0;padding:0;border:0;border-radius:0;background:transparent}
+.post .post-habit .habit-icon{flex:none;width:40px;height:40px;border-radius:11px;font-size:20px}
+.post .post-habit-main strong{font-size:17px;line-height:1.35}
+.post .post-habit-main>span{font-size:13px}
+.post .post-habit+p{margin:12px 0 0;font-size:15px}
+.post .post-habit~.post-image{margin-top:12px}
+.post .join-habit{flex:none;min-height:36px;padding:7px 13px;border:1px solid var(--line);background:transparent;color:var(--btn)}
+.post .join-habit:not(.joined):hover,.post .join-habit:not(.joined):active{border-color:var(--btn);background:var(--accent-soft);color:var(--btn-strong)}
+.post .join-habit.joined{padding-right:0;border-color:transparent;color:var(--muted)}
+.dark-theme .post .join-habit:not(.joined){border-color:#3f3f46;color:#5cc0ff}
+.dark-theme .post .join-habit:not(.joined):hover,.dark-theme .post .join-habit:not(.joined):active{border-color:#5cc0ff;color:#5cc0ff}
+.post .post-actions{margin-top:12px;padding-top:0}
+
+/* 電腦版社群右欄 */
+.community-side .side-subtitle{margin:16px 0 6px}
+.community-side .friends-list .modal-help{margin:0}
+
+@media(max-width:620px){
+  #overview .section-heading h2{font-size:24px}
+  #overview .habit-list{margin-bottom:22px}
+}
+@media(max-width:360px){
+  #overview .section-heading h2{font-size:20px;white-space:nowrap}
+  #overview .section-heading .text-btn{padding-right:0;padding-left:0;font-size:12px}
+  .today-done{flex-wrap:wrap}
+  .today-done>div{flex:1 1 calc(100% - 48px)}
+  .today-done .secondary-btn{margin-left:48px}
+  .post .post-habit{flex-wrap:wrap}
+  .post .post-habit-main{flex:1 1 calc(100% - 52px)}
+  .post .join-habit{margin-left:52px}
+  .post .join-habit.joined{padding-left:0}
+}
+
+/* ===== 質感第 4 項：「這一週」合成一張卡片 ===== */
+.week-panel .panel-title{margin:0}
+.week-sum{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px 16px;margin-top:12px}
+.week-sum p{margin:0}
+.week-rate{display:flex;align-items:baseline;gap:6px}
+.week-rate strong{font-size:36px;font-weight:800;line-height:1;letter-spacing:-1px;font-variant-numeric:tabular-nums}
+.week-rate strong span{margin-left:2px;font-size:17px;letter-spacing:0}
+.week-rate .info{position:relative;width:18px;height:18px;margin:0;color:var(--muted);font-size:10px}
+.week-rate .info::after{content:"";position:absolute;inset:-13px}
+.week-facts{display:grid;gap:2px;margin-left:auto;color:var(--muted);font-size:13px;line-height:1.5;text-align:right}
+.week-facts b{color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums}
+.week-facts [hidden]{display:none}
+.week-note{flex:1 1 100%;order:1;color:var(--muted);font-size:13px;line-height:1.5}
+.week-sum.no-rate{align-items:center}
+.week-sum.no-rate .week-rate,.week-sum.no-rate #weekly-completion-foot{display:none}
+.week-sum.no-rate .week-note{flex:1 1 0;order:0;min-width:150px;color:var(--ink);font-size:14px}
+.week-panel .week-days{margin-top:14px}
+.week-day-ring b .icon-svg{position:static;display:block;transform:none;width:20px;height:20px;stroke-width:3}
+@media(max-width:620px){
+  .week-best{display:none}
+  .week-sum.no-rate .week-note,.week-sum.no-rate .week-facts{flex:1 1 100%}
+  .week-sum.no-rate .week-facts{order:1;margin:0;text-align:left}
+}
+
+/* ===== 質感第 5 項：習慣圖示 ===== */
+.habit-glyph{display:block;flex:none;width:18px;height:18px;fill:currentColor}
+:is(.habit-icon,.habit-symbol,.symbol-choice) .habit-glyph{width:60%;height:auto}
+/* 底色不變，只把淺色模式的圖示顏色調深（原本是給邊框用的，對比只有 1.9～3.1） */
+:is(.habit-icon,.habit-symbol,.symbol-choice.selected).mint{color:#0f7a55}
+:is(.habit-icon,.habit-symbol,.symbol-choice.selected).blue{color:#2563c9}
+:is(.habit-icon,.habit-symbol,.symbol-choice.selected).orange{color:#a35a00}
+:is(.habit-icon,.habit-symbol,.symbol-choice.selected).purple{color:#6a55c9}

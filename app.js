@@ -35,6 +35,7 @@ function slideIn(element, { dx = 0, dy = 6, duration = 260, delay = 0 } = {}) {
 // 依選項出現的欄位（星期、時段…）：顯示時從上方淡入，不是突然冒出來
 // 貼文的愛心、留言、共同習慣圖示：和導覽列同一套線條，不用表情符號（各家手機長得不一樣）
 const UI_ICONS = {
+  check: '<path class="check-line" d="m5.5 12.5 4.5 4.5 8.5-10"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M9.9 5.7A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.7M6.3 7.3A15.6 15.6 0 0 0 2.5 12S6 18.5 12 18.5a9.3 9.3 0 0 0 4.5-1.2"/><path d="M10 10a3 3 0 0 0 4.1 4.2M4 4l16 16"/>',
   heart: '<path d="M12 20.3C6.4 16.5 3 13.3 3 9.4A4.9 4.9 0 0 1 12 6.7a4.9 4.9 0 0 1 9 2.7c0 3.9-3.4 7.1-9 10.9z"/>',
@@ -2476,7 +2477,7 @@ function getHabitStatus(habit, key = dateKey(new Date())) {
 // 總覽的打卡圓圈：和「我的習慣」一樣放在右邊，點一下就完成；已完成的點開可以查看或修改今天的紀錄
 function bindHabitCheck(check, habit) {
   const status = getHabitStatus(habit);
-  check.textContent = "✓";
+  check.innerHTML = uiIcon("check");
   check.classList.toggle("done", status === "completed");
   check.classList.toggle("missed", status === "missed");
   check.setAttribute("aria-label", status === "completed" ? `${habit.name}：今天已完成，查看紀錄`
@@ -2936,9 +2937,13 @@ function cheerCheckin(habit, date) {
     selectedDetailsHabit === habit && date === currentDateKey() ? document.getElementById("habit-page-check") : null,
     selectedDetailsHabit === habit ? document.querySelector(`#habit-month-grid .hm-day[data-date="${date}"]`) : null
   ];
+  const bounce = "cubic-bezier(.3, 1.5, .5, 1)";
   targets.forEach((element) => {
-    animateOnce(element, [{ transform: "scale(.6)" }, { transform: "scale(1.18)", offset: 0.55 }, { transform: "scale(1)" }], { duration: 520 });
-    animateOnce(element, [{ boxShadow: "0 0 0 0 rgba(34, 160, 107, .5)" }, { boxShadow: "0 0 0 12px rgba(34, 160, 107, 0)" }], { duration: 700, easing: "ease-out" });
+    animateOnce(element, [{ transform: "scale(.86)", easing: bounce }, { transform: "scale(1.1)", offset: 0.55, easing: bounce }, { transform: "scale(1)" }], { duration: 320, easing: "linear" });
+    animateOnce(element?.querySelector(".check-line"), [{ strokeDasharray: "20", strokeDashoffset: 20 }, { strokeDasharray: "20", strokeDashoffset: 0 }], { duration: 200, delay: 80, fill: "backwards" });
+    // 今日習慣的卡片從白色變成淺綠
+    const item = element?.closest("#overview .habit-item");
+    if (item) animateOnce(item, [{ backgroundColor: getComputedStyle(document.body).getPropertyValue("--surface").trim() }, {}], { duration: 250 });
   });
   playCompleteSound();
 }
@@ -3109,8 +3114,42 @@ const dayPanel = document.getElementById("day-panel");
 const scheduleModal = document.getElementById("schedule-modal");
 const dateKey = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const weekdayNames = ["日", "一", "二", "三", "四", "五", "六"];
-// 改這份清單時，Supabase 的 habitly_clean_symbol（supabase-migration-2026-12-14b.sql）也要一起改
-const HABIT_SYMBOLS = ["✦", "🏃", "🚶", "🚴", "🏊", "🧘", "💪", "📖", "✍️", "🧠", "💧", "🥗", "🍎", "😴", "🌙", "☀️", "🧹", "💊", "🎸", "🎨", "💻", "💰", "🌱", "🙏"];
+// 習慣圖示：代號（存在資料裡的 emoji）→ [名稱, 路徑]。順序就是選圖示視窗的順序。
+// 只換顯示，存的資料不變。改這份清單時，Supabase 的 habitly_clean_symbol（supabase-migration-2026-12-24-habit-symbols.sql）也要一起改
+const HABIT_ICONS = {
+  "✦": ["星星", "M10.3 4.59A1.89 1.89 0 0 1 13.7 4.59L15.33 7.94A.6 .6 0 0 0 15.78 8.27L19.47 8.79A1.89 1.89 0 0 1 20.52 12.02L17.84 14.6A.6 .6 0 0 0 17.67 15.14L18.32 18.8A1.89 1.89 0 0 1 15.57 20.8L12.28 19.05A.6 .6 0 0 0 11.72 19.05L8.43 20.8A1.89 1.89 0 0 1 5.68 18.8L6.33 15.14A.6 .6 0 0 0 6.16 14.6L3.48 12.02A1.89 1.89 0 0 1 4.53 8.79L8.22 8.27A.6 .6 0 0 0 8.67 7.94Z"],
+  "🚶": ["走路", "M2.6 7.6C2.6 6.4 3.9 5.8 4.8 6.5C5.9 7.3 7.4 7.2 8.4 6.2L9 5.6C9.7 4.9 10.8 4.9 11.5 5.6L15.4 9.7C16 10.3 16.7 10.7 17.5 10.9L19 11.3C20.7 11.7 21.9 13.1 21.9 14.8L2.6 14.8ZM2.6 18.07A1.47 1.47 0 0 1 4.07 16.6L20.43 16.6A1.47 1.47 0 0 1 21.9 18.07L21.9 18.13A1.47 1.47 0 0 1 20.43 19.6L4.07 19.6A1.47 1.47 0 0 1 2.6 18.13ZM9.73 9.73A.8 .8 0 0 0 10.87 10.87L12.47 9.27A.8 .8 0 0 0 11.33 8.13L9.73 9.73ZM12.33 11.93A.8 .8 0 0 0 13.47 13.07L14.97 11.57A.8 .8 0 0 0 13.83 10.43L12.33 11.93Z"],
+  "🏃": ["跑步", "M13.1 4.6A2.5 2.5 0 0 1 18.1 4.6A2.5 2.5 0 0 1 13.1 4.6ZM14.56 9.89L12.56 14.69A1.8 1.8 0 0 1 9.24 13.31L11.24 8.51A1.8 1.8 0 0 1 14.56 9.89ZM13.89 7.98L16.79 11.08A1.35 1.35 0 0 1 14.81 12.92L11.91 9.82A1.35 1.35 0 0 1 13.89 7.98ZM15.51 10.68L19.11 9.88A1.35 1.35 0 0 1 19.69 12.52L16.09 13.32A1.35 1.35 0 0 1 15.51 10.68ZM12.48 10.14L8.08 9.74A1.35 1.35 0 0 1 8.32 7.06L12.72 7.46A1.35 1.35 0 0 1 12.48 10.14ZM9.3 9.18L6.9 12.58A1.35 1.35 0 0 1 4.7 11.02L7.1 7.62A1.35 1.35 0 0 1 9.3 9.18ZM12.08 12.78L15.68 15.38A1.5 1.5 0 0 1 13.92 17.82L10.32 15.22A1.5 1.5 0 0 1 12.08 12.78ZM16.29 16.8L15.69 21.2A1.5 1.5 0 0 1 12.71 20.8L13.31 16.4A1.5 1.5 0 0 1 16.29 16.8ZM12.2 14.95L9.9 18.95A1.5 1.5 0 0 1 7.3 17.45L9.6 13.45A1.5 1.5 0 0 1 12.2 14.95ZM8.6 19.7L4 19.7A1.5 1.5 0 0 1 4 16.7L8.6 16.7A1.5 1.5 0 0 1 8.6 19.7Z"],
+  "🚴": ["騎車", "M1.6 16A4.3 4.3 0 0 1 10.2 16A4.3 4.3 0 0 1 1.6 16ZM3.8 16A2.1 2.1 0 0 0 8 16A2.1 2.1 0 0 0 3.8 16ZM13.8 16A4.3 4.3 0 0 1 22.4 16A4.3 4.3 0 0 1 13.8 16ZM16 16A2.1 2.1 0 0 0 20.2 16A2.1 2.1 0 0 0 16 16ZM4.92 15.5L8.22 9.1A1.1 1.1 0 0 1 10.18 10.1L6.88 16.5A1.1 1.1 0 0 1 4.92 15.5ZM9.2 8.5L15.2 8.5A1.1 1.1 0 0 1 15.2 10.7L9.2 10.7A1.1 1.1 0 0 1 9.2 8.5ZM16.17 10.12L12.77 16.52A1.1 1.1 0 0 1 10.83 15.48L14.23 9.08A1.1 1.1 0 0 1 16.17 10.12ZM10.78 16.41L8.18 10.01A1.1 1.1 0 0 1 10.22 9.19L12.82 15.59A1.1 1.1 0 0 1 10.78 16.41ZM17.06 16.36L13.56 6.36A1.1 1.1 0 0 1 15.64 5.64L19.14 15.64A1.1 1.1 0 0 1 17.06 16.36ZM14.35 4.93L16.95 4.33A1.1 1.1 0 0 1 17.45 6.47L14.85 7.07A1.1 1.1 0 0 1 14.35 4.93ZM7.4 5.8L10.4 5.8A1.2 1.2 0 0 1 10.4 8.2L7.4 8.2A1.2 1.2 0 0 1 7.4 5.8Z"],
+  "🏊": ["游泳", "M14.9 8.8A2.7 2.7 0 0 1 20.3 8.8A2.7 2.7 0 0 1 14.9 8.8ZM3.81 11.21L9.41 8.01A1.6 1.6 0 0 1 10.99 10.79L5.39 13.99A1.6 1.6 0 0 1 3.81 11.21ZM7.89 3.33L11.89 4.13A1.5 1.5 0 0 1 11.31 7.07L7.31 6.27A1.5 1.5 0 0 1 7.89 3.33ZM13 5.06L15.6 11.86A1.5 1.5 0 0 1 12.8 12.94L10.2 6.14A1.5 1.5 0 0 1 13 5.06ZM2.2 16.62A4.3 4.3 0 0 1 8.6 16.62A1.2 1.2 0 0 1 6.81 18.23A1.9 1.9 0 0 0 3.99 18.23A1.2 1.2 0 0 1 2.2 16.62ZM13.15 18.23A4.3 4.3 0 0 1 6.75 18.23A1.2 1.2 0 0 1 8.54 16.62A1.9 1.9 0 0 0 11.36 16.62A1.2 1.2 0 0 1 13.15 18.23ZM11.3 16.62A4.3 4.3 0 0 1 17.7 16.62A1.2 1.2 0 0 1 15.91 18.23A1.9 1.9 0 0 0 13.09 18.23A1.2 1.2 0 0 1 11.3 16.62ZM22.25 18.23A4.3 4.3 0 0 1 15.85 18.23A1.2 1.2 0 0 1 17.64 16.62A1.9 1.9 0 0 0 20.46 16.62A1.2 1.2 0 0 1 22.25 18.23Z"],
+  "🤸": ["伸展", "M5.62 3.37L10.92 9.67A1.6 1.6 0 0 1 8.48 11.73L3.18 5.43A1.6 1.6 0 0 1 5.62 3.37ZM20.82 5.43L15.52 11.73A1.6 1.6 0 0 1 13.08 9.67L18.38 3.37A1.6 1.6 0 0 1 20.82 5.43ZM8.54 10.44A1.2 1.2 0 0 1 9.74 9.3L14.26 9.3A1.2 1.2 0 0 1 15.46 10.44L15.64 13.94A1.2 1.2 0 0 1 14.44 15.2L9.56 15.2A1.2 1.2 0 0 1 8.36 13.94ZM11.39 15.17L9.09 21.17A1.6 1.6 0 0 1 6.11 20.03L8.41 14.03A1.6 1.6 0 0 1 11.39 15.17ZM15.59 14.03L17.89 20.03A1.6 1.6 0 0 1 14.91 21.17L12.61 15.17A1.6 1.6 0 0 1 15.59 14.03ZM9.3 4.8A2.7 2.7 0 0 1 14.7 4.8A2.7 2.7 0 0 1 9.3 4.8Z"],
+  "💪": ["運動", "M5 6.7A1.7 1.7 0 0 1 6.7 5L7.5 5A1.7 1.7 0 0 1 9.2 6.7L9.2 17.3A1.7 1.7 0 0 1 7.5 19L6.7 19A1.7 1.7 0 0 1 5 17.3ZM14.8 6.7A1.7 1.7 0 0 1 16.5 5L17.3 5A1.7 1.7 0 0 1 19 6.7L19 17.3A1.7 1.7 0 0 1 17.3 19L16.5 19A1.7 1.7 0 0 1 14.8 17.3ZM9 10.5L15 10.5A1.5 1.5 0 0 1 15 13.5L9 13.5A1.5 1.5 0 0 1 9 10.5ZM1.6 9.68A1.08 1.08 0 0 1 2.68 8.6L2.72 8.6A1.08 1.08 0 0 1 3.8 9.68L3.8 14.32A1.08 1.08 0 0 1 2.72 15.4L2.68 15.4A1.08 1.08 0 0 1 1.6 14.32ZM20.2 9.68A1.08 1.08 0 0 1 21.28 8.6L21.32 8.6A1.08 1.08 0 0 1 22.4 9.68L22.4 14.32A1.08 1.08 0 0 1 21.32 15.4L21.28 15.4A1.08 1.08 0 0 1 20.2 14.32Z"],
+  "💧": ["喝水", "M12 2.4C15.8 6.4 19 9.9 19 14A7 7 0 0 1 5 14C5 9.9 8.2 6.4 12 2.4ZM11.6 18.58A.9 .9 0 0 0 11.76 16.79A2.8 2.8 0 0 1 9.21 14.24A.9 .9 0 0 0 7.42 14.4A4.6 4.6 0 0 0 11.6 18.58Z"],
+  "🍳": ["煮飯", "M4.4 11.4L19.6 11.4L19.6 17.2A3.6 3.6 0 0 1 16 20.8L8 20.8A3.6 3.6 0 0 1 4.4 17.2ZM2.6 12.2L5 12.2A1.2 1.2 0 0 1 5 14.6L2.6 14.6A1.2 1.2 0 0 1 2.6 12.2ZM19 12.2L21.4 12.2A1.2 1.2 0 0 1 21.4 14.6L19 14.6A1.2 1.2 0 0 1 19 12.2ZM5.4 9.9A6.8 5 0 0 1 18.6 9.9ZM13.3 3.8L13.3 5.6A1.3 1.3 0 0 1 10.7 5.6L10.7 3.8A1.3 1.3 0 0 1 13.3 3.8ZM9 14.8A.8 .8 0 0 0 7.4 14.8L7.4 16.8A.8 .8 0 0 0 9 16.8L9 14.8Z"],
+  "🥗": ["蔬菜", "M2.6 13L21.4 13A.8 .8 0 0 1 22.2 13.8C21.8 17.4 19.6 19.6 17 20.4L17 20.6A1.2 1.2 0 0 1 15.8 21.8L8.2 21.8A1.2 1.2 0 0 1 7 20.6L7 20.4C4.4 19.6 2.2 17.4 1.8 13.8A.8 .8 0 0 1 2.6 13ZM3.6 11.2C3.2 8.2 5.4 6 8 6.6C9 3.2 14 2.6 15.2 6.4C18.2 5.4 20.8 7.8 20.4 11.2ZM8.51 9.97A.75 .75 0 0 0 9.49 8.83L8.09 7.63A.75 .75 0 0 0 7.11 8.77L8.51 9.97ZM13.65 9.4A.75 .75 0 0 0 15.15 9.4L15.15 7.6A.75 .75 0 0 0 13.65 7.6L13.65 9.4Z"],
+  "🍎": ["水果", "M12 7.8C13.4 6.9 14.9 6.4 16.3 6.5C19.3 6.8 21 9.6 20.8 12.9C20.5 17.4 17.7 21.6 15 21.6C13.8 21.6 13.1 21 12 21C10.9 21 10.2 21.6 9 21.6C6.3 21.6 3.5 17.4 3.2 12.9C3 9.6 4.7 6.8 7.7 6.5C9.1 6.4 10.6 6.9 12 7.8ZM12.3 5.8C12.1 3.5 13.7 1.9 16.4 1.9C16.5 4.4 14.9 5.9 12.3 5.8ZM5.17 13.78A.9 .9 0 0 0 6.94 13.47A2.7 2.7 0 0 1 8.25 10.66A.9 .9 0 0 0 7.35 9.1A4.5 4.5 0 0 0 5.17 13.78Z"],
+  "💊": ["吃藥", "M9.35 8L12.21 5.14A4.7 4.7 0 0 1 18.86 11.79L16 14.65ZM14.65 16L11.79 18.86A4.7 4.7 0 0 1 5.14 12.21L8 9.35ZM13.38 6.87A.85 .85 0 0 0 14.58 8.08L15.85 6.8A.85 .85 0 0 0 14.65 5.6L13.38 6.87Z"],
+  "😴": ["睡覺", "M4.4 5.4L4.4 19.4A1.4 1.4 0 0 1 1.6 19.4L1.6 5.4A1.4 1.4 0 0 1 4.4 5.4ZM3 15.2L21 15.2A1.4 1.4 0 0 1 21 18L3 18A1.4 1.4 0 0 1 3 15.2ZM22.4 16.6L22.4 19.4A1.4 1.4 0 0 1 19.6 19.4L19.6 16.6A1.4 1.4 0 0 1 22.4 16.6ZM5 10.9A2.5 2.5 0 0 1 10 10.9A2.5 2.5 0 0 1 5 10.9ZM11.2 9.4A1.2 1.2 0 0 1 12.4 8.2L17.17 8.2A3.6 3.6 0 0 1 19.64 9.19L21.93 11.36A1.5 1.5 0 0 1 22.4 12.45L22.4 13.2A.6 .6 0 0 1 21.8 13.8L12 13.8A.8 .8 0 0 1 11.2 13Z"],
+  "🌙": ["晚上", "M10.2 3.2C10.9 2.9 11.5 3.6 11.2 4.3C9.2 9.4 13.6 14.9 19.6 13.8C20.4 13.7 20.9 14.4 20.6 15.1C19.2 18.6 15.9 21.2 12 21.2A9.09 9.09 0 0 1 10.2 3.2ZM15.6 6.6A1.6 1.6 0 0 1 18.8 6.6A1.6 1.6 0 0 1 15.6 6.6Z"],
+  "☀️": ["白天", "M7.2 12A4.8 4.8 0 0 1 16.8 12A4.8 4.8 0 0 1 7.2 12ZM20.3 10.75L21.6 10.75A1.25 1.25 0 0 1 21.6 13.25L20.3 13.25A1.25 1.25 0 0 1 20.3 10.75ZM18.75 16.99L19.67 17.9A1.25 1.25 0 0 1 17.9 19.67L16.99 18.75A1.25 1.25 0 0 1 18.75 16.99ZM13.25 20.3L13.25 21.6A1.25 1.25 0 0 1 10.75 21.6L10.75 20.3A1.25 1.25 0 0 1 13.25 20.3ZM7.01 18.75L6.1 19.67A1.25 1.25 0 0 1 4.33 17.9L5.25 16.99A1.25 1.25 0 0 1 7.01 18.75ZM3.7 13.25L2.4 13.25A1.25 1.25 0 0 1 2.4 10.75L3.7 10.75A1.25 1.25 0 0 1 3.7 13.25ZM5.25 7.01L4.33 6.1A1.25 1.25 0 0 1 6.1 4.33L7.01 5.25A1.25 1.25 0 0 1 5.25 7.01ZM10.75 3.7L10.75 2.4A1.25 1.25 0 0 1 13.25 2.4L13.25 3.7A1.25 1.25 0 0 1 10.75 3.7ZM16.99 5.25L17.9 4.33A1.25 1.25 0 0 1 19.67 6.1L18.75 7.01A1.25 1.25 0 0 1 16.99 5.25Z"],
+  "🧘": ["冥想", "M9.2 4.6A2.8 2.8 0 0 1 14.8 4.6A2.8 2.8 0 0 1 9.2 4.6ZM9.13 10.13A1.6 1.6 0 0 1 10.73 8.6L13.27 8.6A1.6 1.6 0 0 1 14.87 10.13L15.12 15.53A1.6 1.6 0 0 1 13.52 17.2L10.48 17.2A1.6 1.6 0 0 1 8.88 15.53ZM10.8 10.83L6.8 15.63A1.3 1.3 0 0 1 4.8 13.97L8.8 9.17A1.3 1.3 0 0 1 10.8 10.83ZM15.2 9.17L19.2 13.97A1.3 1.3 0 0 1 17.2 15.63L13.2 10.83A1.3 1.3 0 0 1 15.2 9.17ZM8.64 16.35A2 2 0 0 1 9.39 16.2L14.61 16.2A2 2 0 0 1 15.36 16.35L20.22 18.32A1.3 1.3 0 0 1 20.94 19.99L20.75 20.5A1.4 1.4 0 0 1 19.44 21.4L4.56 21.4A1.4 1.4 0 0 1 3.25 20.5L3.06 19.99A1.3 1.3 0 0 1 3.78 18.32Z"],
+  "📖": ["閱讀", "M11 20C9.2 18.7 6.7 18.2 4 18.2A1.6 1.6 0 0 1 2.4 16.6L2.4 6.1A1.6 1.6 0 0 1 4 4.5C6.7 4.5 9.2 5.1 11 6.4ZM13 6.4C14.8 5.1 17.3 4.5 20 4.5A1.6 1.6 0 0 1 21.6 6.1L21.6 16.6A1.6 1.6 0 0 1 20 18.2C17.3 18.2 14.8 18.7 13 20ZM5.58 8.22A.8 .8 0 0 0 5.22 9.78L8.22 10.48A.8 .8 0 0 0 8.58 8.92L5.58 8.22ZM5.58 12.02A.8 .8 0 0 0 5.22 13.58L8.22 14.28A.8 .8 0 0 0 8.58 12.72L5.58 12.02Z"],
+  "🧠": ["動腦", "M11.1 18.2A2.4 2.4 0 0 1 7.8 20.2A3.3 3.3 0 0 1 4 16.2A3.6 3.6 0 0 1 3.2 10.4A3.3 3.3 0 0 1 5.7 5.4A2.9 2.9 0 0 1 11.1 5.6ZM12.9 5.6A2.9 2.9 0 0 1 18.3 5.4A3.3 3.3 0 0 1 20.8 10.4A3.6 3.6 0 0 1 20 16.2A3.3 3.3 0 0 1 16.2 20.2A2.4 2.4 0 0 1 12.9 18.2ZM9.08 10.03A.75 .75 0 0 0 7.67 10.54A1.35 1.35 0 0 1 6.28 12.34A.75 .75 0 0 0 6.15 13.84A2.85 2.85 0 0 0 9.08 10.03ZM14.92 14.57A.75 .75 0 0 0 16.33 14.06A1.35 1.35 0 0 1 17.72 12.26A.75 .75 0 0 0 17.85 10.76A2.85 2.85 0 0 0 14.92 14.57Z"],
+  "📚": ["念書", "M2.6 4.8A1.4 1.4 0 0 1 4 3.4L6.2 3.4A1.4 1.4 0 0 1 7.6 4.8L7.6 19.4A1.4 1.4 0 0 1 6.2 20.8L4 20.8A1.4 1.4 0 0 1 2.6 19.4ZM8.9 4.8A1.4 1.4 0 0 1 10.3 3.4L12.5 3.4A1.4 1.4 0 0 1 13.9 4.8L13.9 19.4A1.4 1.4 0 0 1 12.5 20.8L10.3 20.8A1.4 1.4 0 0 1 8.9 19.4ZM14.93 6.84A1.3 1.3 0 0 1 15.83 5.25L17.23 4.86A1.3 1.3 0 0 1 18.84 5.78L22.07 18.06A1.3 1.3 0 0 1 21.17 19.65L19.77 20.04A1.3 1.3 0 0 1 18.16 19.12ZM4.5 6.65A.75 .75 0 0 0 4.5 8.15L5.7 8.15A.75 .75 0 0 0 5.7 6.65L4.5 6.65ZM10.8 6.65A.75 .75 0 0 0 10.8 8.15L12 8.15A.75 .75 0 0 0 12 6.65L10.8 6.65ZM10.8 16.05A.75 .75 0 0 0 10.8 17.55L12 17.55A.75 .75 0 0 0 12 16.05L10.8 16.05ZM4.5 16.05A.75 .75 0 0 0 4.5 17.55L5.7 17.55A.75 .75 0 0 0 5.7 16.05L4.5 16.05Z"],
+  "💻": ["寫程式", "M3.4 6.2A2.2 2.2 0 0 1 5.6 4L18.4 4A2.2 2.2 0 0 1 20.6 6.2L20.6 13.8A2.2 2.2 0 0 1 18.4 16L5.6 16A2.2 2.2 0 0 1 3.4 13.8ZM2.8 17.8L21.2 17.8A1.4 1.4 0 0 1 21.2 20.6L2.8 20.6A1.4 1.4 0 0 1 2.8 17.8ZM7.5 9.71A.4 .4 0 0 0 7.5 10.29L10.12 12.83A.4 .4 0 0 0 10.68 12.82L11.02 12.48A.4 .4 0 0 0 11.02 11.92L9.38 10.28A.4 .4 0 0 1 9.38 9.72L11.02 8.08A.4 .4 0 0 0 11.02 7.52L10.68 7.18A.4 .4 0 0 0 10.12 7.17ZM13.88 7.17A.4 .4 0 0 0 13.32 7.18L12.98 7.52A.4 .4 0 0 0 12.98 8.08L14.62 9.72A.4 .4 0 0 1 14.62 10.28L12.98 11.92A.4 .4 0 0 0 12.98 12.48L13.32 12.82A.4 .4 0 0 0 13.88 12.83L16.5 10.29A.4 .4 0 0 0 16.5 9.71Z"],
+  "🎧": ["聆聽", "M2.65 12.4A9.35 9.35 0 0 1 21.35 12.4A1.35 1.35 0 0 1 18.65 12.4A6.65 6.65 0 0 0 5.35 12.4A1.35 1.35 0 0 1 2.65 12.4ZM2.65 12.4L6.7 12.4A1.3 1.3 0 0 1 8 13.7L8 18.8A2 2 0 0 1 6 20.8L5.05 20.8A2.4 2.4 0 0 1 2.65 18.4ZM16 13.7A1.3 1.3 0 0 1 17.3 12.4L21.35 12.4L21.35 18.4A2.4 2.4 0 0 1 18.95 20.8L18 20.8A2 2 0 0 1 16 18.8Z"],
+  "🧹": ["打掃", "M13.4 2.9L13.4 10.6A1.4 1.4 0 0 1 10.6 10.6L10.6 2.9A1.4 1.4 0 0 1 13.4 2.9ZM8.6 11.2L15.4 11.2A2.6 2.6 0 0 1 18 13.8L18 14.2L6 14.2L6 13.8A2.6 2.6 0 0 1 8.6 11.2ZM5.8 15.8L18.2 15.8L19.4 20.6A1.2 1.2 0 0 1 18.2 22L15 22L15 18.8A.8 .8 0 0 0 13.4 18.8L13.4 22L10.6 22L10.6 18.8A.8 .8 0 0 0 9 18.8L9 22L5.8 22A1.2 1.2 0 0 1 4.6 20.6Z"],
+  "💰": ["記帳", "M2.4 9.8A2.8 2.8 0 0 1 5.2 7L18.8 7A2.8 2.8 0 0 1 21.6 9.8L21.6 18A2.8 2.8 0 0 1 18.8 20.8L5.2 20.8A2.8 2.8 0 0 1 2.4 18ZM6.2 3.1L17.8 3.1A1.3 1.3 0 0 1 17.8 5.7L6.2 5.7A1.3 1.3 0 0 1 6.2 3.1ZM14.9 13.9A1.9 1.9 0 0 0 18.7 13.9A1.9 1.9 0 0 0 14.9 13.9Z"],
+  "🌱": ["植物", "M11.3 14.6C5.6 14.7 2.6 11.6 2.6 6.6C8.2 6.3 11.4 9.4 11.3 14.6ZM12.7 12.4C12.5 6.8 15.6 3.4 21.4 3.4C21.7 8.9 18.4 12.6 12.7 12.4ZM13.3 13.6L13.3 19.6A1.3 1.3 0 0 1 10.7 19.6L10.7 13.6A1.3 1.3 0 0 1 13.3 13.6ZM6.6 19L17.4 19A1.4 1.4 0 0 1 17.4 21.8L6.6 21.8A1.4 1.4 0 0 1 6.6 19Z"],
+  "📋": ["計畫", "M4 7A2.8 2.8 0 0 1 6.8 4.2L17.2 4.2A2.8 2.8 0 0 1 20 7L20 18.8A2.8 2.8 0 0 1 17.2 21.6L6.8 21.6A2.8 2.8 0 0 1 4 18.8ZM10.2 2L13.8 2A1.6 1.6 0 0 1 13.8 5.2L10.2 5.2A1.6 1.6 0 0 1 10.2 2ZM6.9 9.6A1.1 1.1 0 0 0 9.1 9.6A1.1 1.1 0 0 0 6.9 9.6ZM11.4 8.8A.8 .8 0 0 0 11.4 10.4L15.8 10.4A.8 .8 0 0 0 15.8 8.8L11.4 8.8ZM6.9 13.2A1.1 1.1 0 0 0 9.1 13.2A1.1 1.1 0 0 0 6.9 13.2ZM11.4 12.4A.8 .8 0 0 0 11.4 14L15.8 14A.8 .8 0 0 0 15.8 12.4L11.4 12.4ZM6.9 16.8A1.1 1.1 0 0 0 9.1 16.8A1.1 1.1 0 0 0 6.9 16.8ZM11.4 16A.8 .8 0 0 0 11.4 17.6L15.8 17.6A.8 .8 0 0 0 15.8 16L11.4 16Z"],
+  "✍️": ["寫日記", "M11.9 7.4L16.6 12.1L9 19.7L4.4 20.8A1 1 0 0 1 3.2 19.6L4.3 15ZM13.2 6.1L15.6 3.7A2.6 2.6 0 0 1 19.3 3.7L20.3 4.7A2.6 2.6 0 0 1 20.3 8.4L17.9 10.8ZM14.6 19.1L20.2 19.1A1.3 1.3 0 0 1 20.2 21.7L14.6 21.7A1.3 1.3 0 0 1 14.6 19.1Z"],
+  "🙏": ["感謝", "M11.2 15.63A1 1 0 0 1 10.96 16.28L9.16 18.35A.8 .8 0 0 1 7.99 18.39L5.24 15.64A1 1 0 0 1 5.18 14.3L7.15 11.9A1.5 1.5 0 0 0 7.47 11.22L8.48 5.66A2 2 0 0 1 9.09 4.55L9.93 3.78A.76 .76 0 0 1 11.2 4.33ZM12.8 4.33A.76 .76 0 0 1 14.07 3.78L14.91 4.55A2 2 0 0 1 15.52 5.66L16.53 11.22A1.5 1.5 0 0 0 16.85 11.9L18.82 14.3A1 1 0 0 1 18.76 15.64L16.01 18.39A.8 .8 0 0 1 14.84 18.35L13.04 16.28A1 1 0 0 1 12.8 15.63ZM4.12 15.88L7.72 19.48A1.3 1.3 0 0 1 5.88 21.32L2.28 17.72A1.3 1.3 0 0 1 4.12 15.88ZM21.72 17.72L18.12 21.32A1.3 1.3 0 0 1 16.28 19.48L19.88 15.88A1.3 1.3 0 0 1 21.72 17.72Z"],
+  "🎨": ["畫畫", "M12 2.6C17.6 2.6 21.8 6.5 21.8 11.4C21.8 14.5 19.5 16.2 16.8 16.2L15 16.2C13.5 16.2 13 17.4 13.7 18.6C14.6 20.1 13.7 21.6 12 21.6C6.6 21.6 2.2 17.3 2.2 12.1C2.2 6.8 6.6 2.6 12 2.6ZM5.4 12.6A1.5 1.5 0 0 0 8.4 12.6A1.5 1.5 0 0 0 5.4 12.6ZM7.2 7.9A1.5 1.5 0 0 0 10.2 7.9A1.5 1.5 0 0 0 7.2 7.9ZM12 6.5A1.5 1.5 0 0 0 15 6.5A1.5 1.5 0 0 0 12 6.5ZM16.2 9.9A1.5 1.5 0 0 0 19.2 9.9A1.5 1.5 0 0 0 16.2 9.9Z"],
+  "🎸": ["音樂", "M2.4 15.8A5.8 5.8 0 0 1 14 15.8A5.8 5.8 0 0 1 2.4 15.8ZM8.1 11.6A4.3 4.3 0 0 1 16.7 11.6A4.3 4.3 0 0 1 8.1 11.6ZM11.61 10.41L18.21 3.81A1.4 1.4 0 0 1 20.19 5.79L13.59 12.39A1.4 1.4 0 0 1 11.61 10.41ZM19.06 2.34L21.66 4.94A1.5 1.5 0 0 1 19.54 7.06L16.94 4.46A1.5 1.5 0 0 1 19.06 2.34ZM5.8 16.3A1.9 1.9 0 0 0 9.6 16.3A1.9 1.9 0 0 0 5.8 16.3Z"],
+  "📷": ["拍照", "M2 9.8A2.8 2.8 0 0 1 4.8 7L19.2 7A2.8 2.8 0 0 1 22 9.8L22 17.6A2.8 2.8 0 0 1 19.2 20.4L4.8 20.4A2.8 2.8 0 0 1 2 17.6ZM8.24 4.66A1.4 1.4 0 0 1 9.53 3.8L14.47 3.8A1.4 1.4 0 0 1 15.76 4.66L16.59 6.66A1.4 1.4 0 0 1 15.3 8.6L8.7 8.6A1.4 1.4 0 0 1 7.41 6.66ZM8.1 14A3.9 3.9 0 0 0 15.9 14A3.9 3.9 0 0 0 8.1 14ZM10.1 14A1.9 1.9 0 0 1 13.9 14A1.9 1.9 0 0 1 10.1 14Z"],
+  "💬": ["聯絡", "M6 3.4L18 3.4A3.8 3.8 0 0 1 21.8 7.2L21.8 13.4A3.8 3.8 0 0 1 18 17.2L12.4 17.2L7.8 20.9A1 1 0 0 1 6.2 20.1L6.2 17.2L6 17.2A3.8 3.8 0 0 1 2.2 13.4L2.2 7.2A3.8 3.8 0 0 1 6 3.4ZM6.15 10.3A1.35 1.35 0 0 0 8.85 10.3A1.35 1.35 0 0 0 6.15 10.3ZM10.65 10.3A1.35 1.35 0 0 0 13.35 10.3A1.35 1.35 0 0 0 10.65 10.3ZM15.15 10.3A1.35 1.35 0 0 0 17.85 10.3A1.35 1.35 0 0 0 15.15 10.3Z"]
+};
+const HABIT_SYMBOLS = Object.keys(HABIT_ICONS);
 const HABIT_COLORS = [["purple", "紫色"], ["mint", "綠色"], ["blue", "藍色"], ["orange", "橘色"]];
 let calendarDate = new Date();
 calendarDate.setDate(1);
@@ -3130,6 +3169,10 @@ function shiftKey(key, days) {
 }
 function habitSymbol(habit) {
   return HABIT_SYMBOLS.includes(habit?.symbol) ? habit.symbol : "✦";
+}
+// 習慣的圖示（SVG）。不認得的代號，habitSymbol 會先換成 ✦，所以一定畫得出來
+function habitGlyph(habit) {
+  return `<svg class="habit-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="${HABIT_ICONS[habitSymbol(habit)][1]}"/></svg>`;
 }
 function habitColor(habit) {
   return HABIT_COLORS.some(([value]) => value === habit?.icon) ? habit.icon : "purple";
@@ -3371,17 +3414,17 @@ function renderDayPanel() {
     // 打卡圓圈和總覽、我的習慣一樣：點一下就完成（過去的日子是補打卡），已完成的點開看紀錄
     const name = escapeHtml(habit.name);
     let status;
-    if (done) status = `<button class="habit-check done" type="button" data-action="record" aria-label="${name}：已完成，查看紀錄">✓</button>`;
+    if (done) status = `<button class="habit-check done" type="button" data-action="record" aria-label="${name}：已完成，查看紀錄">${uiIcon("check")}</button>`;
     else if (skipped) status = '<span class="day-row-note">已跳過</span>';
     else if (key > today) status = '<span class="day-row-note">還沒到</span>';
-    else status = `<button class="habit-check" type="button" data-action="record" aria-label="${name}：${key === today ? "打卡" : "補打卡"}" title="${key === today ? "打卡" : "補打卡"}">✓</button>`;
+    else status = `<button class="habit-check" type="button" data-action="record" aria-label="${name}：${key === today ? "打卡" : "補打卡"}" title="${key === today ? "打卡" : "補打卡"}">${uiIcon("check")}</button>`;
     let secondary = "";
     if (skipped) secondary = '<button class="text-btn day-row-more" type="button" data-action="unskip">復原</button>';
     else if (!done && extraOnly) secondary = '<button class="text-btn day-row-more" type="button" data-action="remove-extra">取消加做</button>';
     else if (!done) secondary = '<button class="text-btn day-row-more" type="button" data-action="skip">跳過</button>';
     const state = done ? "done" : skipped ? "skipped" : key < today ? "missed" : key === today ? "today" : "upcoming";
     const sub = `${habitTimeText(habit, key)}${extraOnly ? " · 加做" : ""}`;
-    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${secondary}${status}</div></div>`;
+    return `<div class="day-row ${state}" data-habit-id="${escapeHtml(habit.id)}"><button class="day-row-open" type="button" data-action="open"><span class="habit-symbol small ${habitColor(habit)}">${habitGlyph(habit)}</span><span class="day-row-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(sub)}</span></span></button><div class="day-row-actions">${secondary}${status}</div></div>`;
   }).join("");
   dayPanel.innerHTML = `<div class="day-panel-head"><div><strong>${escapeHtml(formatDayTitle(key))}</strong><span>${summary}</span></div></div>`
     + (rows ? `<div class="day-rows">${rows}</div>` : '<p class="day-panel-empty">這天可以休息，或加做一個習慣。</p>')
@@ -3480,7 +3523,7 @@ function openExtraModal(key) {
   document.getElementById("schedule-date-title").textContent = formatDayTitle(key);
   const options = sortByTime(appData.habits.filter((habit) => !isHabitDueOn(habit, key) && !isHabitCompletedOn(habit, key)));
   document.getElementById("extra-habit-options").innerHTML = options.length
-    ? options.map((habit) => `<button class="extra-habit-option" type="button" data-habit-id="${escapeHtml(habit.id)}"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="extra-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")} · ${escapeHtml(habitTimeText(habit))}</span></span><span class="extra-habit-add" aria-hidden="true">＋</span></button>`).join("")
+    ? options.map((habit) => `<button class="extra-habit-option" type="button" data-habit-id="${escapeHtml(habit.id)}"><span class="habit-symbol small ${habitColor(habit)}">${habitGlyph(habit)}</span><span class="extra-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")} · ${escapeHtml(habitTimeText(habit))}</span></span><span class="extra-habit-add" aria-hidden="true">＋</span></button>`).join("")
     : '<p class="modal-help">這天所有習慣都已經安排好了。</p>';
   scheduleModal.classList.add("open");
 }
@@ -3510,7 +3553,7 @@ document.getElementById("calendar-today").addEventListener("click", () => {
 
 // 圖示與顏色選擇（新增、編輯習慣共用）
 function setupHabitPickers(symbolPicker, colorPicker) {
-  symbolPicker.innerHTML = HABIT_SYMBOLS.map((symbol) => `<button type="button" class="symbol-choice" role="radio" aria-checked="false" data-value="${symbol}" aria-label="圖示 ${symbol}">${symbol}</button>`).join("");
+  symbolPicker.innerHTML = HABIT_SYMBOLS.map((symbol) => `<button type="button" class="symbol-choice" role="radio" aria-checked="false" data-value="${symbol}" aria-label="圖示 ${HABIT_ICONS[symbol][0]}">${habitGlyph({ symbol })}</button>`).join("");
   colorPicker.innerHTML = HABIT_COLORS.map(([value, label]) => `<button type="button" class="color-swatch hc-${value}" role="radio" aria-checked="false" data-value="${value}" aria-label="${label}"></button>`).join("");
   const choose = (picker, value) => {
     picker.dataset.value = value;
@@ -3553,7 +3596,7 @@ const createPickers = setupHabitPickers(document.getElementById("habit-symbol-pi
 const habitStyleOptions = document.getElementById("habit-style-options");
 const habitStylePreview = document.getElementById("habit-style-preview");
 function updateHabitStylePreview() {
-  habitStylePreview.textContent = createPickers.symbol();
+  habitStylePreview.innerHTML = habitGlyph({ symbol: createPickers.symbol() });
   HABIT_COLORS.forEach(([color]) => habitStylePreview.classList.remove(color));
   habitStylePreview.classList.add(createPickers.color());
 }
@@ -3629,7 +3672,7 @@ function applyProfile() {
 function updateCheckinCount() {
   const total = appData.habits.reduce((sum, habit) => sum + (habit.logs || []).filter((log) => (log.status || "completed") === "completed").length, 0);
   setCount(document.getElementById("total-checkins").firstChild, total);
-  document.getElementById("total-checkins-foot").textContent = total ? `共 ${appData.habits.length} 個習慣在進行中` : "每一次完成都會留在你的紀錄裡";
+  document.getElementById("total-checkins-row").hidden = !total;
 }
 
 // 連續紀錄：某天只要完成至少一個習慣就算一天；今天還沒完成時，從昨天往回算
@@ -3665,9 +3708,8 @@ function updateStreaks() {
   profile.currentStreak = current;
   profile.bestStreak = best;
   setCount(document.getElementById("user-best-streak").firstChild, best);
-  const bestFoot = document.querySelector("#user-best-streak + .stat-foot");
-  if (bestFoot) bestFoot.lastChild.textContent = best ? ` 目前連續 ${current} 天` : " 開始你的第一個紀錄";
-  // 手機看不到側欄和「最佳連續紀錄」卡片，連續天數改放在問候語下面
+  document.getElementById("best-streak-row").hidden = !best;
+  // 手機看不到側欄和「最佳連續紀錄」，連續天數改放在問候語下面
   const streakChip = document.getElementById("streak-chip");
   if (streakChip) {
     streakChip.classList.toggle("cold", !current);
@@ -4184,7 +4226,7 @@ function renderHabitSearch() {
   }
   const matches = appData.habits.filter((habit) => String(habit.name).toLowerCase().includes(query)).slice(0, 8);
   habitSearchResults.innerHTML = matches.length
-    ? matches.map((habit) => `<button type="button" class="search-result" role="option" aria-selected="false" data-habit-id="${escapeHtml(habit.id)}"><span class="habit-symbol small ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><span class="search-result-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")} · ${escapeHtml(habitTimeText(habit))}</span></span></button>`).join("")
+    ? matches.map((habit) => `<button type="button" class="search-result" role="option" aria-selected="false" data-habit-id="${escapeHtml(habit.id)}"><span class="habit-symbol small ${habitColor(habit)}">${habitGlyph(habit)}</span><span class="search-result-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")} · ${escapeHtml(habitTimeText(habit))}</span></span></button>`).join("")
     : `<p class="search-empty">找不到「${escapeHtml(raw)}」，可以到「我的習慣」新增。</p>`;
   habitSearchActive = matches.length ? 0 : -1;
   markHabitSearchOption([...habitSearchResults.querySelectorAll(".search-result")]);
@@ -4228,7 +4270,7 @@ function createHabitItem(habit, key = currentDateKey()) {
   item.className = `habit-item habit-details-trigger ${status}`;
   item.dataset.habitId = habit.id;
   item.innerHTML = `<div class="habit-icon ${habitColor(habit)}"></div><div class="habit-main"><strong></strong><span></span></div><button class="habit-check" type="button"></button>`;
-  item.querySelector(".habit-icon").textContent = habitSymbol(habit);
+  item.querySelector(".habit-icon").innerHTML = habitGlyph(habit);
   item.querySelector("strong").textContent = habit.name;
   const timeText = isCustomHabit(habit) && !isHabitDueOn(habit, key) ? "隨時可做" : habitTimeText(habit, key);
   item.querySelector(".habit-main span").textContent = `${timeText} · ${habit.frequency || ""}`;
@@ -4254,7 +4296,7 @@ function createHabitCard(habit, mode) {
   card.dataset.habitId = habit.id;
   const symbol = document.createElement("span");
   symbol.className = `habit-symbol ${habitColor(habit)}`;
-  symbol.textContent = habitSymbol(habit);
+  symbol.innerHTML = habitGlyph(habit);
   const main = document.createElement("div");
   main.className = "habit-card-main";
   const name = document.createElement("strong");
@@ -4297,7 +4339,7 @@ function createHabitCard(habit, mode) {
     const check = document.createElement("button");
     check.type = "button";
     check.className = `habit-check${doneToday ? " done" : ""}`;
-    check.textContent = "✓";
+    check.innerHTML = uiIcon("check");
     check.setAttribute("aria-label", doneToday ? `${habit.name}：今天已完成，查看紀錄` : `${habit.name}：打卡`);
     check.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -4424,7 +4466,7 @@ function renderHabitDetails() {
   document.getElementById("habit-details-title").textContent = habit.name;
   const symbol = document.getElementById("habit-page-symbol");
   symbol.className = `habit-symbol large ${color}`;
-  symbol.textContent = habitSymbol(habit);
+  symbol.innerHTML = habitGlyph(habit);
   document.getElementById("habit-page-schedule").textContent = `${habit.frequency || "自訂頻率"} · ${habitTimeText(habit)}`;
   const doneToday = stats.done.has(currentDateKey());
   const checkToday = document.getElementById("habit-page-check");
@@ -4734,7 +4776,7 @@ function renderWeeklyProgress() {
     day.dataset.date = key;
     day.className = ["week-day", key === today ? "today" : "", upcoming ? "upcoming" : "", allDone ? "all-done" : "", done ? "" : "empty"].filter(Boolean).join(" ");
     day.querySelector(".week-day-name").textContent = weekdayNames[date.getDay()];
-    day.querySelector("b").textContent = allDone ? "✓" : date.getDate();
+    day.querySelector("b").innerHTML = allDone ? uiIcon("check") : date.getDate();
     day.querySelector("small").textContent = upcoming ? "" : due.length ? `${done}/${due.length}` : "–";
     day.querySelector(".value").style.strokeDashoffset = String(due.length ? 100 - (done / due.length) * 100 : 100);
     day.setAttribute("aria-label", `${formatDayTitle(key)}，${!due.length ? "這天沒有安排習慣" : upcoming ? `${due.length} 個習慣` : `已完成 ${done}/${due.length}`}`);
@@ -4764,14 +4806,13 @@ function updateWeeklyCompletionRate() {
   }
   const rate = due ? Math.round((done / due) * 100) : 0;
   setCount(document.getElementById("weekly-completion-rate").firstChild, rate);
-  const progress = document.getElementById("weekly-completion-progress");
-  progress.style.width = `${rate}%`;
-  progress.setAttribute("aria-valuenow", String(rate));
+  // 這週還沒打卡：不放大大的 0%，換成一句話
+  document.getElementById("week-sum").classList.toggle("no-rate", !done);
   document.getElementById("weekly-completion-foot").textContent = due ? `到目前完成 ${done}/${due} 次` : waiting ? "從今天的習慣開始" : "本週還沒有要做的習慣";
   updateWeeklyProgressNote({ due, done, waiting });
   renderWeeklyProgress();
 }
-// 「本週進度」下面那句話跟著實際進度換
+// 「這一週」的那句話跟著實際進度換；完成一半以上只看數字就好
 function updateWeeklyProgressNote({ due, done, waiting }) {
   const note = document.getElementById("weekly-progress-note");
   if (!note) return;
@@ -4784,6 +4825,7 @@ function updateWeeklyProgressNote({ due, done, waiting }) {
   else if (done > 0) text = "慢慢來，漏掉的點那一天就能補打卡。";
   else text = "這週還沒有完成紀錄，今天就開始吧。";
   note.textContent = text;
+  note.hidden = rate >= 0.5;
 }
 // 還沒有習慣的人先選第一個習慣。最前面 6 個（STARTER_FIRST）先出現，也是「新增習慣」視窗的建議；
 // 按「看更多習慣」才依分類顯示其他的。沒寫 days 就是每天，沒寫 start 就是整天
@@ -4792,7 +4834,7 @@ const STARTER_HABITS = [
   { name: "走路 15 分鐘", symbol: "🚶", icon: "mint" },
   { name: "多喝一杯水", symbol: "💧", icon: "blue" },
   { name: "閱讀 10 分鐘", symbol: "📖", icon: "orange" },
-  { name: "伸展 5 分鐘", symbol: "🧘", icon: "mint" },
+  { name: "伸展 5 分鐘", symbol: "🤸", icon: "mint" },
   { name: "寫一句日記", symbol: "✍️", icon: "orange" },
   { name: "整理桌面", symbol: "🧹", icon: "mint" },
   { group: "動一動", name: "運動 10 分鐘", symbol: "💪", icon: "orange" },
@@ -4805,11 +4847,11 @@ const STARTER_HABITS = [
   { group: "好好休息", name: "曬太陽 10 分鐘", symbol: "☀️", icon: "orange" },
   { group: "好好休息", name: "冥想 5 分鐘", symbol: "🧘", icon: "purple" },
   { group: "學一點", name: "背 5 個單字", symbol: "🧠", icon: "blue" },
-  { group: "學一點", name: "念書 25 分鐘", symbol: "✍️", icon: "blue" },
+  { group: "學一點", name: "念書 25 分鐘", symbol: "📚", icon: "blue" },
   { group: "學一點", name: "寫程式 15 分鐘", symbol: "💻", icon: "purple" },
   { group: "生活整理", name: "記今天的帳", symbol: "💰", icon: "orange" },
   { group: "生活整理", name: "幫植物澆水", symbol: "🌱", icon: "mint", days: [0, 3] },
-  { group: "生活整理", name: "寫明天三件事", symbol: "✍️", icon: "purple" },
+  { group: "生活整理", name: "寫明天三件事", symbol: "📋", icon: "purple" },
   { group: "創作和心情", name: "感謝一件事", symbol: "🙏", icon: "purple" },
   { group: "創作和心情", name: "畫一張小圖", symbol: "🎨", icon: "orange" },
   { group: "創作和心情", name: "練樂器 10 分鐘", symbol: "🎸", icon: "purple" }
@@ -4820,7 +4862,7 @@ const starterDays = (item) => [...item.days].sort((a, b) => (a || 7) - (b || 7))
 function starterItemHtml(item) {
   const index = STARTER_HABITS.indexOf(item);
   const note = item.days ? `週${starterDays(item)}` : item.start ? `${item.start}–${item.end}` : "";
-  return `<button class="starter-item" type="button" data-starter="${index}" aria-pressed="${starterState.picked.has(index)}"><span class="habit-icon ${item.icon}" aria-hidden="true">${item.symbol}</span><span>${escapeHtml(item.name)}${note ? `<small>${note}</small>` : ""}</span></button>`;
+  return `<button class="starter-item" type="button" data-starter="${index}" aria-pressed="${starterState.picked.has(index)}"><span class="habit-icon ${item.icon}" aria-hidden="true">${habitGlyph(item)}</span><span>${escapeHtml(item.name)}${note ? `<small>${note}</small>` : ""}</span></button>`;
 }
 function starterMoreHtml() {
   if (!starterState.expanded) return '<button class="secondary-btn starter-more" type="button" data-starter-more>看更多習慣</button>';
@@ -4891,7 +4933,7 @@ function syncHabitSuggestions() {
 function openCreateHabit() {
   const items = suggestedHabits();
   habitSuggestions.hidden = !items.length;
-  habitSuggestions.innerHTML = items.map((item) => `<button type="button" data-name="${escapeHtml(item.name)}" aria-pressed="false"><span aria-hidden="true">${item.symbol}</span><span>${escapeHtml(item.name)}</span></button>`).join("");
+  habitSuggestions.innerHTML = items.map((item) => `<button type="button" data-name="${escapeHtml(item.name)}" aria-pressed="false"><span aria-hidden="true">${habitGlyph(item)}</span><span>${escapeHtml(item.name)}</span></button>`).join("");
   habitSuggestions.scrollLeft = 0;
   syncHabitSuggestions();
   modal.classList.add("open");
@@ -4958,7 +5000,7 @@ function renderHabitViews() {
   todayCount.classList.toggle("all-done", allDone);
   // 今天全部完成：給一句鼓勵，順便帶去看朋友的進度
   if (allDone) {
-    todayList.insertAdjacentHTML("beforeend", `<div class="today-done"><span class="today-done-icon" aria-hidden="true">🎉</span><div><strong>今天的習慣都完成了</strong><span>明天再繼續，也去幫朋友加油吧。</span></div>${supabaseEnabled && supabaseUser ? '<button class="secondary-btn small-btn" type="button" data-today-community>看看動態</button>' : ""}</div>`);
+    todayList.insertAdjacentHTML("beforeend", `<div class="today-done"><span class="brand-mark" aria-hidden="true">${document.querySelector(".mobile-brand .brand-mark").innerHTML}</span><div><strong>今天的習慣都完成了</strong><span>明天再繼續，也去幫朋友加油。</span></div>${supabaseEnabled && supabaseUser ? '<button class="secondary-btn small-btn" type="button" data-today-community>看看動態</button>' : ""}</div>`);
   }
   renderHabitLibrary();
   updateWeeklyCompletionRate();
@@ -5200,10 +5242,12 @@ function holdInstallNudge(days) {
   safeSetItem(INSTALL_NUDGE_KEY, String(Math.max(Number(localStorage.getItem(INSTALL_NUDGE_KEY)) || 0, until)));
 }
 // 總覽的卡片按完收起來，鍵盤焦點會跟著不見：移到今日習慣清單。視窗開著、或焦點已經在別的地方，就不動
-function focusHabitList() {
+function focusLost() {
   const focused = document.activeElement;
-  const lost = !focused || focused === document.body || !focused.getClientRects().length;
-  if (!lost || currentViewId !== "overview" || document.querySelector(".modal-backdrop.open")) return;
+  return !focused || focused === document.body || !focused.getClientRects().length;
+}
+function focusHabitList() {
+  if (!focusLost() || currentViewId !== "overview" || document.querySelector(".modal-backdrop.open")) return;
   document.querySelector("#overview .habit-list").focus({ preventScroll: true });
 }
 function selectInstallTab(platform) {
@@ -5625,6 +5669,8 @@ function pushKeyBytes(text) {
 let pushSetup = null;
 let pushStopping = null;
 const PUSH_SETUP_TIMEOUT = 20 * 1000;
+// 這台裝置的推播登記在誰名下（帳號編號）。沒登出就換人登入時才分得出來
+const PUSH_OWNER_KEY = "habitly-push-owner";
 function setupReminderPush() {
   if (!pushSetup) {
     pushSetup = registerPushDevice().finally(() => {
@@ -5638,6 +5684,8 @@ function setupReminderPush() {
 async function registerPushDevice() {
   if (!supabaseUser || !anyNotificationOn() || !reminderPushSupported() || Notification.permission !== "granted") {
     reminderPushActive = false;
+    // 換了一個人登入、而且三種通知都關著，不會重新登記：取消前一個人留下的，才不會收到他的通知
+    if (supabaseUser && !anyNotificationOn() && localStorage.getItem(PUSH_OWNER_KEY) !== supabaseUser.id) await stopReminderPush();
     return;
   }
   try {
@@ -5649,6 +5697,7 @@ async function registerPushDevice() {
   }
 }
 async function subscribePushDevice() {
+  const owner = supabaseUser.id;
   // 剛登出時的取消訂閱還沒做完：先等它，才不會把新的訂閱一起取消
   await pushStopping;
   const registration = await navigator.serviceWorker.register("sw.js");
@@ -5667,6 +5716,7 @@ async function subscribePushDevice() {
     sub_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Taipei"
   });
   if (error) throw new Error(error.message);
+  safeSetItem(PUSH_OWNER_KEY, owner);
 }
 // 登出或登入過期時取消這台裝置的推播，下一個登入的人不會收到前一位的通知
 function stopReminderPush() {
@@ -5677,6 +5727,7 @@ function stopReminderPush() {
       const registration = await navigator.serviceWorker.getRegistration();
       const subscription = await registration?.pushManager?.getSubscription();
       if (subscription) await subscription.unsubscribe();
+      localStorage.removeItem(PUSH_OWNER_KEY);
     } catch (error) {
       console.warn("無法取消推播：", error?.message || error);
     }
@@ -5869,6 +5920,8 @@ document.getElementById("push-status-action").addEventListener("click", async (e
   setBusy(button, true);
   const result = await turnOnThisDevice();
   setBusy(button, false);
+  // 等待時按鈕不能按，焦點會不見：放回按鈕；被封鎖時沒有按鈕，放在那一列的說明
+  if (focusLost() && settingsModal.classList.contains("open")) (button.hidden ? document.getElementById("push-status-text") : button).focus({ preventScroll: true });
   if (result === "failed") showToast(PUSH_FAILED_TEXT, "error");
 });
 
@@ -5955,6 +6008,8 @@ document.getElementById("reminder-nudge-on").addEventListener("click", async (ev
   }
   updateInstallNudge();
   if (result !== "failed") focusHabitList();
+  // 沒開成功，卡片還在：焦點放回按鈕，可以直接再按一次
+  else if (focusLost() && !document.querySelector(".modal-backdrop.open")) button.focus({ preventScroll: true });
 });
 
 // ── 測試通知：由伺服器送到這台裝置，通常一分鐘內會到；60 秒後問有沒有收到，沒收到就列出檢查項目 ──
@@ -6498,7 +6553,7 @@ function inviteSummaryHtml(data, { showInviter = true } = {}) {
     ? `<div class="invite-from"><span class="avatar ${safeAvatarColor(inviter.color)}">${avatarFace(inviter, inviterName)}</span><span><strong>${escapeHtml(inviterName)}</strong> 邀請你一起養成</span></div>`
     : '<div class="invite-from"><span>朋友邀請你一起養成</span></div>';
   const schedule = habitScheduleText(template);
-  return `${from}<div class="group-summary invite-habit"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(habitSymbol(template))}</span><div><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${escapeHtml([schedule, `${Number(data.member_count) || 1} 人一起養成`].filter(Boolean).join(" · "))}</span></div></div>`;
+  return `${from}<div class="group-summary invite-habit"><span class="habit-icon ${safeHabitIcon(template.icon)}">${habitGlyph(template)}</span><div><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${escapeHtml([schedule, `${Number(data.member_count) || 1} 人一起養成`].filter(Boolean).join(" · "))}</span></div></div>`;
 }
 // 還沒登入：在登入／註冊畫面上方說明是誰邀請一起做什麼
 async function renderInviteBanner(invite) {
@@ -6674,7 +6729,7 @@ function focusInviteModal() {
   inviteModal.querySelector(".modal").focus({ preventScroll: true });
 }
 function ownHabitSummaryHtml(habit) {
-  return `<div class="group-summary"><span class="habit-icon ${habitColor(habit)}">${escapeHtml(habitSymbol(habit))}</span><div><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habitScheduleText(habit) || "共同習慣")}</span></div></div>`;
+  return `<div class="group-summary"><span class="habit-icon ${habitColor(habit)}">${habitGlyph(habit)}</span><div><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habitScheduleText(habit) || "共同習慣")}</span></div></div>`;
 }
 function inviteConfirmText() {
   return settings.private
@@ -7006,7 +7061,7 @@ function renderUserProfile() {
       : joined
         ? `<button class="join-habit joined" type="button" data-user-group="${escapeHtml(group.id)}">✓ 已加入</button>`
         : `<button class="join-habit" type="button" data-user-join="${escapeHtml(group.id)}">＋ 一起養成</button>`;
-    return `<div class="user-group"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(habitSymbol(template))}</span><div class="group-member-main"><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${progressText} · ${Number(group.member_count) || 1} 人一起養成</span></div>${action}</div>`;
+    return `<div class="user-group"><span class="habit-icon ${safeHabitIcon(template.icon)}">${habitGlyph(template)}</span><div class="group-member-main"><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${progressText} · ${Number(group.member_count) || 1} 人一起養成</span></div>${action}</div>`;
   }, "共同習慣").join("");
   const posts = renderEach(data.posts, profilePostHtml, "貼文").join("");
   const emptyGroups = isMe ? "你還沒有共同習慣。在習慣詳情按「邀請朋友」就能建立。" : "還沒有共同習慣。";
@@ -7341,7 +7396,7 @@ function openPostModal(habitId = "") {
   const today = currentDateKey();
   const habits = [...appData.habits].sort((a, b) => Number(isHabitCompletedOn(b, today)) - Number(isHabitCompletedOn(a, today)));
   postHabitSelect.innerHTML = '<option value=""></option>' + habits.map((habit) => `<option value="${escapeHtml(habit.id)}"></option>`).join("");
-  postHabitChips.innerHTML = habits.map((habit) => `<button type="button" data-habit-id="${escapeHtml(habit.id)}" aria-pressed="false"><span aria-hidden="true">${escapeHtml(habitSymbol(habit))}</span><span>${escapeHtml(habit.name)}</span></button>`).join("");
+  postHabitChips.innerHTML = habits.map((habit) => `<button type="button" data-habit-id="${escapeHtml(habit.id)}" aria-pressed="false"><span aria-hidden="true">${habitGlyph(habit)}</span><span>${escapeHtml(habit.name)}</span></button>`).join("");
   postHabitChips.scrollLeft = 0;
   document.getElementById("post-habit-field").hidden = !habits.length;
   postHabitSelect.value = appData.habits.some((habit) => habit.id === keptHabit) ? keptHabit : "";
@@ -7529,9 +7584,9 @@ function safeAvatarColor(color) {
   return ["avatar-indigo", "avatar-coral", "avatar-green", "avatar-purple", "avatar-blue", "avatar-yellow"].includes(color) ? color : "avatar-indigo";
 }
 // 共同習慣的圖示：自己有連結的習慣就用自己的，否則用小組範本的
-function groupSymbol(group) {
+function groupGlyph(group) {
   const linked = group?.id ? appData.habits.find((habit) => habit.groupId === group.id) : null;
-  return habitSymbol(linked || group?.habit);
+  return habitGlyph(linked || group?.habit);
 }
 function safeHabitIcon(icon) {
   return ["mint", "blue", "orange", "purple"].includes(icon) ? icon : "purple";
@@ -7733,7 +7788,7 @@ function renderGroupSide() {
       const avatars = renderEach((group.members || []).filter((member) => !member.is_me).slice(0, 3),
         (member) => `<span class="avatar ${safeAvatarColor(member.color)}${member.done_today ? " done" : ""}">${avatarFace(member, member.name || member.handle || "?")}</span>`, "成員")
         .join("");
-      return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">${escapeHtml(groupSymbol(group))}</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
+      return `<button class="group-side-item" type="button" data-group-id="${escapeHtml(group.id)}"><span class="habit-icon ${safeHabitIcon(group.habit?.icon)}">${groupGlyph(group)}</span><span class="group-side-main"><strong>${escapeHtml(group.habit?.name || "共同習慣")}</strong><span>${Number(group.member_count) || 1} 人 · ${groupTodayText(group)}</span></span>${avatars ? `<span class="avatar-stack">${avatars}</span>` : ""}</button>`;
     }, "共同習慣").join("")}</div>`;
   }
   container.innerHTML = `<h2>我的共同習慣</h2>${body}`;
@@ -7808,7 +7863,7 @@ function renderGroupModal() {
   const total = Number(data.member_count) || 1;
   const timeText = template.timeType === "range" && template.startTime && template.endTime ? `${template.startTime} - ${template.endTime}` : template.time;
   const scheduleText = [template.frequency, timeText].filter(Boolean).join(" · ");
-  const summary = `<div class="group-summary"><span class="habit-icon ${safeHabitIcon(template.icon)}">${escapeHtml(groupSymbol(data))}</span><div><strong>${escapeHtml(scheduleText || "共同習慣")}</strong><span>${total} 人一起養成</span></div></div>`;
+  const summary = `<div class="group-summary"><span class="habit-icon ${safeHabitIcon(template.icon)}">${groupGlyph(data)}</span><div><strong>${escapeHtml(scheduleText || "共同習慣")}</strong><span>${total} 人一起養成</span></div></div>`;
   if (!data.is_member) {
     groupBody.innerHTML = `${summary}<p class="modal-help">你目前不在這個共同習慣裡，可以在動態的貼文上按「＋ 一起養成」加入。</p>`;
     return;
@@ -7925,6 +7980,11 @@ document.getElementById("open-habit-group").addEventListener("click", () => {
 function hasHabitNamed(name) {
   return appData.habits.some((habit) => habit.name.trim() === String(name || "").trim());
 }
+// 打卡自動產生的那一句（發文的人用中文或英文介面）。改過一個字就算自己寫的
+function isAutoPost(post, habit) {
+  const body = String(post.body || "").trim();
+  return Boolean(habit) && (body === `今天完成了「${habit.name}」！` || body === `Completed "${habit.name}" today!`);
+}
 function renderPostHtml(post) {
   const name = post.name || post.handle || "使用者";
   const color = avatarColors.includes(post.color) ? post.color : "avatar-indigo";
@@ -7943,12 +8003,15 @@ function renderPostHtml(post) {
     const groupCount = groupId && memberCount
       ? (inGroup ? `<button class="group-count open-group" type="button" data-group-id="${escapeHtml(groupId)}">${uiIcon("people")}<span>${countLabel} ›</span></button>` : `<span class="group-count">${uiIcon("people")}<span>${countLabel}</span></span>`)
       : "";
-    habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">${escapeHtml(habitSymbol(habit))}</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span>${groupCount}</div>${joinButton}</div>`;
+    habitCard = `<div class="post-habit"><div class="habit-icon ${["mint", "blue", "orange", "purple"].includes(habit.icon) ? habit.icon : "purple"}">${habitGlyph(habit)}</div><div class="post-habit-main"><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habit.frequency || "")}${habit.time ? ` · ${escapeHtml(habit.time)}` : ""}</span>${groupCount}</div>${joinButton}</div>`;
   }
+  // 自動貼文：那一句改接在名字後面，不是今天發的就不寫「今天」
+  const auto = isAutoPost(post, habit);
+  const didText = auto ? ` <span class="post-did">${dateKey(new Date(post.created_at)) === currentDateKey() ? "今天完成了" : "完成了"}</span>` : "";
   const imageUrl = postImageUrl(post.image_path);
   const image = imageUrl ? `<a class="post-image" href="${escapeHtml(imageUrl)}" target="_blank" rel="noopener"><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(name)} 分享的照片" loading="lazy" /></a>` : "";
   const commentsOpen = commentState.open.has(post.id);
-  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${avatarFace(post, name)}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}${habitCard}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span class="comment-icon" aria-hidden="true">${uiIcon("comment")}</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
+  return `<article class="post" data-post="${escapeHtml(post.id)}"><div class="post-head"><button class="avatar ${color} user-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}" aria-label="${escapeHtml(name)} 的個人頁">${avatarFace(post, name)}</button><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(post.handle || "")}">${escapeHtml(name)}</button>${post.is_mine ? "（你）" : ""}${didText}</strong><span>${post.handle ? `@${escapeHtml(post.handle)} · ` : ""}${formatRelativeTime(post.created_at)}${post.edited_at ? " · 已編輯" : ""}</span></div>${menu}</div>${habitCard}${isEditing("post", post.id) ? editFormHtml("post", post.id, post.id) : post.body && !auto ? `<p>${escapeHtml(post.body)}</p>` : ""}${image}<div class="post-actions"><button class="like-btn${post.liked ? " liked" : ""}" data-post-id="${escapeHtml(post.id)}" aria-pressed="${Boolean(post.liked)}">${likeButtonInner(post)}</button><button class="comment-toggle${commentsOpen ? " open" : ""}" data-post-id="${escapeHtml(post.id)}" type="button" aria-expanded="${commentsOpen}"><span class="comment-icon" aria-hidden="true">${uiIcon("comment")}</span> <span class="comment-count">${Number(post.comment_count) || 0}</span><span class="sr-only"> 則留言</span></button></div>${commentsOpen ? renderCommentsHtml(post) : ""}</article>`;
 }
 // 愛心和數字之外，螢幕閱讀器另外念「個讚」（按過沒按過由 aria-pressed 表示）
 function likeButtonInner(post) {
