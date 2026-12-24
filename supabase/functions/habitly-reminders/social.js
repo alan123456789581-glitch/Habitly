@@ -4,6 +4,10 @@
 // 一次超過這麼多則就合併成一則，免得洗版
 export const MAX_SEPARATE = 3;
 
+// 每人每天（當地日期）最多推播幾則，幾台裝置都收到算一則。habitly_push_sent 用這些代號記，一則一個
+const DAILY_LIMIT = 5;
+export const SOCIAL_IDS = Array.from({ length: DAILY_LIMIT }, (_, index) => `@social-${index + 1}`);
+
 function groupKey(item) {
   // 同一篇貼文的讚、留言各自合併；其他的每個人一則
   if ((item.type === "like" || item.type === "comment") && item.post_id) return `${item.type}:${item.post_id}`;
