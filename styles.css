@@ -1237,7 +1237,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 @media(hover:hover){.share-choice:hover{background:var(--surface-2)}}
 .share-ask-foot{margin:14px 0 0;color:var(--muted);font-size:12px;line-height:1.5;text-wrap:pretty}
 /* 手機：詢問視窗開著時，提示訊息移到最上面，才不會蓋住選項 */
-@media(max-width:620px){html:has(#share-ask-modal.open) .toast-region{top:calc(12px + env(safe-area-inset-top));bottom:auto}}
+@media(max-width:620px){html:has(#share-ask-modal.open,#delete-account-modal.open) .toast-region{top:calc(12px + env(safe-area-inset-top));bottom:auto}}
 /* 寫心得：分享勾選下方的說明 */
 .share-toggle-hint{display:block;margin-top:4px;font-size:12px;font-weight:400;line-height:1.5;text-wrap:pretty}
 /* 小手機：兩格不用一樣高，下方說明才露得出來 */
@@ -1254,6 +1254,8 @@ html[lang="en"] .group-day-label{min-width:58px}
 .modal .time-select{display:inline-flex;margin:0}
 .time-select select,.modal .time-select select{display:block;width:auto;min-height:44px;margin:0;padding:0 30px 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-family:inherit;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;appearance:none;-webkit-appearance:none}
 .time-select::after{content:"";position:absolute;right:13px;top:50%;width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:translateY(-70%) rotate(45deg);pointer-events:none}
+/* iPhone 點到小於 16px 的選單會把整個畫面放大 */
+@media(max-width:620px){.time-select select,.modal .time-select select{font-size:16px}}
 /* 通知的卡片：沿用補 Email 卡片，說明完整顯示 */
 .reminder-nudge{flex-wrap:wrap}
 .reminder-nudge .email-nudge-text{flex:1 1 260px}
@@ -1291,6 +1293,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 /* 每日提醒打開後：提醒方式和下一列是同一組 */
 .setting-row:has(+.reminder-mode:not([hidden])){border-bottom:0;padding-bottom:4px}
 .settings-modal .reminder-mode{margin:8px 0 0}
+#setting-random-hint{margin:10px 0 0;padding-bottom:14px;border-bottom:1px solid var(--line);font-size:12px;line-height:1.5;text-wrap:pretty}
 /* 測試通知 */
 .push-test-modal h2:focus{outline:none}
 .push-test-note{margin:0 0 16px;color:var(--ink);font-size:14px;line-height:1.6;text-wrap:pretty}

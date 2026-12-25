@@ -1,12 +1,8 @@
 // 社群推播：把同一個人這一分鐘內的新通知整理成要送的推播
 // 文字和 App 裡的 notificationText 一致，那邊改了這裡也要跟著改
 
-// 一次超過這麼多則就合併成一則，免得洗版
+// 一次超過這麼多則就合併成一則（還是會送，只是不會連響好幾次）
 export const MAX_SEPARATE = 3;
-
-// 每人每天（當地日期）最多推播幾則，幾台裝置都收到算一則。habitly_push_sent 用這些代號記，一則一個
-const DAILY_LIMIT = 5;
-export const SOCIAL_IDS = Array.from({ length: DAILY_LIMIT }, (_, index) => `@social-${index + 1}`);
 
 function groupKey(item) {
   // 同一篇貼文的讚、留言各自合併；其他的每個人一則

@@ -1,13 +1,13 @@
 // 推播：資料庫排程（pg_cron）每分鐘呼叫一次，送到使用者訂閱過的裝置（網頁關著也收得到）
 //   • 習慣提醒：10 分鐘內要開始、還沒完成的習慣
-//   • 每日提醒：到了自己選的時間，或每天 1～3 次不定時，今天還有習慣沒做完（只寫數量）
+//   • 每日提醒：到了自己選的時間；或不定時，習慣過了時間還沒做就提醒，每個習慣一天最多兩次（只寫數量）
 //   • 測試通知：使用者在設定按「傳送測試通知」，確認這台裝置收得到
-//   • 社群通知：新的按讚、留言、追蹤、邀請、加入習慣（要在設定打開「社群通知」；每天有上限）
+//   • 社群通知：新的按讚、留言、追蹤、邀請、加入習慣（要在設定打開「社群通知」）
 // 只接受帶著排程暗號（x-habitly-cron，存在 habitly_push_keys，只有伺服器讀得到）的呼叫
 import postgres from "npm:postgres@3.4.5";
 import { generateVapidKeys, importVapidKeys, sendWebPush } from "./webpush.js";
-import { DAILY_ID, dailyReminder, isPushEndpoint, localNow, testPayload, upcomingReminders } from "./reminders.js";
-import { SOCIAL_IDS, socialPayloads } from "./social.js";
+import { INACTIVE_DAYS, dailyReminder, isPushEndpoint, localNow, mayRemindUnfinished, testPayload, unfinishedReminder, upcomingReminders } from "./reminders.js";
+import { socialPayloads } from "./social.js";
 
 // VAPID 規定要附上聯絡方式；用 App 的網址，不放個人信箱
 const SUBJECT = "https://alan123456789581-glitch.github.io/Habitly/";
@@ -42,9 +42,7 @@ const DAILY_TTL = 2 * 60 * 60;
 const TEST_TTL = 5 * 60;
 // 最多同時處理幾筆：很多人選同一個時間時不會排太久，也不會一次開太多連線
 const PARALLEL = 20;
-// 一個人每次執行最多送幾則習慣提醒，快開始的先送；其他的不登記，下一分鐘再送
-const MAX_REMINDERS_PER_RUN = 5;
-// 雲端函式最多跑 150 秒就會被強制結束。過了這個時間不再登記新的提醒，留給下一分鐘的排程，
+// 雲端函式最多跑 150 秒就會被強制結束。過了這個時間不再送新的，留給下一分鐘的排程，
 // 才不會登記了「送過了」卻來不及送
 const CLAIM_SECONDS = 50;
 
@@ -136,9 +134,9 @@ async function sendTests(vapid: Awaited<ReturnType<typeof importVapidKeys>>) {
 
 // 社群通知：先標記「處理過了」再送，排程重疊也不會重複；
 // 只看 15 分鐘內還沒讀過的，沒開社群通知或沒有訂閱裝置的只標記、不送。
-// 超過每天上限的也一樣：留在 App 裡，不補送。limited 是因此沒送的則數
-async function sendSocial(vapid: Awaited<ReturnType<typeof importVapidKeys>>, now: Date) {
-  const counts = { items: 0, sent: 0, removed: 0, failed: 0, skipped: 0, limited: 0 };
+// 時間到了還沒輪到的，把標記拿掉，下一分鐘再送。postponed 是這樣的則數
+async function sendSocial(vapid: Awaited<ReturnType<typeof importVapidKeys>>, stopAt: number) {
+  const counts = { items: 0, sent: 0, removed: 0, failed: 0, skipped: 0, postponed: 0 };
   const items = await sql`
     with claimed as (
       update public.habitly_notifications set pushed_at = now()
@@ -162,36 +160,44 @@ async function sendSocial(vapid: Awaited<ReturnType<typeof importVapidKeys>>, no
   counts.items = items.length;
   const byUser = new Map<string, typeof items[number][]>();
   for (const item of items) byUser.set(item.user_id, [...(byUser.get(item.user_id) || []), item]);
-  const subscriptions = await sql<(Subscription & { user_id: string; time_zone: string })[]>`
-    select endpoint, user_id, p256dh, auth, time_zone from public.habitly_push_subscriptions
-    where user_id in ${sql([...byUser.keys()])} order by updated_at desc, endpoint`;
+  const subscriptions = await sql<(Subscription & { user_id: string })[]>`
+    select endpoint, user_id, p256dh, auth from public.habitly_push_subscriptions
+    where user_id in ${sql([...byUser.keys()])}`;
+  const postponed: typeof items[number][] = [];
   await forEachSafely("社群推播", [...byUser], async ([userId, list]) => {
+    if (Date.now() > stopAt) {
+      postponed.push(...list);
+      return;
+    }
     const devices = subscriptions.filter((subscription) => subscription.user_id === userId);
-    if (!devices.length) return;
-    // 「一天」以最近打開過 App 的裝置所在時區為準，和提醒一樣
-    const payloads = socialPayloads(list, list[0].language);
-    const allowed = await claimSocial(userId, localNow(devices[0].time_zone, now).key, payloads.length);
-    counts.limited += payloads.length - allowed;
-    // 手機關機或沒網路時，推播服務最多保留一天。名額不夠時送最新的
-    for (const payload of payloads.slice(0, allowed)) await deliver(devices, payload, vapid, counts, 24 * 60 * 60);
+    // 手機關機或沒網路時，推播服務最多保留一天
+    for (const payload of socialPayloads(list, list[0].language)) await deliver(devices, payload, vapid, counts, 24 * 60 * 60);
   }, () => { counts.failed += 1; });
+  counts.postponed = postponed.length;
+  if (postponed.length) {
+    const ids = sql.json(postponed.map((item) => item.id));
+    await sql`update public.habitly_notifications set pushed_at = null
+      where id in (select value::uuid from jsonb_array_elements_text(${ids}::jsonb))`;
+    await sql`update public.habitly_follows set request_pushed_at = null
+      where id in (select value::uuid from jsonb_array_elements_text(${ids}::jsonb))`;
+  }
   return counts;
 }
 
 type Reminded = { user_id: string; devices: Subscription[]; time_zone: string; last_seen: Date; data: Record<string, unknown> };
 
 // 有訂閱裝置的人，加上判斷提醒需要的資料，一個人一列。
-// 打卡紀錄會越積越多，只拿今天前後各一天的日期和狀態（世界各地的「今天」都在這三天裡），
+// 打卡紀錄會越積越多，只拿這四天的日期和狀態（世界各地的「昨天」「今天」和深夜要看的「明天」都在裡面），
 // 備註、照片都不讀；打過卡沒有在這裡先算好。資料格式不對的一律當作空的，一個人壞掉不會讓整個查詢失敗
 function loadReminded(now: Date) {
-  const keys = [-1, 0, 1].map((offset) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10));
+  const keys = [-2, -1, 0, 1].map((offset) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10));
   return sql<Reminded[]>`
     select d.user_id, d.devices, d.time_zone, d.last_seen,
            jsonb_build_object(
              'settings', p.data->'settings',
              'schedule', (
                select jsonb_object_agg(k.key, p.data->'schedule'->k.key)
-               from unnest(array[${keys[0]}, ${keys[1]}, ${keys[2]}]::text[]) as k(key)
+               from unnest(array[${keys[0]}, ${keys[1]}, ${keys[2]}, ${keys[3]}]::text[]) as k(key)
                where jsonb_typeof(p.data->'schedule'->k.key) = 'array'
              ),
              'habits', (
@@ -237,118 +243,130 @@ async function lastSeen(users: Reminded[]) {
   return seen;
 }
 
-// 先登記「今天提醒過了」，搶到的才送，排程重疊也不會重複提醒。
-// 照 ids 的順序，最多登記 limit 個還沒提醒過的；回傳搶到的
-async function claim(userId: string, ids: string[], key: string, limit = 1) {
-  const claimed = await sql`
-    insert into public.habitly_push_sent (user_id, habit_id, local_date)
-    select ${userId}::uuid, wanted.id, ${key}::date
-    from jsonb_array_elements_text(${sql.json(ids)}::jsonb) with ordinality as wanted(id, position)
-    where not exists (
-      select 1 from public.habitly_push_sent sent
-      where sent.user_id = ${userId}::uuid and sent.habit_id = wanted.id and sent.local_date = ${key}::date
-    )
-    order by wanted.position
-    limit ${limit}
-    on conflict do nothing
-    returning habit_id`;
-  return new Set(claimed.map((row) => row.habit_id as string));
-}
+// 要登記的「送過了」。name 是習慣 id，或 @ 開頭的代號；time 是習慣開始的時間（HH:MM，沒有就是 null），key 是記在哪一天
+type Claim = { name: string; time: string | null; key: string };
 
-// 登記習慣提醒，記成「習慣@開始時間」，照順序最多登記 limit 個。
-// 回傳搶到的，值是「這個習慣那天是不是已經提醒過」（時間改過，這次是再提醒）
+// 先登記「送過了」，搶到的才送，排程重疊也不會重複。記成「name@time」，沒有 time 的只記 name。
+// 回傳搶到的（「代號 日期」），值是「這個習慣那天是不是已經提醒過」（時間改過，這次是再提醒）。
 // 同一天提醒過之後，時間改得更晚才會再提醒；同一個時間、改得更早（剛剛才提醒過）都不會。
-// 第 6 版以前只記習慣、沒有時間：11 分鐘內送過的就是這一次（開始前 10 分鐘內才會送），部署當下才不會重複
-async function claimReminders(userId: string, reminders: { habitId: string; start: string }[], key: string, limit: number) {
-  const wanted = reminders.map(({ habitId, start }) => ({ habitId, start }));
+// 第 6 版以前只記習慣、沒有時間：11 分鐘內送過的就是這一次（開始前 10 分鐘內才會送），換版當下才不會重複
+async function claimReminders(userId: string, claims: Claim[]) {
   const claimed = await sql`
     insert into public.habitly_push_sent (user_id, habit_id, local_date)
-    select ${userId}::uuid, wanted.item->>'habitId' || '@' || (wanted.item->>'start'), ${key}::date
-    from jsonb_array_elements(${sql.json(wanted)}::jsonb) with ordinality as wanted(item, position)
+    select ${userId}::uuid, wanted.name || coalesce('@' || wanted.time, ''), wanted.key
+    from jsonb_to_recordset(${sql.json(claims)}::jsonb) as wanted(name text, time text, key date)
     where not exists (
       select 1 from public.habitly_push_sent sent
-      where sent.user_id = ${userId}::uuid and sent.local_date = ${key}::date
+      where sent.user_id = ${userId}::uuid and sent.local_date = wanted.key
         and (
-          (sent.habit_id = wanted.item->>'habitId' || '@' || right(sent.habit_id, 5) and right(sent.habit_id, 5) >= wanted.item->>'start')
-          or (sent.habit_id = wanted.item->>'habitId' and sent.sent_at > now() - interval '11 minutes')
+          (sent.habit_id = wanted.name || '@' || right(sent.habit_id, 5) and right(sent.habit_id, 5) >= wanted.time)
+          or (sent.habit_id = wanted.name and sent.sent_at > now() - interval '11 minutes')
         )
     )
-    order by wanted.position
-    limit ${limit}
+    order by 2, 3
     on conflict do nothing
-    returning habit_id, exists (
+    returning habit_id, local_date::text as key, exists (
       select 1 from public.habitly_push_sent earlier
-      where earlier.user_id = ${userId}::uuid and earlier.local_date = ${key}::date
+      where earlier.user_id = ${userId}::uuid and earlier.local_date = habitly_push_sent.local_date
         and earlier.habit_id in (left(habitly_push_sent.habit_id, -6), left(habitly_push_sent.habit_id, -5) || right(earlier.habit_id, 5))
     ) as again`;
-  return new Map(claimed.map((row) => [row.habit_id as string, row.again as boolean]));
+  return new Map(claimed.map((row) => [`${row.habit_id} ${row.key}`, row.again as boolean]));
 }
 
-// 登記今天要送的社群通知，回傳還能送幾則。
-// 兩個排程剛好搶同一個名額時，沒搶到的再試一次，才不會明明還有名額卻沒送
-async function claimSocial(userId: string, key: string, wanted: number) {
-  let claimed = 0;
-  for (let attempt = 0; attempt < 3 && claimed < wanted; attempt += 1) {
-    claimed += (await claim(userId, SOCIAL_IDS, key, wanted - claimed)).size;
+// 登記不定時提醒，回傳要送的；不用送就回傳 null。
+// 先看送出紀錄算出這次提醒哪幾個習慣，再一起登記。別的排程剛好同時登記了其中一筆，資料庫會整批退回，
+// 就重新讀紀錄再算一次，所以每個習慣不會超過兩次，也不會漏掉其他的
+async function claimUnfinished(user: Reminded, now: Date) {
+  const local = localNow(user.time_zone, now);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const sent = await sql<{ id: string; key: string; sent_at: Date }[]>`
+      select habit_id as id, local_date::text as key, sent_at from public.habitly_push_sent
+      where user_id = ${user.user_id}::uuid and local_date between ${local.key}::date - 1 and ${local.key}::date
+        and (habit_id like '@unfinished-%' or habit_id like '@random-%')`;
+    const minuteOf = (date: Date) => Math.floor(date.getTime() / 60_000);
+    const reminder = unfinishedReminder(user.data, local, user.user_id,
+      sent.map((row) => ({ id: row.id, key: row.key, minutesAgo: minuteOf(now) - minuteOf(new Date(row.sent_at)) })));
+    if (!reminder) return null;
+    try {
+      await sql`
+        insert into public.habitly_push_sent (user_id, habit_id, local_date, sent_at)
+        select ${user.user_id}::uuid, record.id, record.key, ${now.toISOString()}::timestamptz
+        from jsonb_to_recordset(${sql.json(reminder.records)}::jsonb) as record(id text, key date)
+        order by 2, 3`;
+      return reminder;
+    } catch (error) {
+      if ((error as { code?: string }).code !== "23505") throw error;
+    }
   }
-  return claimed;
+  return null;
 }
 
 // 每日提醒和習慣提醒同時進行：某個人的推播服務卡住，或同一時間有很多習慣，都不會擋住別人的每日提醒
-async function sendReminders(vapid: Awaited<ReturnType<typeof importVapidKeys>>, now: Date) {
-  const stopAt = Date.now() + CLAIM_SECONDS * 1000;
+async function sendReminders(vapid: Awaited<ReturnType<typeof importVapidKeys>>, now: Date, stopAt: number) {
   const users = [...await loadReminded(now)];
   const result = { users: users.length, reminders: 0, daily: 0, random: 0, sent: 0, removed: 0, failed: 0, skipped: 0, errors: 0 };
   const onError = () => { result.errors += 1; };
 
   // 先算好每個人要送什麼，這一步不連線
   const habitDue: { user: Reminded; reminders: ReturnType<typeof upcomingReminders> }[] = [];
-  const dailyDue: { user: Reminded; key: string; id: string; activeDays: number; payload: unknown }[] = [];
+  const dailyDue: { user: Reminded; daily: ReturnType<typeof dailyReminder> }[] = [];
   await forEachSafely("計算提醒", users, async (user) => {
     const local = localNow(user.time_zone, now);
-    const daily = dailyReminder(user.data, local, user.user_id);
-    if (daily) dailyDue.push({ user, key: local.key, id: daily.id, activeDays: daily.activeDays, payload: daily.payload });
+    const daily = dailyReminder(user.data, local);
+    if (daily || mayRemindUnfinished(user.data, local, user.user_id)) dailyDue.push({ user, daily });
     const reminders = upcomingReminders(user.data, local);
     if (reminders.length) habitDue.push({ user, reminders });
   }, onError);
 
   const sendDaily = async () => {
     const seen = await lastSeen(dailyDue.map((item) => item.user));
-    const active = dailyDue.filter((item) => seen.get(item.user.user_id)! >= now.getTime() - item.activeDays * 86_400_000);
-    await forEachSafely("每日提醒", active, async ({ user, key, id, payload }) => {
-      if (Date.now() > stopAt || !(await claim(user.user_id, [id], key)).size) return;
-      result[id === DAILY_ID ? "daily" : "random"] += 1;
-      await deliver(user.devices, payload, vapid, result, DAILY_TTL);
+    const active = dailyDue.filter(({ user }) => seen.get(user.user_id)! >= now.getTime() - INACTIVE_DAYS * 86_400_000);
+    await forEachSafely("每日提醒", active, async ({ user, daily }) => {
+      if (Date.now() > stopAt) return;
+      if (daily) {
+        if (!(await claimReminders(user.user_id, [{ name: daily.id, time: null, key: daily.key }])).size) return;
+        result.daily += 1;
+        await deliver(user.devices, daily.payload, vapid, result, DAILY_TTL);
+        return;
+      }
+      const reminder = await claimUnfinished(user, now);
+      if (!reminder) return;
+      result.random += 1;
+      await deliver(user.devices, reminder.payload, vapid, result, DAILY_TTL);
     }, onError);
   };
-  const sendHabits = () => forEachSafely("習慣提醒", habitDue, async ({ user, reminders }) => {
-    if (Date.now() > stopAt) return;
-    // 登記在習慣那天。快到午夜時可能有今天和明天的，今天的先開始，先登記
-    const wanted: typeof reminders = [];
-    for (const key of new Set(reminders.map((reminder) => reminder.key))) {
-      const onDay = reminders.filter((reminder) => reminder.key === key);
-      const claimed = await claimReminders(user.user_id, onDay, key, MAX_REMINDERS_PER_RUN - wanted.length);
-      for (const reminder of onDay) {
-        const id = `${reminder.habitId}@${reminder.start}`;
-        const again = claimed.get(id);
-        if (!claimed.delete(id)) continue;
-        // 時間改過、再提醒一次：tag 要和前一則不同，手機才會再響
-        const tag = again ? `${reminder.payload.tag}-${reminder.start}` : reminder.payload.tag;
-        wanted.push({ ...reminder, payload: { ...reminder.payload, tag } });
-      }
+  // 快開始的先送，全部都送。一個人很多則時分輪：每個人都送完一批，才送下一批，
+  // 有人的推播服務卡住也只佔用一次逾時，不會讓後面的人等不到
+  const sendHabits = async () => {
+    let waiting = habitDue;
+    while (waiting.length && Date.now() <= stopAt) {
+      const more: typeof habitDue = [];
+      await forEachSafely("習慣提醒", waiting, async ({ user, reminders }) => {
+        if (Date.now() > stopAt) return;
+        if (reminders.length > PARALLEL) more.push({ user, reminders: reminders.slice(PARALLEL) });
+        const batch = reminders.slice(0, PARALLEL);
+        const claimed = await claimReminders(user.user_id, batch.map(({ habitId, start, key }) => ({ name: habitId, time: start, key })));
+        // 同一個人的幾則一起送：推播服務卡住時只等一次逾時
+        await forEachSafely("習慣提醒", batch, async ({ habitId, start, key, payload }) => {
+          const id = `${habitId}@${start} ${key}`;
+          const again = claimed.get(id);
+          if (!claimed.delete(id)) return;
+          result.reminders += 1;
+          // 時間改過、再提醒一次：tag 要和前一則不同，手機才會再響
+          const tag = again ? `${payload.tag}-${start}` : payload.tag;
+          await deliver(user.devices, { ...payload, tag, url: "./" }, vapid, result);
+        }, onError);
+      }, onError);
+      waiting = more;
     }
-    // 同一個人的幾則一起送：推播服務卡住時只等一次逾時
-    await forEachSafely("習慣提醒", wanted, async (reminder) => {
-      result.reminders += 1;
-      await deliver(user.devices, { ...reminder.payload, url: "./" }, vapid, result);
-    }, onError);
-  }, onError);
+  };
   await Promise.all([sendDaily(), sendHabits()]);
   return result;
 }
 
 Deno.serve(async (request) => {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+  const stopAt = Date.now() + CLAIM_SECONDS * 1000;
   try {
     const [row] = await sql`select public_key, private_jwk, cron_token from public.habitly_push_keys where id = 1`;
     if (!row || !sameText(request.headers.get("x-habitly-cron") ?? "", row.cron_token)) {
@@ -362,7 +380,7 @@ Deno.serve(async (request) => {
     if (options?.dryRun === true) {
       if (options.social) return Response.json({ social: socialPayloads(options.social, options.language) });
       const local = localNow(options.timeZone || "Asia/Taipei", now);
-      return Response.json({ local, reminders: upcomingReminders(options.data, local), daily: dailyReminder(options.data, local, options.userId) });
+      return Response.json({ local, reminders: upcomingReminders(options.data, local), daily: dailyReminder(options.data, local) || unfinishedReminder(options.data, local, options.userId, options.sent || []) });
     }
 
     // 測試通知、社群通知、提醒同時進行、互不影響：其中一個出錯或卡住，其他的照樣送
@@ -372,8 +390,8 @@ Deno.serve(async (request) => {
     });
     const [test, social, reminders] = await Promise.all([
       safely("測試通知", sendTests(vapid)),
-      safely("社群推播", sendSocial(vapid, now)),
-      safely("提醒", sendReminders(vapid, now))
+      safely("社群推播", sendSocial(vapid, stopAt)),
+      safely("提醒", sendReminders(vapid, now, stopAt))
     ]);
 
     // 每小時清一次舊紀錄，資料庫才不會越長越大：送出紀錄留 30 天，用來看成效；排程每分鐘的執行紀錄留 3 天

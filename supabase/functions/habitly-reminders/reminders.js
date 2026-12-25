@@ -51,12 +51,14 @@ function startMinutes(source) {
   return clockMinutes(source?.startTime || (source?.timeType === "all-day" ? "" : source?.time));
 }
 
-// 過了什麼時候還沒做才算「沒完成」：結束時間；沒有結束時間的，開始 1 小時後。不限時間的回傳 -1（一直都算）
+// 過了什麼時候還沒做才算「沒完成」：結束時間；沒有結束時間的，開始 1 小時後。不限時間的回傳 -1（一直都算）。
+// 從習慣那天 0 點算起，過了午夜才結束的會超過 1440
 function overdueMinutes(source) {
   const start = startMinutes(source);
   if (start < 0) return -1;
   const end = clockMinutes(source.endTime);
-  return end > start ? end : start + 60;
+  if (end < 0 || end === start) return start + 60;
+  return end > start ? end : end + DAY_MINUTES;
 }
 
 // 某個時區現在是幾月幾號、幾點幾分
@@ -77,9 +79,9 @@ function clockText(minutes) {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-function nextDay(key) {
+function addDays(key, days) {
   const [year, month, day] = key.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
 // 這個使用者接下來 LEAD_MINUTES 分鐘內要開始、還沒完成的習慣，快開始的在前面。任何時間都提醒；
@@ -88,7 +90,7 @@ function nextDay(key) {
 export function upcomingReminders(data, { key, minutes }) {
   const today = remindersOn(data, key, minutes);
   if (minutes < DAY_MINUTES - LEAD_MINUTES) return today;
-  return [...today, ...remindersOn(data, nextDay(key), minutes - DAY_MINUTES)];
+  return [...today, ...remindersOn(data, addDays(key, 1), minutes - DAY_MINUTES)];
 }
 
 // 某一天的習慣裡快開始的。minutes 從那天 0 點算起，前一天深夜是負的
@@ -124,8 +126,11 @@ function remindersOn(data, key, minutes) {
 // ── 每日提醒：到了時間，今天還有習慣沒做完才送。時間有兩種：使用者選的固定時間，或每天不一樣的不定時 ──
 // habitly_push_sent 用這個代號記「今天送過了」；習慣的 id 都是 habit- 開頭，不會撞到
 export const DAILY_ID = "@daily-reminder";
-// 排程偶爾會漏掉一分鐘：過了選的時間，這幾分鐘內都還會補送，再晚就不送了
-export const DAILY_GRACE_MINUTES = 10;
+// 排程偶爾會漏跑，或上一次送到時間上限還沒送完：過了該送的時間，這幾分鐘內都還會補送。
+// 再晚就不送，中途才開啟的人才不會因為早就結束的習慣立刻收到
+export const GRACE_MINUTES = 10;
+// 超過這麼多天沒打開 App，每日提醒（固定時間和不定時）就暫停，由 index.ts 檢查
+export const INACTIVE_DAYS = 14;
 // 新帳號帶入的範例習慣（App 的 initialAppData），那邊改了這裡也要跟著改。
 // 英文介面存進資料的也是中文名稱；i18n.js 只有喝水那個有英文，照著打也算沒改名
 const SAMPLE_HABITS = new Map([
@@ -143,24 +148,15 @@ export function dailyReminderMinutes(settings) {
   return minutes >= 6 * 60 && minutes <= 21 * 60 + 30 ? minutes : -1;
 }
 
-// 不定時提醒：一天幾次就是哪幾段（當地時間，含頭尾），每段隨機挑一個時間。
-// 段和段之間至少隔 2 小時；最後一段固定在晚上，晚上的習慣才提醒得到
-const EVENING = [18 * 60, 21 * 60 + 30];
-const RANDOM_WINDOWS = {
-  1: [EVENING],
-  2: [[12 * 60, 16 * 60], EVENING],
-  3: [[10 * 60, 12 * 60], [14 * 60, 16 * 60], EVENING]
-};
-// 只為了排程漏跑一兩分鐘。時間早就過了（例如當天才開啟）的那一次直接跳過
-export const RANDOM_GRACE_MINUTES = 3;
-// 超過這麼多天沒打開 App，提醒就暫停；不定時的白天那幾次，3 天沒打開就先停
-const INACTIVE_DAYS = 14;
-const DAYTIME_INACTIVE_DAYS = 3;
+// 不定時提醒：還沒完成的習慣，時間過了提醒一次；下午和晚上（當地時間，含頭尾）再各挑一個時間看一次
+const RANDOM_WINDOWS = [[12 * 60, 16 * 60], [18 * 60, 21 * 60 + 30]];
+// 每個習慣每天最多提醒幾次；同一個習慣的兩次至少隔這麼久，太接近就把第二次延後
+const MAX_PER_HABIT = 2;
+const HABIT_GAP_MINUTES = 30;
 
-// 只接受數字 1、2、3；沒開、關掉（0）或看不懂的值都回傳 0
-export function randomReminderCount(settings) {
-  const value = settings?.randomReminder;
-  return value === 1 || value === 2 || value === 3 ? value : 0;
+// 以前是每天最多幾次，舊版 App 還會寫 1、2、3，現在都當作「開」；關掉（0）或看不懂的值都是關
+export function randomReminderOn(settings) {
+  return [1, 2, 3].includes(settings?.randomReminder);
 }
 
 // 同樣的文字永遠得到同一個 0 到 1 之間的數字（FNV-1a，再打散一次）。不是機密，只求分布平均
@@ -172,27 +168,9 @@ function fraction(text) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 2 ** 32;
 }
 
-// 這個帳號這一天的提醒時間（當地時間，從 0 點算起的分鐘）。用帳號、日期和時段算，不用存，同一天每次都一樣；
-// 當天改次數時，晚上那次的時間也不會變
-export function randomReminderTimes(userId, key, count) {
-  return RANDOM_WINDOWS[count].map(([from, to]) => from + Math.floor(fraction(`${userId}|${key}|${from}`) * (to - from + 1)));
-}
-
-// 今天要在哪些時間看一次。兩種都有值（多台裝置同時改）時以不定時為準。
-// until：晚上那次到了時間還沒有可以提醒的，就等到這個時間為止；activeDays：最近幾天要打開過 App 才送
-function reminderSlots(settings, key, userId) {
-  const count = randomReminderCount(settings);
-  if (count) {
-    return randomReminderTimes(userId, key, count).map((at, index) => {
-      const evening = index + 1 === count;
-      return {
-        id: `@random-reminder-${index + 1}`, at, until: evening ? EVENING[1] : at, grace: RANDOM_GRACE_MINUTES,
-        tag: `random-${key}`, random: true, activeDays: evening ? INACTIVE_DAYS : DAYTIME_INACTIVE_DAYS
-      };
-    });
-  }
-  const at = dailyReminderMinutes(settings);
-  return at < 0 ? [] : [{ id: DAILY_ID, at, until: at, grace: DAILY_GRACE_MINUTES, tag: `daily-${key}`, random: false, activeDays: INACTIVE_DAYS }];
+// 這個帳號這一天的提醒時間（當地時間，從 0 點算起的分鐘）。用帳號、日期和時段算，不用存，同一天每次都一樣
+export function randomReminderTimes(userId, key) {
+  return RANDOM_WINDOWS.map(([from, to]) => from + Math.floor(fraction(`${userId}|${key}|${from}`) * (to - from + 1)));
 }
 
 // 打過卡沒有：index.ts 只讀最近幾天的紀錄，所以由資料庫先算好放在 everCompleted
@@ -211,52 +189,120 @@ function isMissedOn(habit, key) {
   return (Array.isArray(habit.logs) ? habit.logs : []).some((log) => log?.date === key && log.status === "missed");
 }
 
-// 今天該做還沒做的習慣，各從幾點開始算「沒完成」（不限時間的是 -1）。
+// 某一天該做還沒做的習慣，各從幾點開始算「沒完成」（不限時間的是 -1）。
 // 固定時間的提醒從習慣開始就算（countFrom = startMinutes）；不定時的還在進行就不算（overdueMinutes）
-function unfinishedFrom(data, key, countFrom) {
+function unfinishedOn(data, key, countFrom) {
   const schedule = data?.schedule && typeof data.schedule === "object" ? data.schedule : {};
   return (Array.isArray(data?.habits) ? data.habits : []).flatMap((habit) => {
     if (!isDueOn(habit, key, schedule) || isCompletedOn(habit, key)) return [];
     if (isMissedOn(habit, key) || isUntouchedSample(habit)) return [];
     const entry = extraEntry(schedule, habit, key);
-    return [countFrom(entry?.startTime ? entry : habit)];
+    return [{ habitId: String(habit.id), from: countFrom(entry?.startTime ? entry : habit) }];
   });
 }
 
 // 今天到某個時間為止，該做還沒做的習慣有幾個
 export function unfinishedCount(data, key, atMinutes, countFrom = startMinutes) {
-  return unfinishedFrom(data, key, countFrom).filter((from) => from <= atMinutes).length;
+  return unfinishedOn(data, key, countFrom).filter(({ from }) => from <= atMinutes).length;
 }
 
-// 現在該不該送每日提醒（固定時間或不定時）；不用送就回傳 null。
-// id 用來記「這一次送過了」；最近 activeDays 天沒打開過 App 的人不送，由 index.ts 檢查。
+// 剛到、還在補送時間內
+function justReached(at, minutes) {
+  return minutes >= at && minutes < at + GRACE_MINUTES;
+}
+
+// 固定時間的每日提醒現在該不該送；不用送就回傳 null。選了不定時的人不送這個。
 // 只寫數量，不寫習慣名稱（鎖定畫面旁人看得到）
-export function dailyReminder(data, { key, minutes }, userId) {
-  const slot = reminderSlots(data?.settings, key, userId).find(({ at, until, grace }) => minutes >= at && minutes < until + grace);
-  if (!slot) return null;
-  const from = unfinishedFrom(data, key, slot.random ? overdueMinutes : startMinutes);
-  // 可以送的時間：挑中的時間；晚上那次還有之後每個習慣剛結束的那一刻，送過一次就不再送（index.ts 登記同一個 id）。
-  // 只看剛到的，所以中途才開啟的人不會因為早就結束的習慣立刻收到
-  const at = Math.max(...[slot.at, ...from.filter((time) => time > slot.at && time <= slot.until)]
-    .filter((time) => minutes >= time && minutes < time + slot.grace));
-  // 和提醒的時間比，不和現在比：晚幾分鐘補送時，剛開始的習慣也不會突然算進來
-  const count = from.filter((time) => time <= at).length;
+export function dailyReminder(data, { key, minutes }) {
+  const at = dailyReminderMinutes(data?.settings);
+  if (at < 0 || randomReminderOn(data.settings) || !justReached(at, minutes)) return null;
+  // 和選的時間比，不和現在比：晚幾分鐘補送時，剛開始的習慣也不會突然算進來
+  const count = unfinishedCount(data, key, at);
   if (!count) return null;
   const english = data.settings.language === "en";
-  const habits = `${count} habit${count === 1 ? "" : "s"}`;
-  // 不定時的不寫「今天還有」：時間還沒過的習慣不算在內。
-  // 同一天用同一個 tag，新的蓋掉舊的；renotify 讓 sw.js 蓋掉時再響一次
-  const payload = slot.random
-    ? {
-      title: english ? "Habitly reminder" : "Habitly 提醒",
-      body: english ? `${habits} still to do` : `有 ${count} 個習慣還沒完成`,
-      renotify: true
-    }
-    : {
+  return {
+    id: DAILY_ID,
+    key,
+    count,
+    payload: {
       title: english ? "Habitly daily reminder" : "Habitly 每日提醒",
-      body: english ? `${habits} left today` : `今天還有 ${count} 個習慣沒完成`
-    };
-  return { id: slot.id, activeDays: slot.activeDays, count, payload: { ...payload, tag: slot.tag, url: "./" } };
+      body: english ? `${count} habit${count === 1 ? "" : "s"} left today` : `今天還有 ${count} 個習慣沒完成`,
+      tag: `daily-${key}`,
+      url: "./"
+    }
+  };
+}
+
+// 不定時提醒要看的兩天：今天，和昨天（過了午夜才結束的習慣，看的是昨天有沒有完成）。
+// minutes 都從那天 0 點算起，昨天的會超過 1440
+function randomDays({ key, minutes }, userId) {
+  return [[key, minutes], [addDays(key, -1), minutes + DAY_MINUTES]].map(([day, now]) => ({
+    key: day,
+    minutes: now,
+    slots: randomReminderTimes(userId, day).map((at, index) => ({ at, id: `@random-${RANDOM_WINDOWS[index][0] / 60}` }))
+  }));
+}
+
+// 一個還沒完成的習慣，那天要在哪些時間提醒：剛過時間的那一刻，和之後的每個時段。不限時間的只有時段
+function remindTimes(from, slots) {
+  return [...(from < 0 ? [] : [{ at: from }]), ...slots.filter(({ at }) => at >= from)];
+}
+
+// 現在有沒有可能要送。先用這個過濾，有可能的才去讀送出紀錄，不用每分鐘都讀每個人的。
+// 前一次最多晚 GRACE_MINUTES，再隔 HABIT_GAP_MINUTES，這次又可能晚 GRACE_MINUTES
+export function mayRemindUnfinished(data, local, userId) {
+  if (!randomReminderOn(data?.settings)) return false;
+  return randomDays(local, userId).some(({ key, minutes, slots }) => unfinishedOn(data, key, overdueMinutes)
+    .some(({ from }) => remindTimes(from, slots).some(({ at }) => minutes >= at && minutes < at + HABIT_GAP_MINUTES + 2 * GRACE_MINUTES)));
+}
+
+// 不定時提醒現在要送什麼；不用送就回傳 null。同時要提醒的習慣合併成一則，數量就是這一則提醒了幾個。
+// sent 是這個人今天、昨天的送出紀錄 { id, key, minutesAgo }；records 是送之前要登記的 { id, key }：
+//   • @unfinished-1-習慣 id、@unfinished-2-習慣 id：那個習慣那天的第幾次，登記不進第 3 次
+//   • @random-12、@random-18：那個時段看過了，之後才新增或取消打卡的習慣不會馬上收到
+export function unfinishedReminder(data, local, userId, sent) {
+  if (!randomReminderOn(data?.settings)) return null;
+  const records = new Map();
+  let count = 0;
+  for (const { key, minutes, slots } of randomDays(local, userId)) {
+    const onDay = sent.filter((row) => row.key === key).map((row) => ({ id: row.id, at: minutes - row.minutesAgo }));
+    const used = new Set(onDay.map((row) => row.id));
+    const add = (id) => records.set(`${id} ${key}`, { id, key });
+    for (const { habitId, from } of unfinishedOn(data, key, overdueMinutes)) {
+      const ids = Array.from({ length: MAX_PER_HABIT }, (_, index) => `@unfinished-${index + 1}-${habitId}`);
+      // 第 7 版以前只記「第幾則」（@random-reminder-1 到 -3），那時已經過了時間的習慣都算在內。換版當天才用得到
+      const past = onDay.filter((row) => ids.includes(row.id) || (row.id.startsWith("@random-reminder-") && row.at >= from)).map((row) => row.at);
+      if (past.length >= MAX_PER_HABIT) continue;
+      const last = Math.max(-Infinity, ...past);
+      // 上一次是剛過時間的那次。補送得晚、時段已經過了時，時段的那次仍然要有，延後送
+      const lastWasOverdue = from >= 0 && last >= from && last < from + GRACE_MINUTES;
+      const due = remindTimes(from, slots).filter(({ at, id }) => {
+        if (last >= at && !(lastWasOverdue && at > from)) return false;
+        const delayed = last + HABIT_GAP_MINUTES > at;
+        return justReached(delayed ? last + HABIT_GAP_MINUTES : at, minutes) && (delayed || !used.has(id));
+      });
+      const next = ids.find((id) => !used.has(id));
+      if (!due.length || records.has(`${next} ${key}`)) continue;
+      add(next);
+      due.forEach(({ id }) => id && !used.has(id) && add(id));
+      count += 1;
+    }
+  }
+  if (!count) return null;
+  const english = data.settings.language === "en";
+  return {
+    records: [...records.values()],
+    count,
+    payload: {
+      title: english ? "Habitly reminder" : "Habitly 提醒",
+      // 不寫「今天還有」：時間還沒過、已經提醒過兩次的習慣不算在內
+      body: english ? `${count} habit${count === 1 ? "" : "s"} still to do` : `有 ${count} 個習慣還沒完成`,
+      // 每一則的 tag 都不同（加上送出的時間）：iPhone 上同一個 tag 的第二則可能只換掉內容、不會響。
+      // 同一則重複送到時 tag 一樣，只會蓋掉，不會響兩次
+      tag: `random-${local.key}-${clockText(local.minutes).replace(":", "")}`,
+      url: "./"
+    }
+  };
 }
 
 // 使用者在設定按「傳送測試通知」。tag 每次不同，不然第二次會悄悄蓋掉第一次、不會響

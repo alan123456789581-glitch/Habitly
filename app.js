@@ -238,20 +238,27 @@ const authRedirect = readAuthRedirect();
 // 註冊、點確認信、第三方登入回來之後都還找得到，登入完成再請對方確認要不要加入
 const PENDING_INVITE_KEY = "habitly-pending-invite";
 const INVITE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+// user：這個邀請是哪個帳號的。沒有的是還沒登入就點了連結（或舊版存的），由接著登入的人接手（claimPendingInvite）。
+// 別的帳號的不拿出來，也不刪：登入畫面和換成別人登入都看不到，本人回來還打得開
 function readPendingInvite() {
   try {
     const invite = JSON.parse(localStorage.getItem(PENDING_INVITE_KEY) || "null");
-    if (invite && isGroupId(invite.group) && Date.now() - Number(invite.at) < INVITE_MAX_AGE) return invite;
+    if (invite && isGroupId(invite.group) && Date.now() - Number(invite.at) < INVITE_MAX_AGE) return !invite.user || invite.user === supabaseUser?.id ? invite : null;
   } catch (error) {
     // 壞掉的紀錄直接丟掉
   }
   localStorage.removeItem(PENDING_INVITE_KEY);
   return null;
 }
-function storePendingInvite(query) {
+// 登入後馬上記下是誰的：還沒打開就換人登入，也不會跑到別人那裡
+function claimPendingInvite() {
+  const invite = readPendingInvite();
+  if (invite && !invite.user) safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ ...invite, user: supabaseUser.id }));
+}
+function storePendingInvite(query, user = "") {
   const group = query.get("join");
   if (!isGroupId(group)) return false;
-  safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group, from: cleanHandle(query.get("from")).slice(0, 30), at: Date.now() }));
+  safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group, from: cleanHandle(query.get("from")).slice(0, 30), at: Date.now(), ...(user ? { user } : {}) }));
   return true;
 }
 // 個人頁連結 ?u=<ID>：一樣先記下來，登入後打開對方的個人頁
@@ -325,7 +332,7 @@ async function adoptAccountLink(user) {
   const mark = `${user.id}:${raw.at}`;
   // 這台裝置上有更新的邀請就用這台的；上次沒刪成功的也不再跳一次
   if (link && link.at > pendingLinkTime() && localStorage.getItem(ACCOUNT_LINK_DONE_KEY) !== mark) {
-    if (link.group) safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group: link.group, from: link.from, at: link.at }));
+    if (link.group) safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group: link.group, from: link.from, at: link.at, user: user.id }));
     if (link.handle) safeSetItem(PENDING_PROFILE_KEY, JSON.stringify({ handle: link.handle, at: link.at }));
   }
   if (link) safeSetItem(ACCOUNT_LINK_DONE_KEY, mark);
@@ -1295,9 +1302,13 @@ function mergeNotificationChoices(base, local, remote) {
   if (local.notificationsTold === true || remote.notificationsTold === true) merged.push(["notificationsTold", true]);
   return merged;
 }
-// 某一天的時間存在好幾個欄位，要整組採用同一邊的，不然會湊出兩邊都沒選過的時段。
-// 兩邊都改了：單獨改過的優先（另一邊只是跟著平常的時間變），都單獨改過就以這台裝置為準
+// 習慣平常的時間、某一天的時間都存在好幾個欄位，要整組採用同一邊的，不然會湊出兩邊都沒選過的時段。
+// 兩邊都改了平常的時間：以這台裝置為準。兩邊都改了某一天的時間：單獨改過的優先（另一邊只是跟著平常的時間變），都單獨改過就以這台裝置為準
 const DAY_TIME_FIELDS = ["time", "timeType", "startTime", "endTime", "customTime"];
+// 舊資料可能只有 time，其中一邊有時段的欄位就算
+function hasTimeFields(source) {
+  return ["timeType", "startTime", "endTime"].some((key) => key in source);
+}
 function mergeDayTime(base, local, remote) {
   const [before, mine, theirs] = [base, local, remote].map((source) => JSON.stringify(DAY_TIME_FIELDS.map((key) => source[key] ?? null)));
   if (mine === theirs) return [];
@@ -1308,7 +1319,7 @@ function mergeDayTime(base, local, remote) {
 }
 function mergeSyncObject(base, local, remote, field = "") {
   const grouped = field === "settings" ? [...(mergeShareChoice(base, local, remote) || []), ...mergeNotificationChoices(base, local, remote)]
-    : local.habitId && "startTime" in local ? mergeDayTime(base, local, remote) : [];
+    : hasTimeFields(local) || hasTimeFields(remote) ? mergeDayTime(base, local, remote) : [];
   new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]).forEach((key) => {
     const merged = mergeSyncData(base[key], local[key], remote[key], key);
     // 清單合併後變成空的、而且有一邊本來就沒有這個欄位（例如某天的額外行程刪光後整天拿掉）
@@ -3634,6 +3645,14 @@ function changeDayTime(change) {
   else showDayTimeGone();
 }
 function restoreDayTime(habit, key) {
+  const entry = extraEntry(habit, key);
+  // 原本是加做的：只把時間換回平常的，那筆留著。就算現在的頻率包含這天，之後頻率又改掉，這天還是加做的
+  if (entry && !String(entry.id).startsWith("daytime-")) {
+    entry.id = `extra-${habit.id}-${key}`;
+    Object.assign(entry, { time: habit.time || "", timeType: habit.timeType || "all-day", startTime: habit.startTime || null, endTime: habit.endTime || null });
+    delete entry.customTime;
+    return "已恢復原本時間";
+  }
   removeExtra(habit, key);
   if (!isRuleDay(habit, key)) addExtra(habit, key);
   return "已恢復原本時間";
@@ -5230,17 +5249,13 @@ function saveSettings() {
   persistCurrentData();
 }
 const settingHandlers = {
-  "setting-daily-reminder": (input) => saveNotificationSettings({ dailyReminder: "", randomReminder: input.checked ? DEFAULT_RANDOM_COUNT : 0 }, input.checked),
+  "setting-daily-reminder": (input) => saveNotificationSettings({ dailyReminder: "", randomReminder: input.checked ? RANDOM_ON : 0 }, input.checked),
   "setting-reminder-mode": (input) => saveNotificationSettings(input.value === "fixed"
     ? { dailyReminder: reminderChoice.time, randomReminder: 0 }
-    : { dailyReminder: "", randomReminder: reminderChoice.count }, true),
+    : { dailyReminder: "", randomReminder: RANDOM_ON }, true),
   "setting-reminder-time": (input) => {
     reminderChoice.time = input.value;
     return saveNotificationSettings({ dailyReminder: input.value, randomReminder: 0 }, true);
-  },
-  "setting-random-count": (input) => {
-    reminderChoice.count = Number(input.value);
-    return saveNotificationSettings({ dailyReminder: "", randomReminder: reminderChoice.count }, true);
   },
   "setting-notifications": async (input) => {
     await saveNotificationSettings({ notifications: input.checked }, input.checked);
@@ -5322,6 +5337,11 @@ function pendingEmailExpired(user) {
 // 按「稍後再說」這台裝置 7 天內不再出現；已經寄出確認信、等著點連結的也先不提醒，連結過期了再提醒
 const EMAIL_NUDGE_KEY = "habitly-email-nudge-later";
 const EMAIL_NUDGE_SNOOZE = 7 * 24 * 60 * 60 * 1000;
+// 剛按掉補 Email 的卡片：這次打開 App 就不再接著問別的（通知、安裝），重新打開或隔天才出現
+let emailNudgeClosedFor = "";
+function emailNudgeJustClosed() {
+  return emailNudgeClosedFor === `${supabaseUser?.id}|${currentDateKey()}`;
+}
 function updateEmailNudge() {
   const nudge = document.getElementById("email-nudge");
   const user = accountSecurity.user || supabaseUser;
@@ -5341,6 +5361,7 @@ document.getElementById("email-nudge-add").addEventListener("click", async (even
 });
 document.getElementById("email-nudge-later").addEventListener("click", () => {
   safeSetItem(EMAIL_NUDGE_KEY, String(Date.now() + EMAIL_NUDGE_SNOOZE));
+  emailNudgeClosedFor = `${supabaseUser?.id}|${currentDateKey()}`;
   updateEmailNudge();
 });
 
@@ -5385,7 +5406,7 @@ function updateInstallNudge() {
   const standalone = runningStandalone();
   const snoozedUntil = Number(localStorage.getItem(INSTALL_NUDGE_KEY) || 0);
   const otherNudgeShown = !document.getElementById("email-nudge").hidden || !document.getElementById("reminder-nudge").hidden;
-  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || otherNudgeShown || Date.now() < snoozedUntil || !installNudgeReady();
+  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || otherNudgeShown || emailNudgeJustClosed() || Date.now() < snoozedUntil || !installNudgeReady();
   document.getElementById("install-nudge-open").textContent = deferredInstallPrompt ? "安裝" : "看怎麼安裝";
   document.getElementById("install-setting-row").classList.toggle("hidden", standalone);
 }
@@ -5895,10 +5916,12 @@ function stopReminderPush() {
 }
 
 // ── 通知設定：每日提醒（固定時間或不定時）、開始前提醒、社群通知。跟著帳號，預設都是開的 ──
-// dailyReminder：固定時間 "06:00"～"21:30"，每 30 分鐘一格；randomReminder：不定時，每天最多 1、2、3 次。關閉時是 "" 和 0
+// dailyReminder：固定時間 "06:00"～"21:30"，每 30 分鐘一格；randomReminder：不定時，1、2、3 都是開（以前是每天最多幾次）。關閉時是 "" 和 0
 const REMINDER_TIMES = Array.from({ length: 32 }, (_, index) => `${pad(6 + Math.floor(index / 2))}:${index % 2 ? "30" : "00"}`);
 const DEFAULT_REMINDER_TIME = "20:00";
-const DEFAULT_RANDOM_COUNT = 2;
+// 使用者自己打開時存 3；預設開啟的沿用 2，合併時才分得出是使用者選的還是自動帶入的，和還沒更新的裝置也一致
+const RANDOM_ON = 3;
+const RANDOM_DEFAULT = 2;
 // 兩種都有值（多台裝置同時改）時以不定時為準；看不懂的值當作關閉。和伺服器一樣
 function reminderMode(source = settings) {
   if ([1, 2, 3].includes(source.randomReminder)) return "random";
@@ -5914,7 +5937,7 @@ function anyNotificationOn() {
 function notificationDefaults(saved) {
   const defaults = {};
   if (saved.dailyReminder == null && saved.randomReminder == null) {
-    Object.assign(defaults, { dailyReminder: "", randomReminder: saved.notifications === false ? 0 : DEFAULT_RANDOM_COUNT });
+    Object.assign(defaults, { dailyReminder: "", randomReminder: saved.notifications === false ? 0 : RANDOM_DEFAULT });
   }
   if (saved.socialAlerts == null) defaults.socialAlerts = true;
   return defaults;
@@ -5963,12 +5986,6 @@ const PUSH_BLOCKED_STEPS = {
 }[DEVICE_KIND];
 document.getElementById("push-steps").innerHTML = `<ol class="install-steps">${PUSH_BLOCKED_STEPS.steps.map((step) => `<li><span>${step}</span></li>`).join("")}</ol>${PUSH_BLOCKED_STEPS.notes.map((note) => `<p class="modal-help">${note}</p>`).join("")}`;
 document.getElementById("setting-reminder-time").innerHTML = REMINDER_TIMES.map((time) => `<option value="${time}">${time}</option>`).join("");
-// 時段中間的「–」前後加不換行的 U+2060，一段時間才不會被拆成兩行
-const RANDOM_HINTS = {
-  1: "18:00\u2060–\u206021:30 之間一次，時間每天不同",
-  2: "12:00\u2060–\u206016:00、18:00\u2060–\u206021:30 各一次，時間每天不同",
-  3: "10:00\u2060–\u206012:00、14:00\u2060–\u206016:00、18:00\u2060–\u206021:30 各一次，時間每天不同"
-};
 // 內容沒變就不重寫，螢幕閱讀器才不會一直重複念
 function renderPushStatus() {
   const row = document.getElementById("push-status-row");
@@ -5986,18 +6003,15 @@ function renderPushStatus() {
   row.classList.toggle("has-steps", state === "blocked");
   document.getElementById("push-steps").hidden = state !== "blocked";
 }
-// 同一次打開設定時，在固定時間和不定時之間切來切去，記得剛才選的時間和次數
-const reminderChoice = { time: DEFAULT_REMINDER_TIME, count: DEFAULT_RANDOM_COUNT };
+// 同一次打開設定時，在固定時間和不定時之間切來切去，記得剛才選的時間
+const reminderChoice = { time: DEFAULT_REMINDER_TIME };
 function resetReminderChoice() {
-  const mode = reminderMode();
-  reminderChoice.time = mode === "fixed" ? settings.dailyReminder : DEFAULT_REMINDER_TIME;
-  reminderChoice.count = mode === "random" ? settings.randomReminder : DEFAULT_RANDOM_COUNT;
+  reminderChoice.time = reminderMode() === "fixed" ? settings.dailyReminder : DEFAULT_REMINDER_TIME;
 }
 // 開關顯示的是帳號的設定，和這台裝置允不允許通知無關；差哪一步由最上面的「這台裝置」說明
 function renderNotificationSettings() {
   const mode = reminderMode();
   if (mode === "fixed") reminderChoice.time = settings.dailyReminder;
-  if (mode === "random") reminderChoice.count = settings.randomReminder;
   document.getElementById("setting-daily-reminder").checked = Boolean(mode);
   document.getElementById("setting-notifications").checked = settings.notifications !== false;
   document.getElementById("setting-social-alerts").checked = settings.socialAlerts === true;
@@ -6005,15 +6019,9 @@ function renderNotificationSettings() {
   modeSelect.value = mode === "fixed" ? "fixed" : "random";
   modeSelect.parentElement.querySelectorAll('input[type="radio"]').forEach((input) => { input.checked = input.value === modeSelect.value; });
   document.getElementById("setting-reminder-time").value = reminderChoice.time;
-  document.getElementById("setting-random-count").value = String(reminderChoice.count);
   document.getElementById("reminder-mode-field").hidden = !mode;
   document.getElementById("reminder-time-row").hidden = mode !== "fixed";
-  document.getElementById("reminder-count-row").hidden = mode !== "random";
-  const hint = document.getElementById("setting-random-hint");
-  if (hint.dataset.count !== String(reminderChoice.count)) {
-    hint.dataset.count = String(reminderChoice.count);
-    hint.textContent = RANDOM_HINTS[reminderChoice.count];
-  }
+  document.getElementById("setting-random-hint").hidden = mode !== "random";
   renderPushStatus();
 }
 // turningOn：剛打開（或正在調整）某一種通知，這台裝置還沒決定要不要允許時，接著請瀏覽器問
@@ -6101,7 +6109,7 @@ function saveReminderNudgeMemo(changes) {
   safeSetItem(REMINDER_NUDGE_KEY, JSON.stringify({ ...(isPlainObject(saved) ? saved : {}), [supabaseUser.id]: { ...reminderNudgeMemo(), ...changes } }));
 }
 function reminderNudgeView() {
-  if (!supabaseUser || !anyNotificationOn() || !installNudgeReady() || !document.getElementById("email-nudge").hidden) return "";
+  if (!supabaseUser || !anyNotificationOn() || !installNudgeReady() || !document.getElementById("email-nudge").hidden || emailNudgeJustClosed()) return "";
   const memo = reminderNudgeMemo();
   if (memo.times >= REMINDER_NUDGE_TIMES || Date.now() < Number(memo.until || 0)) return "";
   const state = pushDeviceState();
@@ -6741,6 +6749,7 @@ async function resumePendingLinks(user) {
   inviteBanner.classList.add("hidden");
   // 內建瀏覽器裡把邀請放在網址上（updateWebviewNote），登入後就不需要了
   if (inAppBrowser()) history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
+  claimPendingInvite();
   try {
     await adoptAccountLink(user);
   } catch (error) {
@@ -6766,7 +6775,7 @@ if ("serviceWorker" in navigator) {
     if (event.data?.type !== "habitly-open") return;
     const query = new URL(event.data.url, window.location.href).searchParams;
     // 還沒登入就先留著，登入完成會接著打開
-    if (storePendingInvite(query)) {
+    if (storePendingInvite(query, supabaseUser?.id)) {
       if (supabaseUser) resumePendingInvite();
       return;
     }
@@ -6786,18 +6795,47 @@ async function resumePendingInvite() {
   if (!invite || !supabaseEnabled || !supabaseUser) return false;
   return openInvite(invite.group, invite.from);
 }
+// 這四個視窗會蓋在邀請上面。看照片、粉絲名單只是在看，直接關掉；
+// 正在刪除帳號、正在選要不要公開，就不打斷，等那個視窗關掉再打開邀請
+let heldInvite = null;
+let heldInviteToast = null;
+function inviteMustWait() {
+  return Boolean(document.querySelector("#delete-account-modal.open, #share-ask-modal.open"));
+}
+function holdInvite(groupId, from) {
+  if (!supabaseUser) return false;
+  heldInvite = { groupId, from, userId: supabaseUser.id };
+  heldInviteToast = showToast("關掉這個視窗後，就會打開邀請。", "info", { group: "held-invite" });
+  return true;
+}
+// 有視窗關掉時檢查；等的時候登出或換人登入就不開
+function openHeldInvite() {
+  if (!heldInvite || inviteMustWait()) return;
+  const { groupId, from, userId } = heldInvite;
+  heldInvite = null;
+  if (heldInviteToast?.isConnected) dismissToast(heldInviteToast);
+  heldInviteToast = null;
+  if (!sessionEnding && !loggingOut && supabaseUser?.id === userId) openInvite(groupId, from);
+}
+function closeAboveInvite() {
+  ["follow-modal", "photo-modal"].forEach((id) => document.getElementById(id).classList.remove("open"));
+}
 // 連結和 App 內的邀請通知都從這裡打開
 async function openInvite(groupId, from) {
+  if (inviteMustWait()) return holdInvite(groupId, from);
   const { data, error } = await supabaseClient.rpc("get_habitly_invite", { target_group: groupId, inviter_handle: from || null });
+  // 查詢的時候才打開的也一樣要等
+  if (inviteMustWait()) return holdInvite(groupId, from);
   if (error) {
     showToast(`邀請暫時無法開啟：${friendlyError(error.message)}`, "error");
     return false;
   }
-  localStorage.removeItem(PENDING_INVITE_KEY);
+  if (readPendingInvite()) localStorage.removeItem(PENDING_INVITE_KEY);
   if (!data) {
     showToast("這個邀請已經失效了。", "error");
     return false;
   }
+  closeAboveInvite();
   if (data.is_member && appData.habits.some((habit) => habit.groupId === data.id)) {
     showToast("你已經在這個共同習慣裡了。");
     openGroupModal(data.id);
@@ -9288,6 +9326,7 @@ function syncModalLock() {
 const modalLockObserver = new MutationObserver(() => {
   syncModalLock();
   queueBackSync();
+  openHeldInvite();
 });
 modalBackdrops.forEach((backdrop) => modalLockObserver.observe(backdrop, { attributes: true, attributeFilter: ["class"] }));
 

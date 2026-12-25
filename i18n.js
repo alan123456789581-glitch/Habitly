@@ -8,7 +8,11 @@
   const SKIP = "script, style, textarea, code, [contenteditable], [data-i18n-skip], .post > p, .comment-main > p, .journal-note, .group-post-main > span";
   const ATTRIBUTES = ["placeholder", "aria-label", "title", "alt"];
   // 同一個詞在不同地方意思不同時，照位置另外翻（「設定」在側欄是 Settings，在帳號與安全的按鈕是 Set up）
-  const CONTEXT = [[".setting-row .small-btn", { 設定: "Set up" }]];
+  const CONTEXT = [
+    [".setting-row .small-btn", { 設定: "Set up" }],
+    // 只翻 App 自己寫的那一句，使用者的貼文、暱稱或習慣剛好也叫「完成了」時不翻
+    [".post-did", { 今天完成了: "did this today", 完成了: "did this" }]
+  ];
   const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const DAYS = { 日: "Sun", 一: "Mon", 二: "Tue", 三: "Wed", 四: "Thu", 五: "Fri", 六: "Sat" };
@@ -18,7 +22,7 @@
 
   const EN = {
     // 登入、註冊
-    "Habitly｜把小事做成大事": "Habitly | Small steps, big change",
+    "Habitly｜好習慣一起養": "Habitly | Good habits, better together",
     "建立你的日常": "Build your everyday",
     "登入 Habitly": "Log in to Habitly",
     "建立 Habitly 帳號": "Create a Habitly account",
@@ -84,8 +88,6 @@
     "完成每天的小目標，累積不平凡的自己。": "Small daily goals add up to something remarkable.",
     "查看日程表 →": "View calendar →",
     "這一週": "This week",
-    "今天完成了": "did this today",
-    "完成了": "did this",
     // 選圖示時螢幕閱讀器念的名稱。前面要留「圖示」，不然使用者自己取名「閱讀」的習慣也會被翻成英文
     "圖示 星星": "Star icon",
     "圖示 走路": "Walk icon",
@@ -364,13 +366,7 @@
     "不定時": "Random times",
     "提醒時間": "Reminder time",
     "每 30 分鐘一格，最晚 21:30": "Every 30 minutes, 21:30 at the latest",
-    "每天最多": "Daily limit",
-    "1 次": "1 time",
-    "2 次": "2 times",
-    "3 次": "3 times",
-    "18:00\u2060–\u206021:30 之間一次，時間每天不同": "Once between 18:00 and 21:30. The time changes daily.",
-    "12:00\u2060–\u206016:00、18:00\u2060–\u206021:30 各一次，時間每天不同": "Once in each: 12:00\u2060–\u206016:00 and 18:00\u2060–\u206021:30. Times change daily.",
-    "10:00\u2060–\u206012:00、14:00\u2060–\u206016:00、18:00\u2060–\u206021:30 各一次，時間每天不同": "Once in each: 10:00\u2060–\u206012:00, 14:00\u2060–\u206016:00 and 18:00\u2060–\u206021:30. Times change daily.",
+    "習慣過了時間還沒做，會提醒你補做；下午和晚上也會各看一次。每個習慣一天最多提醒兩次。": "If a habit's time passes and it's not done, we'll remind you to catch up. We also check once in the afternoon and once in the evening. Each habit gets up to 2 reminders a day.",
     "開始前提醒": "Before a habit starts",
     "有設時間的習慣，開始前 10 分鐘通知": "10 minutes before habits with a set time",
     "有人按讚、留言、追蹤、邀請或加入習慣時通知": "When someone likes, comments, follows, invites you or joins your habit",
@@ -772,6 +768,7 @@
     "邀請你一起養成": "invited you to build this habit together",
     "朋友邀請你一起養成": "A friend invited you to build this habit together",
     "註冊或登入後就會接著加入。": "Sign up or log in and you'll join right after.",
+    "關掉這個視窗後，就會打開邀請。": "Your invite will open when you close this.",
     "這個邀請已經失效了。": "This invite is no longer valid.",
     "邀請暫時無法開啟：": "Couldn't open the invite: ",
     "收到邀請": "Invitation",

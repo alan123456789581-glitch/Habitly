@@ -96,7 +96,9 @@ Supabase 後台 → **Authentication → Sign In / Providers**，打開 **Allow 
 2. **憑證 → 建立憑證 → OAuth 用戶端 ID**，類型選「網頁應用程式」：
    - 已授權的 JavaScript 來源：`https://habitlyclub.com`（本機測試可再加 `http://localhost:5173`）
    - 已授權的重新導向 URI：`https://vnhqzzwxgndxdchychrf.supabase.co/auth/v1/callback`
-3. 同意畫面在「測試中」時只有測試使用者能登入，要給大家用請發布應用程式。
+3. 到 [Google Auth Platform → 目標對象](https://console.cloud.google.com/auth/audience)，使用者類型選 **External**，再按 **Publish app** 切到 **In production**（正式版）。
+   - 只要求 `openid`、`email`、`profile` 時，就算還在「測試中」（Testing），不在測試名單上的人也能登入（[Google 說明](https://support.google.com/cloud/answer/15549945)）。之後要是加了其他範圍，測試中就只有測試使用者能用。
+   - 沒做過品牌驗證時，Google 的登入畫面可能不顯示 Habitly 的名稱和標誌，不影響登入。
 4. 把 **Client ID** 和 **Client Secret** 貼到 Supabase 後台 → **Authentication → Sign In / Providers → Google**，然後啟用。
 
 參考：<https://supabase.com/docs/guides/auth/social-sign-in/auth-google>
@@ -238,7 +240,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 
 - 按讚、留言、追蹤、邀請、加入習慣，以及私人帳號收到的追蹤要求，App 關著也收得到。使用者要在設定打開「社群通知」，並允許瀏覽器通知。
 - 沿用每分鐘執行的 `habitly-reminders` 排程，所以最慢約一分鐘會送到。只送 15 分鐘內、還沒讀過的；處理過的記在 `habitly_notifications.pushed_at`、`habitly_follows.request_pushed_at`，不會重複送。
-- 同一篇貼文的讚、留言會合併；一次超過 3 則就合併成「你有 N 則新通知」。封鎖的人不會送。
+- 同一篇貼文的讚、留言會合併；同一分鐘超過 3 則就合併成「你有 N 則新通知」。沒有每天的上限。封鎖的人不會送。
 - 點通知會打開那篇貼文（`?post=`）、對方的個人頁（`?u=`）、習慣邀請（`?join=`）或通知列表（`?notifications=1`）。
 - 通知文字要和 App 的 `notificationText` 一致，新增通知種類時兩邊都要改。
 - 改了雲端函式要重新部署（`verify_jwt` 要關，函式自己會檢查排程暗號）。要先跑 SQL 再部署。
@@ -283,22 +285,23 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 
 - 時間存在 `settings.dailyReminder`，只接受 `"06:00"`–`"21:30"`、每 30 分鐘一格；沒有這個欄位、空字串或其他值都當作關閉。和「開始前提醒」（原本叫「習慣提醒」）、「社群通知」的開關互不影響。
 - 到了選的時間，今天還有該做的習慣沒做完才送，只寫數量。排程漏跑時，10 分鐘內會補送（已經送出但推播服務回錯誤的不會重送）；手機離線超過 2 小時就不補。
-- **不定時**：`settings.randomReminder` 是數字 1、2、3（每天最多幾次），其他值都當作關閉。兩種都有值時只送不定時。
-  - 每段隨機挑一個時間（當地時間）：1 次是 18:00–21:30；2 次是 12:00–16:00、18:00–21:30；3 次是 10:00–12:00、14:00–16:00、18:00–21:30。
-  - 時間用「帳號＋當地日期＋時段」算出來，不用存；規則在 `reminders.js` 的 `randomReminderTimes`，改了的話當天的時間會跟著變，可能多送或少送一次。
-  - 3 天沒打開 App 只送晚上那一次；14 天沒打開就全部暫停。
-  - 有時段的習慣，過了結束時間才算沒完成；沒有結束時間的，開始 1 小時後才算。固定時間的提醒不變，開始時間到了就算。
-  - 通知是「Habitly 提醒／有 N 個習慣還沒完成」，固定時間的是「Habitly 每日提醒／今天還有 N 個習慣沒完成」。
-  - 同一天的用同一個 `tag`（`random-日期`），新的蓋掉舊的；推播內容帶 `renotify: true`，由 `sw.js` 傳給 `showNotification`，蓋掉時才會再響一次。其他通知都不帶。iPhone 和 Firefox 不支援 `renotify`。
-  - 晚上那次到了時間還沒有可以提醒的，就等到 21:30 前第一個剛結束又沒完成的習慣，在那一刻送，仍只送一次。21:30 後才結束的不管。
-  - 挑到的時間過了 3 分鐘就跳過，不補送。每一次記成 `@random-reminder-1`、`-2`、`-3`，不需要另外執行 SQL。
-  - 已知限制：當天中途改次數或從固定時間換過來，當天前後兩則可能隔不到 2 小時，隔天就正常。
+- **不定時**：`settings.randomReminder` 是數字 1、2、3 都當作「開」（以前是每天最多幾次，舊版 App 還會寫），其他值都當作關閉。兩種都有值時只送不定時。**每個習慣一天最多提醒兩次**，整個人一天收到幾則沒有上限。
+  - **習慣過了時間**：有設時間的習慣，過了結束時間還沒完成就送；沒有結束時間的是開始 1 小時後。任何時間都送，深夜也送。
+  - **兩個時段**：12:00–16:00、18:00–21:30（當地時間）各挑一個時間，到時還沒完成、時間已經過了、也還沒提醒滿兩次的習慣才算；一個都沒有就不送。時間用「帳號＋當地日期＋時段」算出來，不用存；規則在 `reminders.js` 的 `randomReminderTimes`，改了的話當天的時間會跟著變。
+  - 所以有時間的習慣是剛過時間一次、下一個時段再一次（晚上那個時段之後才過時間的只有一次）；不限時間的是下午一次、晚上一次。
+  - 同一個習慣的兩次至少隔 30 分鐘（`HABIT_GAP_MINUTES`），時段太接近時把第二次延後到滿 30 分鐘。
+  - 當天把時間改得更晚，新的時間過了會再提醒，但那天合計還是最多兩次。
+  - 過了午夜才結束的，看的是習慣那天有沒有完成，次數也算在那天。
+  - 同時要提醒的習慣合併成一則，每個都算提醒過一次。通知是「Habitly 提醒／有 N 個習慣還沒完成」，N 只算這一則提醒的習慣。固定時間的是「Habitly 每日提醒／今天還有 N 個習慣沒完成」，開始時間到了就算。
+  - 每一則用不同的 `tag`（`random-日期-時分`，例如 `random-2026-12-25-1357`），每一則都會響，也會各自留在通知中心。不共用同一個，是因為 iPhone 和 Firefox 不支援 `renotify`，第二則以後可能不會響。同一則重複送到時 `tag` 一樣，只會蓋掉前一則；所以也不帶 `renotify`，帶了反而會響兩次。
+  - 該送的時間過了 10 分鐘就不補送，中途才開啟的人才不會因為早就結束的習慣立刻收到。
+  - 送出紀錄：`@unfinished-1-習慣 id`、`@unfinished-2-習慣 id` 是那個習慣那天的第幾次；`@random-12`、`@random-18` 是那個時段送過了。送之前一起登記，排程重疊時其中一筆重複就整批退回、重新計算，所以不會超過兩次。不需要另外執行 SQL。
 - 不算：略過、休息日、自訂頻率（當天有「加做」的除外）、開始時間還沒到的、今天已經記成「沒做到」的（「進行中」照算）、名稱沒改、沒打過卡、也沒拿去邀請朋友（`groupId`）的範例習慣。範例習慣的 id 和名稱寫在 `SAMPLE_HABITS`，App 的 `initialAppData` 改了要一起改。
-- 14 天沒打開 App 就暫停。看 `auth.sessions.updated_at`（打開 App 會更新登入憑證，不管哪台裝置）和推播裝置的登記時間，取比較新的。
+- 14 天沒打開 App，每日提醒（固定時間和不定時）就暫停。看 `auth.sessions.updated_at`（打開 App 會更新登入憑證，不管哪台裝置）和推播裝置的登記時間，取比較新的。
   - 已知限制：分頁或電腦上的 App 一直開在畫面上的人，登入憑證會自動更新，看起來像一直有在用，14 天後可能不會暫停。先不處理。
 - 固定時間送過的記在 `habitly_push_sent`（`habit_id = '@daily-reminder'`），一個人一個日期一次。所有送出紀錄留 30 天，刪除帳號時一起刪。
 - 測試通知：App 呼叫 `request_habitly_push_test`，由每分鐘的排程送出，超過 5 分鐘沒送就作廢。
-- 測試通知、社群通知、每日提醒、開始前提醒同時進行，一種卡住不會擋住其他的。開始前提醒每人每次最多送 5 則，快開始的先送，其餘下一分鐘接著送（10 分鐘內最多 50 則，再多的不會送）。執行超過 50 秒就不再登記新的，留給下一分鐘的排程；雲端函式最多跑 150 秒（免費方案）。
+- 測試通知、社群通知、每日提醒、開始前提醒同時進行，一種卡住不會擋住其他的。開始前提醒沒有則數上限，快開始的先送；一個人很多則時每次送 20 則，大家輪流。執行超過 50 秒就不再送新的，留給下一分鐘的排程接著送（社群通知也是）；雲端函式最多跑 150 秒（免費方案）。
 - 推播網址本身就是祕密，執行紀錄只寫主機名稱、狀態碼和錯誤種類。
 - 推播裝置只收已知推播服務的主機：`fcm.googleapis.com`（Chrome 和多數 Chromium 瀏覽器）、`jmt17.google.com`（Chrome 的 Beta、Dev、Canary）、`updates.push.services.mozilla.com`（Firefox）、`*.push.apple.com`（Safari、iPhone）、`*.notify.windows.com`（Windows 版 Edge）。登記時和送出前各檢查一次，清單在 `save_habitly_push_subscription` 和 `reminders.js` 的 `PUSH_ENDPOINT`，要一起改。用其他推播服務的瀏覽器登記不了，只能開著 App 時提醒。
   - 重新執行 `supabase-migration-2026-12-23-rate-limits.sql` 會把主機檢查蓋掉，之後要再執行一次這份 SQL。
@@ -308,7 +311,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
   - 提醒過之後把時間改得更晚（只改那天，或改平常的時間都算），新的時間前 10 分鐘會再提醒一次。同一個時間不會重複；改早幾分鐘也不會，因為剛剛才提醒過。已經完成或略過的不提醒。
   - 時間先看 `schedule[日期]` 裡那個習慣的 `startTime`，沒有才用習慣自己的。同一天同一個習慣只能有一筆，有兩筆時只看第一筆。伺服器不看 `customTime`。
   - 通知的 `tag`：那天第一次提醒是 `reminder-習慣 id-日期`，和 App 自己跳的（`checkHabitReminders`）一樣，兩邊都送時只會蓋掉前一則，不會響兩次；改時間後的再次提醒，後面多加 `-開始時間`，才會再響。
-- **社群通知**任何時間都送，每人每天（當地日期）最多 5 則：幾台裝置都收到算一則，合併成一則的也算一則。超過的只留在 App 裡，不補送。次數記在 `habitly_push_sent`（`@social-1` 到 `@social-5`），不需要另外執行 SQL。
+- **社群通知**任何時間都送，沒有每天的上限。同一分鐘超過 3 則合併成一則。
 
 **部署**
 
@@ -319,6 +322,25 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 4. 正常之後前端再上線。
 
 **退回**
+
+- 只想恢復原本的上限（不定時每天最多 1～3 次、社群每天 5 則、開始前提醒每次 5 則）：先執行這段，馬上重新部署 git `be15e1a` 的四個檔案。沒先執行的話，幾分鐘內剛收到不定時提醒的人可能再收到一次。只新增紀錄，可以重複執行。要退到更舊的版本，也要先執行這段。
+
+<!-- 退回不定時 -->
+```sql
+insert into public.habitly_push_sent (user_id, habit_id, local_date, sent_at)
+select sent.user_id,
+       '@random-reminder-' || ((profile.data->'settings'->>'randomReminder')::int - case sent.habit_id when '@random-12' then 1 else 0 end),
+       sent.local_date, sent.sent_at
+from public.habitly_push_sent sent
+join public.habitly_profiles profile on profile.user_id = sent.user_id
+where sent.local_date >= current_date - 1
+  and case sent.habit_id
+        when '@random-12' then profile.data->'settings'->>'randomReminder' in ('2', '3')
+        when '@random-18' then profile.data->'settings'->>'randomReminder' in ('1', '2', '3')
+        else false
+      end
+on conflict do nothing;
+```
 
 - 只想拿掉「改時間後再提醒一次」：先執行這段，馬上重新部署 git `a8576da` 的四個檔案。沒先執行的話，10 分鐘內提醒過的人可能再收到一次。只新增紀錄，可以重複執行。
 
