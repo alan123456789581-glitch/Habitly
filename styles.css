@@ -1490,3 +1490,86 @@ html[lang="en"] .group-day-label{min-width:58px}
 #habit-page-check.done{color:var(--done-text)}
 /* 手機上的新手清單：名稱折行平均一點 */
 @media(max-width:620px){.starter-item>span:last-child{text-wrap:balance}}
+
+/* ===== 第一眼（兩個方案共用） ===== */
+.auth-intro .auth-logo{margin-bottom:22px}
+.auth-intro h1{margin:0;font-size:42px;font-weight:800;line-height:1.15;letter-spacing:-.02em;text-wrap:balance}
+html[lang="en"] .auth-intro h1{font-size:36px}
+.intro-text span{display:block}
+.intro-text{margin:10px 0 0;color:var(--muted);font-size:15px;line-height:1.6;text-wrap:pretty}
+/* App 的樣子：和總覽的今日習慣同樣的大小和顏色 */
+.intro-peek{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:10px;padding:16px;border:1px solid var(--line);border-radius:22px;background:var(--surface-2)}
+.peek-head{display:flex;align-items:center;gap:8px;padding:0 2px 2px}
+.peek-head strong{font-size:18px;font-weight:800}
+.peek-head .count{padding:2px 8px;border-radius:999px;background:var(--surface);font-size:12px;font-weight:700}
+.peek-habit{display:flex;align-items:center;gap:12px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.peek-habit .habit-icon{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:12px}
+.peek-habit.done{border-color:transparent;background:var(--done-soft)}
+.peek-habit.done .habit-icon{background:var(--surface)}
+.peek-main{flex:1;min-width:0}
+.peek-main strong{display:block;font-size:16px;line-height:1.4}
+.peek-time{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:13px}
+.peek-habit.done .peek-time{color:var(--ink)}
+.peek-group{display:inline-flex;align-items:center;gap:6px;max-width:100%;margin-top:6px;padding:3px 10px 3px 5px;border:1px solid var(--line);border-radius:999px;background:var(--surface);font-size:12px;font-weight:500}
+.peek-group .avatar{color:#fff}
+.peek-group-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.peek-habit .habit-check{flex:none;width:44px;height:44px}
+.peek-habit .habit-check:not(.done){border-color:var(--muted)}
+/* 窄的時候夥伴標籤只留一句，不要被「…」切掉 */
+@media(max-width:480px){.peek-habit{padding:12px}html[lang="en"] .peek-who{display:none}}
+@media(max-width:385px){.peek-who{display:none}}
+@media(max-width:360px){.peek-main strong{font-size:15px}.peek-habit{gap:10px}.peek-habit .habit-icon,.peek-habit .habit-check{width:38px;height:38px}}
+/* 介紹已經說過的話，表單上面不用再說一次 */
+.with-intro [data-entry] #auth-eyebrow,.with-intro [data-entry]:not([data-note]) #auth-subtitle{display:none}
+.with-intro [data-entry]:not([data-note]) #auth-title,.with-intro [data-entry] #auth-subtitle{margin-bottom:20px}
+#auth-title:focus{outline:none}
+
+/* 電腦：左邊介紹，右邊表單，不用多按一下 */
+@media(min-width:900px){
+  .auth-screen.with-intro{display:grid;grid-template-columns:minmax(0,460px) minmax(0,410px);justify-content:center;align-items:start;gap:72px;padding:64px 32px}
+  .with-intro .auth-intro{position:sticky;top:64px}
+  .with-intro .auth-intro h1{font-size:56px}
+  html[lang="en"] .with-intro .auth-intro h1{font-size:48px}
+  .with-intro .intro-text{font-size:17px}
+  .with-intro .intro-peek{margin-top:28px;padding:20px}
+  .with-intro .intro-actions,.with-intro .auth-card .auth-logo>.brand-mark,.with-intro .auth-card .auth-logo>strong{display:none}
+  .with-intro .auth-card{position:relative}
+  .with-intro .auth-card .auth-logo{position:absolute;top:36px;right:36px;margin:0}
+  .with-intro .auth-card h1{padding-right:64px;font-size:24px}
+}
+
+/* ── 從邀請連結來 ── */
+/* 只在註冊和登入時：收驗證信、忘記密碼、驗證碼這些步驟要看到自己的標題，邀請先收起來 */
+.has-invite[data-entry] #auth-eyebrow,.has-invite[data-entry] #auth-title,.has-invite[data-entry]:not([data-note]) #auth-subtitle,.has-invite:not([data-entry]) .invite-banner{display:none}
+.auth-card.has-invite .auth-logo{margin-bottom:24px}
+.has-invite .invite-banner{gap:16px;margin:0 0 24px;padding:0;border:0;border-radius:0;background:transparent}
+.invite-hero{display:grid;gap:10px}
+.invite-hero .avatar.sk{border-radius:50%}
+.invite-loading{height:78px}
+.invite-hero .avatar{width:48px;height:48px;font-size:20px}
+.invite-hero h1{margin:0;font-size:26px;line-height:1.3;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
+.has-invite .invite-habit{padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--surface-2)}
+.has-invite .invite-habit .habit-icon{display:grid;place-items:center;width:48px;height:48px;border-radius:13px}
+.has-invite .invite-habit>div>strong{font-size:17px}
+.has-invite .invite-habit>div>span{font-size:13px}
+.has-invite .invite-banner>p{color:var(--ink);font-size:13px;line-height:1.6}
+.has-invite .invite-banner>p>span{display:block}
+
+/* 右上角的「登入」：已經有帳號的人不用捲到最下面 */
+.auth-card .auth-logo #auth-switch-top{min-height:44px;margin:-8px -8px -8px auto;padding:0 8px;color:var(--accent-strong);font-family:inherit;font-size:14px;font-weight:600}
+.dark-theme .auth-card .auth-logo #auth-switch-top{color:#7cc4ff}
+
+/* ===== 方案 A：手機先看介紹，按「建立帳號」才出現表單 ===== */
+@media(max-width:899px){
+  .with-intro.intro-open{align-items:center;padding:0 24px}
+  .with-intro.intro-open .auth-card{display:none}
+  .with-intro:not(.intro-open) .auth-intro{display:none}
+  .auth-intro{display:flex;flex-direction:column;width:min(420px,100%);height:100vh;height:100svh;max-height:740px;min-height:480px;padding:20px 0 8px}
+  .auth-intro .auth-logo{flex:none}
+  /* 剩下的高度都給 App 畫面，放不下就從下面裁掉，像手機露出上半截 */
+  .intro-peek{flex:1 1 0;min-height:0;margin-top:20px;padding:14px 12px 0;overflow:hidden;border-bottom:0;border-radius:22px 22px 0 0}
+  .intro-actions{position:relative;flex:none;padding-top:16px;border-top:1px solid var(--line)}
+  .intro-actions .primary-btn{min-height:50px;margin:0;font-size:16px}
+  .intro-actions .text-btn{display:block;width:100%;min-height:44px;color:var(--ink);font-family:inherit;font-size:14px;font-weight:600}
+}
+@media(max-width:360px){.has-invite .invite-banner>p{font-size:12px}.with-intro.intro-open{padding:0 20px}.auth-intro .auth-logo{margin-bottom:16px}html[lang="en"] .auth-intro h1{font-size:30px}.intro-text{font-size:14px}.intro-peek{margin-top:16px;padding:12px 10px 0}}

@@ -111,6 +111,21 @@ function dismissToast(toast) {
 }
 // actions：提示裡的按鈕（例如「復原」），按了就執行並收起提示；onClose：提示收起時（不管怎麼收的）呼叫一次
 // details：第二行的小字；group：同一組只留最新一則（連續打卡時不會疊好幾層蓋住畫面）
+// 連按兩下時，第一下已經換了畫面，第二下會落在剛出現的東西上（視窗的背景或按鈕、後面的日曆…）。
+// 換畫面後的短時間內，點在同一個位置的不算；點別的地方、用鍵盤按的照常
+let lastPress = { x: 0, y: 0 };
+document.addEventListener("pointerdown", (event) => { lastPress = { x: event.clientX, y: event.clientY }; }, true);
+function ignoreDoubleClick() {
+  const { x, y } = lastPress;
+  const ignore = (event) => {
+    if (!event.detail || Math.hypot(event.clientX - x, event.clientY - y) > 24) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const types = ["mousedown", "click"];
+  types.forEach((type) => document.addEventListener(type, ignore, true));
+  setTimeout(() => types.forEach((type) => document.removeEventListener(type, ignore, true)), 500);
+}
 function showToast(message, tone = "info", { actions = [], onClose, details = [], group = "" } = {}) {
   if (group) toastRegion.querySelectorAll(`.toast[data-group="${group}"]:not(.leaving)`).forEach(dismissToast);
   const toast = document.createElement("div");
@@ -527,6 +542,7 @@ const authPanelText = {
   onboarding: ["最後一步", "建立你的個人檔案", "取一個暱稱和使用者 ID，朋友可以用 ID 找到你。"],
   "link-existing": ["連結帳號", "連結到原本的帳號", "輸入原本帳號的使用者 ID（或 Email）和密碼。"]
 };
+const SHARE_CHOICE_TEXT = "要不要發到社群，你自己選。";
 const OAUTH_PROVIDERS = { google: "Google", facebook: "Facebook" };
 const HANDLE_PATTERN = /^[a-z0-9._-]{1,30}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -723,7 +739,9 @@ function showAuthPanel(name, { subtitle } = {}) {
   authState.panel = name;
   document.getElementById("auth-eyebrow").textContent = eyebrow;
   document.getElementById("auth-title").textContent = title;
-  document.getElementById("auth-subtitle").textContent = subtitle ?? defaultSubtitle;
+  // 介紹已經說過 Habitly 是什麼，註冊標題下面只留最多人擔心的那一句
+  const note = subtitle ?? (name === "register" && authScreen.classList.contains("with-intro") ? SHARE_CHOICE_TEXT : "");
+  document.getElementById("auth-subtitle").textContent = note || defaultSubtitle;
   let shown = null;
   document.querySelectorAll("[data-auth-panel]").forEach((panel) => {
     const active = panel.dataset.authPanel === name;
@@ -734,6 +752,16 @@ function showAuthPanel(name, { subtitle } = {}) {
   updateOauthBlock();
   updateWebviewNote();
   document.getElementById("auth-footer").classList.toggle("hidden", !entry);
+  const card = document.querySelector(".auth-card");
+  card.toggleAttribute("data-entry", entry);
+  // 這次要特別說明的事（登入過期、這台裝置有本機資料…），有介紹或邀請時也要看得到
+  card.toggleAttribute("data-note", Boolean(note));
+  // 手機還停在介紹時跳到別的步驟：介紹要讓開
+  if (name !== "register") authScreen.classList.remove("intro-open");
+  if (authScreen.classList.contains("with-intro")) queueBackSync();
+  const switchTop = document.getElementById("auth-switch-top");
+  switchTop.classList.toggle("hidden", !entry);
+  switchTop.textContent = name === "register" ? "登入" : "註冊";
   document.getElementById("toggle-auth").textContent = name === "register" ? "已經有帳號？登入" : "還沒有帳號？註冊";
   // 每次打開註冊或建立個人檔案，都要重新確認已滿 18 歲
   if (changed || name === "onboarding") document.querySelectorAll("[data-age-check]").forEach((input) => { input.checked = false; });
@@ -816,6 +844,7 @@ if (supabaseEnabled) {
   loginHandle.placeholder = "you@example.com 或 anlin";
   loginHandle.setAttribute("inputmode", "email");
 }
+document.getElementById("auth-switch-top").addEventListener("click", () => document.getElementById("toggle-auth").click());
 document.getElementById("toggle-auth").addEventListener("click", () => {
   // 自己切換到註冊時，就不是在搬本機資料了
   localStorage.removeItem("habitly-local-import");
@@ -869,6 +898,11 @@ function showHandleHint(form, wrongText = false) {
     const typed = input.value.normalize("NFKC").replace(/^@+/, "").toLowerCase();
     const allowed = typed.replace(/[^a-z0-9._-]/g, "");
     if (input.value !== allowed) input.value = allowed;
+    // 全選著系統取的 ID 時用注音打字，會整個被換掉又清空：放回來，仍然全選
+    if (typed && !allowed && input.dataset.auto) {
+      input.value = input.dataset.auto;
+      input.select();
+    }
     showHandleHint(form, typed !== allowed);
   };
   // 注音這類輸入法還在組字時先不要動，組完再清，不然字會打不出來又不知道原因
@@ -876,6 +910,28 @@ function showHandleHint(form, wrongText = false) {
     if (!event.isComposing) clean();
   });
   input.addEventListener("compositionend", clean);
+  // 還是系統取的那個：第一次點進來就全選，直接打字就能換成自己的。已經在欄位裡再點一次，才是放游標改一部分
+  const selectAuto = () => {
+    if (isAutoHandle(input)) input.select();
+  };
+  let pointed = false;
+  let entered = false;
+  input.addEventListener("pointerdown", (event) => { pointed = event.pointerType === "mouse"; });
+  input.addEventListener("focus", () => {
+    entered = true;
+    // 用滑鼠的等放開再選，才能拖曳選一部分。手指點、Tab 或手機鍵盤的「下一個」進來就現在選
+    if (!pointed) selectAuto();
+  });
+  input.addEventListener("click", () => {
+    // 瀏覽器放游標時會取消全選，再選一次；用拖曳選了一部分的不動
+    if (entered && input.selectionStart === input.selectionEnd) selectAuto();
+    pointed = false;
+    entered = false;
+  });
+  input.addEventListener("blur", () => {
+    pointed = false;
+    entered = false;
+  });
   document.getElementById(`${form}-name`).addEventListener("change", () => fillAutoHandle(form));
 });
 // 驗證碼只留數字；登入時輸入滿 6 碼就直接送出
@@ -1012,9 +1068,12 @@ document.getElementById("signup-resend").addEventListener("click", async (event)
   startCooldown(button);
 });
 // Email 打錯了：回到註冊表單，剛才填的都還在
-document.getElementById("signup-change-email").addEventListener("click", () => {
+function returnToSignup() {
   showAuthPanel("register");
   document.getElementById("register-adult").checked = authState.signupAdult;
+}
+document.getElementById("signup-change-email").addEventListener("click", () => {
+  returnToSignup();
   const input = document.getElementById("register-email");
   input.focus({ preventScroll: true });
   input.select();
@@ -1727,6 +1786,67 @@ function setRecoveryPending(pending) {
   else sessionStorage.removeItem("habitly-recovery");
 }
 
+// ── 第一次來的人：先看到 Habitly 長什麼樣子 ──
+// 示範用的習慣和人名都是虛構的。樣子跟總覽的「今日習慣」一樣，圖示用同一個 habitGlyph
+const INTRO_HABITS = [
+  { name: "飯後散步", time: "20:00–20:30", symbol: "🚶", icon: "mint", done: true, group: true },
+  { name: "閱讀 10 分鐘", time: "整天", symbol: "📖", icon: "orange" },
+  { name: "睡前不滑手機", time: "22:00–22:30", symbol: "🌙", icon: "purple" },
+  { name: "多喝一杯水", time: "整天", symbol: "💧", icon: "blue" }
+];
+function introPeekHtml() {
+  // 人名跟著介面語言換；真的使用者名字不會翻譯，所以不放進 i18n.js
+  const friend = document.documentElement.lang === "en" ? "Mia" : "小米";
+  const rows = INTRO_HABITS.map((habit) => `<div class="peek-habit${habit.done ? " done" : ""}"><span class="habit-icon ${habit.icon}">${habitGlyph(habit)}</span><div class="peek-main"><strong>${habit.name}</strong><span class="peek-time"><span>${habit.time}</span> · <span>每日</span></span>${habit.group ? `<span class="peek-group"><span class="avatar-stack"><span class="avatar avatar-coral done">${friend[0]}</span></span><span class="peek-group-text"><span class="peek-who"><span>你和 ${friend}</span> · </span><span class="peek-today">今天 2/2 完成</span></span></span>` : ""}</div><span class="habit-check${habit.done ? " done" : ""}">${habit.done ? uiIcon("check") : ""}</span></div>`).join("");
+  return `<div class="peek-head"><strong>今日習慣</strong><span class="count">1/4</span></div>${rows}`;
+}
+const authIntro = document.getElementById("auth-intro");
+// 手機一次只看得到介紹或表單；電腦左右並排
+const introStacked = window.matchMedia("(max-width: 899px)");
+// 開機決定顯示註冊、而且不是從邀請或個人頁連結來的，才呼叫
+function openAuthIntro() {
+  document.getElementById("intro-peek").innerHTML = introPeekHtml();
+  authIntro.classList.remove("hidden");
+  authScreen.classList.add("with-intro", "intro-open");
+}
+// 手機：從介紹換到表單。電腦兩邊同時看得到，這個 class 沒有作用
+function closeAuthIntro(panel) {
+  authScreen.classList.remove("intro-open");
+  if (authState.panel !== panel) showAuthPanel(panel);
+  queueBackSync();
+  window.scrollTo(0, 0);
+  const title = document.getElementById("auth-title");
+  title.tabIndex = -1;
+  if (canAutoFocus()) document.querySelector(`[data-auth-panel="${panel}"] input`)?.focus({ preventScroll: true });
+  else title.focus({ preventScroll: true });
+}
+// 登入完成就不再需要介紹
+function endAuthIntro() {
+  authIntro.classList.add("hidden");
+  authScreen.classList.remove("with-intro", "intro-open");
+  queueBackSync();
+}
+document.getElementById("intro-start").addEventListener("click", () => closeAuthIntro("register"));
+document.getElementById("intro-login").addEventListener("click", () => closeAuthIntro("login"));
+introStacked.addEventListener?.("change", () => queueBackSync());
+// 手機的返回：介紹 → 註冊或登入 → 收信、忘記密碼。已經登入、在輸入驗證碼或建立個人檔案時不算
+function authBackDepth() {
+  if (!authScreen.classList.contains("with-intro") || authScreen.classList.contains("intro-open") || !introStacked.matches) return 0;
+  if (["login", "register"].includes(authState.panel)) return 1;
+  return ["signup-sent", "forgot", "forgot-sent"].includes(authState.panel) ? 2 : 0;
+}
+function goBackInAuth() {
+  if (authState.panel === "signup-sent" && authState.signupAdult) {
+    returnToSignup();
+  } else if (authBackDepth() === 2) {
+    showAuthPanel("login");
+  } else {
+    authScreen.classList.add("intro-open");
+    window.scrollTo(0, 0);
+    document.getElementById("intro-start").focus({ preventScroll: true });
+  }
+}
+
 // 這台裝置有沒有人登入或註冊過：第一次來的先顯示註冊，來過的顯示登入。登出不清掉。
 // 更新前就登出的人沒有這個記號，所以登出時間、舊的本機帳號也算
 const KNOWN_DEVICE_KEY = "habitly-known-device";
@@ -1775,8 +1895,10 @@ async function bootSupabaseAuth() {
     // 從邀請連結進來的多半是新朋友：先顯示註冊，上方說明是誰邀請一起做什麼
     const invite = readPendingInvite();
     const profileTarget = invite ? null : readPendingProfile();
+    const firstVisit = !(redirectProblem || error || knownDevice());
+    if (!ended && !invite && !profileTarget && firstVisit) openAuthIntro();
     if (ended) showSessionEnded(ended, { toast: !redirectProblem });
-    else showAuthPanel(invite || profileTarget || !(redirectProblem || error || knownDevice()) ? "register" : "login");
+    else showAuthPanel(invite || profileTarget || firstVisit ? "register" : "login");
     if (invite) renderInviteBanner(invite);
     else if (profileTarget) renderProfileBanner(profileTarget.handle);
     if (error && !ended) showToast(authErrorMessage(error, "無法取得登入狀態，請重新登入。"), "error");
@@ -2195,7 +2317,7 @@ let backTravelTimer = null;
 let backSyncTimer = null;
 let pageLeaving = false;
 function wantedBackDepth() {
-  return document.querySelectorAll(".modal-backdrop.open").length + (currentViewId === "overview" ? 0 : 1);
+  return document.querySelectorAll(".modal-backdrop.open").length + (currentViewId === "overview" ? 0 : 1) + authBackDepth();
 }
 function travelBack(steps) {
   // 等瀏覽器真的退回去再繼續；萬一沒有回應也不會卡住
@@ -2225,7 +2347,8 @@ function queueBackSync() {
   else backSyncTimer = setTimeout(syncBackDepth, 0);
 }
 function goBackOneLayer() {
-  if (postMenuState.button) closePostMenu();
+  if (authBackDepth()) goBackInAuth();
+  else if (postMenuState.button) closePostMenu();
   else if (!closeTopModal() && currentViewId !== "overview") showView("overview");
 }
 window.addEventListener("popstate", (event) => {
@@ -5184,21 +5307,14 @@ function addStarterHabits() {
   // 焦點移到清單本身，不放在打卡圓圈上：連按兩下或按住 Enter、空白鍵都不會誤打卡，再按 Tab 就到第一個習慣
   const list = document.querySelector("#overview .habit-list");
   list.focus({ preventScroll: true });
-  // 用點的連按兩下時，第二下會落在剛換上來的清單：先擋一下。空白鍵的第二下也不要捲動頁面
-  list.style.pointerEvents = "none";
+  // 用點的連按兩下時，第二下不要按到剛換上來的東西。空白鍵的第二下也不要捲動頁面
+  ignoreDoubleClick();
   const keepStill = (event) => {
     if (event.key === " " && event.target === list) event.preventDefault();
   };
   list.addEventListener("keydown", keepStill);
-  const toast = showToast("做完了，點右邊的圓圈打卡", "info", { group: "starter", ...inviteToastOptions(habits[habits.length - 1]) });
-  // 第二下也可能落在提示的「邀請朋友」上：一樣先擋一下，不要自己打開邀請
-  const ignoreClick = (event) => event.stopImmediatePropagation();
-  toast.addEventListener("click", ignoreClick, true);
-  setTimeout(() => {
-    list.style.pointerEvents = "";
-    list.removeEventListener("keydown", keepStill);
-    toast.removeEventListener("click", ignoreClick, true);
-  }, 400);
+  showToast("做完了，點右邊的圓圈打卡", "info", { group: "starter", ...inviteToastOptions(habits[habits.length - 1]) });
+  setTimeout(() => list.removeEventListener("keydown", keepStill), 400);
 }
 // 新增習慣視窗：名稱下面放幾個常見習慣，點一下就填好名稱和圖示，還是可以再改
 const habitSuggestions = document.getElementById("habit-suggestions");
@@ -6846,8 +6962,16 @@ function inviteSummaryHtml(data, { showInviter = true } = {}) {
 }
 // 還沒登入：在登入／註冊畫面上方說明是誰邀請一起做什麼
 async function renderInviteBanner(invite) {
+  // 先把位置留好，讀到之後標題才不會跳
+  const card = document.querySelector(".auth-card");
+  const joinNote = `<p><span>註冊或登入後就會接著加入，不用下載。</span> <span>${SHARE_CHOICE_TEXT}</span></p>`;
+  card.classList.add("has-invite");
+  inviteBanner.innerHTML = `<div class="invite-hero"><span class="avatar sk" aria-hidden="true"></span><h1>朋友邀請你一起養</h1></div><div class="sk invite-loading" aria-hidden="true"></div>${joinNote}`;
+  inviteBanner.classList.remove("hidden");
   const { data, error } = await supabaseClient.rpc("get_habitly_invite", { target_group: invite.group, inviter_handle: invite.from || null });
   if (error || !data) {
+    card.classList.remove("has-invite");
+    inviteBanner.classList.add("hidden");
     // 連結失效就不用再提；只是暫時連不上的話先留著，登入後再試
     if (!error) {
       localStorage.removeItem(PENDING_INVITE_KEY);
@@ -6856,8 +6980,9 @@ async function renderInviteBanner(invite) {
     return;
   }
   if (document.body.classList.contains("authenticated")) return;
-  inviteBanner.innerHTML = `${inviteSummaryHtml(data)}<p>註冊或登入後就會接著加入。</p>`;
-  inviteBanner.classList.remove("hidden");
+  const inviter = data.inviter;
+  const inviterName = inviter?.name || inviter?.handle || "";
+  inviteBanner.innerHTML = `<div class="invite-hero">${inviter ? `<span class="avatar ${safeAvatarColor(inviter.color)}">${avatarFace(inviter, inviterName || "朋友")}</span>` : ""}<h1>${inviterName ? escapeHtml(`${inviterName} 邀請你一起養`) : "朋友邀請你一起養"}</h1></div>${inviteSummaryHtml(data, { showInviter: false })}${joinNote}`;
   slideIn(inviteBanner, { dy: 6, duration: 240 });
 }
 // 還沒登入、從個人頁連結進來：說明登入後會看到誰的頁面（訪客查不到對方的名字）
@@ -6868,6 +6993,8 @@ function renderProfileBanner(handle) {
 }
 // 登入完成：邀請連結優先，其次是個人頁連結
 async function resumePendingLinks(user) {
+  document.querySelector(".auth-card").classList.remove("has-invite");
+  endAuthIntro();
   inviteBanner.classList.add("hidden");
   // 內建瀏覽器裡把邀請放在網址上（updateWebviewNote），登入後就不需要了
   if (inAppBrowser()) history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
@@ -7042,6 +7169,7 @@ function openInviteShare(habit) {
   else showInviteConfirm(habit);
   inviteModal.classList.add("open");
   focusInviteModal();
+  ignoreDoubleClick();
 }
 // 焦點移進視窗：只用鍵盤時，下一個 Tab 就是視窗裡的按鈕
 function focusInviteModal() {
