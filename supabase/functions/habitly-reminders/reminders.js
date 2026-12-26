@@ -84,6 +84,97 @@ function addDays(key, days) {
   return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
+// ── 提醒的文字：行銷部寫的，每一種有好幾句輪流 ──
+// 沒開推播的裝置由 App 的 checkHabitReminders 自己跳提醒，文字是另外一份。
+// 改的時候要守住：
+//   • 除了 start（習慣快開始），都不能出現習慣名稱：鎖定畫面旁人看得到
+//   • missed、missed2、afternoon、evening 的數量是「這一則提醒了幾個」，也可能是昨天跨過午夜的習慣，
+//     不能寫「今天還有」「只剩」「做完就全部完成」
+//   • daily 的數量只算到使用者選的時間，可以寫「今天還有」，不能寫「做完就全部完成」
+//   • missed2 不能寫「今天不會再吵你」：別的習慣還是會提醒
+
+// [中文標題, 中文內文, 英文標題, 英文內文]。沒有時段時，連括號一起拿掉
+const START_COPY = [
+  ["快到囉 👋", "「{habit}」再 {minutes} 分鐘開始（{range}）", "Coming right up 👋", "\"{habit}\" starts in {minutes} min ({range})"],
+  ["先跟你說一聲", "「{habit}」{minutes} 分鐘後開始（{range}）", "Just a heads-up", "\"{habit}\" is {minutes} min away ({range})"],
+  ["手邊的事收個尾吧", "{minutes} 分鐘後是「{habit}」（{range}）", "Time to wrap things up", "{minutes} min until \"{habit}\" ({range})"],
+  ["先伸個懶腰 🙆", "「{habit}」{minutes} 分鐘後見（{range}）", "Stretch break first 🙆", "\"{habit}\" time in {minutes} min ({range})"],
+  ["等等見！", "「{habit}」{minutes} 分鐘後登場（{range}）", "See you in a bit!", "\"{habit}\" is up in {minutes} min ({range})"]
+];
+// 剩 START_NOW_MINUTES 分鐘以內用這一句，不寫分鐘數
+const START_NOW_MINUTES = 2;
+const START_NOW_COPY = ["準備開始囉 👋", "「{habit}」馬上開始（{range}）", "Here we go 👋", "\"{habit}\" is about to start ({range})"];
+
+// [中文標題, 中文內文, 英文標題, 英文內文（1 個）, 英文內文（2 個以上）]
+const COUNT_COPY = {
+  // 過了時間，第一次提醒
+  missed: [
+    ["小小提醒 ✋", "有 {count} 個習慣還沒打卡，有空再來就好", "A tiny nudge ✋", "1 habit isn't checked in yet. Whenever you're free.", "{count} habits aren't checked in yet. Whenever you're free."],
+    ["做完了嗎？", "有 {count} 個習慣還沒打卡，做好了點一下就行", "All done?", "1 habit isn't checked in yet. If you did it, just tap.", "{count} habits aren't checked in yet. If you did them, just tap."],
+    ["咚咚，是我 👋", "有 {count} 個習慣還空著，方便時看一下", "Knock knock, it's me 👋", "1 habit is still open. Take a look when you can.", "{count} habits are still open. Take a look when you can."],
+    ["不急，慢慢來", "{count} 個習慣還沒打卡，晚一點做也算", "No rush", "1 habit isn't checked in yet. Later still counts.", "{count} habits aren't checked in yet. Later still counts."],
+    ["幫你記著呢 📝", "有 {count} 個習慣還沒打卡，忙完再說", "Keeping track for you 📝", "1 habit isn't checked in yet. Finish what you're doing first.", "{count} habits aren't checked in yet. Finish what you're doing first."],
+    ["幫你留了位子", "有 {count} 個習慣還沒打卡，想到再來坐坐", "Saved you a seat", "1 habit isn't checked in yet. Drop by anytime.", "{count} habits aren't checked in yet. Drop by anytime."]
+  ],
+  // 同一個習慣第二次
+  missed2: [
+    ["小聲說一句 🤫", "有 {count} 個習慣還沒打卡，剩下的交給你囉", "Just a whisper 🤫", "1 habit isn't checked in yet. Over to you.", "{count} habits aren't checked in yet. Over to you."],
+    ["說不定你早就做了", "{count} 個習慣還沒打卡，補按一下就好 👆", "Maybe you already did it", "1 habit isn't checked in yet. One tap does it 👆", "{count} habits aren't checked in yet. One tap each does it 👆"],
+    ["先喘口氣也可以 🍵", "{count} 個習慣還空著，之後也能補打卡", "Catch your breath first 🍵", "1 habit is still open. You can check in late, too.", "{count} habits are still open. You can check in late, too."],
+    ["我只是路過 🐾", "順便說一下，有 {count} 個習慣還沒打卡", "Just passing by 🐾", "By the way, 1 habit isn't checked in yet.", "By the way, {count} habits aren't checked in yet."],
+    ["沒空也沒關係", "{count} 個習慣還沒打卡，做一點點也很好", "Busy? That's okay", "1 habit isn't checked in yet. A little bit is great too.", "{count} habits aren't checked in yet. A little bit is great too."]
+  ],
+  // 下午、晚上的時段各看一次
+  afternoon: [
+    ["午安 👋", "有 {count} 個習慣還沒打卡，找個空檔就好", "Good afternoon 👋", "1 habit isn't checked in yet. Any spare moment works.", "{count} habits aren't checked in yet. Any spare moment works."],
+    ["午後小暫停 ☕", "起來走走，順便看看還沒打卡的 {count} 個習慣", "Afternoon pause ☕", "Get up, look around, then peek at the 1 habit still open.", "Get up, look around, then peek at the {count} habits still open."],
+    ["眼睛休息一下 👀", "先看遠方，再看還沒打卡的 {count} 個習慣", "Rest your eyes 👀", "Look out the window, then at the 1 habit still open.", "Look out the window, then at the {count} habits still open."],
+    ["下午還長得很", "{count} 個習慣還沒打卡，晚點做也可以", "Plenty of day left", "1 habit isn't checked in yet. Later is fine too.", "{count} habits aren't checked in yet. Later is fine too."]
+  ],
+  evening: [
+    ["晚上囉 🌙", "有 {count} 個習慣還沒打卡，照你的步調來", "Good evening 🌙", "1 habit isn't checked in yet. Go at your own pace.", "{count} habits aren't checked in yet. Go at your own pace."],
+    ["今天辛苦了", "{count} 個習慣還沒打卡，有力氣再做就好", "You made it through the day", "1 habit isn't checked in yet. Only if you're up for it.", "{count} habits aren't checked in yet. Only if you're up for it."],
+    ["吃飽了嗎 🍚", "休息一下，再看看還沒打卡的 {count} 個習慣", "Had dinner yet? 🍚", "Take a break, then peek at the 1 habit still open.", "Take a break, then peek at the {count} habits still open."],
+    ["先坐下來歇一下 🍵", "有 {count} 個習慣還沒打卡，等等再看就好", "Sit down for a minute 🍵", "1 habit isn't checked in yet. It can wait a bit.", "{count} habits aren't checked in yet. They can wait a bit."]
+  ],
+  // 使用者自己選的時間
+  daily: [
+    ["約好的時間到囉 ⏰", "今天還有 {count} 個習慣沒打卡，來看看吧", "It's our usual time ⏰", "1 habit left to check in today. Come take a look.", "{count} habits left to check in today. Come take a look."],
+    ["今日習慣快報 📣", "還有 {count} 個習慣沒打卡。以上，報告完畢", "Today's habit report 📣", "1 habit left to check in. End of report.", "{count} habits left to check in. End of report."],
+    ["我來報到了 ✋", "今天還有 {count} 個習慣，先做兩分鐘也可以", "Reporting in ✋", "1 habit left today. Even two minutes is a start.", "{count} habits left today. Even two minutes is a start."],
+    ["嗨，又見面了", "今天還有 {count} 個習慣沒打卡，做完來點一下", "Hi, me again", "1 habit left to check in today. Tap it when you're done.", "{count} habits left to check in today. Tap them when you're done."],
+    ["習慣小鬧鐘 🐣", "今天還有 {count} 個習慣沒打卡，照你的步調來", "Your little habit alarm 🐣", "1 habit left to check in today. Go at your own pace.", "{count} habits left to check in today. Go at your own pace."],
+    ["借我十秒鐘", "今天還有 {count} 個習慣沒打卡。好，說完了", "Got ten seconds?", "1 habit left to check in today. Okay, that's it.", "{count} habits left to check in today. Okay, that's it."]
+  ]
+};
+
+// 把 {名稱} 換成內容。只換一輪：習慣名稱裡剛好有 {range}、$& 這類字也照原樣顯示
+export function fillCopy(text, values) {
+  return text.replace(/\{(\w+)\}/g, (match, name) => String(values[name] ?? match));
+}
+
+// 輪到哪一句：不用亂數，同一則晚幾分鐘補送也一樣。seed 決定從哪句開始，每天往下一句。
+// 同一天的第 2、3 則（nth 是 1、2）跳著選，才不會剛好是隔天的那句：先 0、2、4，再 5、3、1
+function rotate(list, seed, key, nth = 0) {
+  const turn = nth % list.length;
+  const step = turn * 2 < list.length ? turn * 2 : (list.length - 1 - turn) * 2 + 1;
+  return list[(Math.floor(fraction(seed) * list.length) + Date.parse(key) / 86_400_000 + step) % list.length];
+}
+
+export function startCopy(english, { habitId, key, name, minutes, range }) {
+  const [title, body, titleEn, bodyEn] = minutes <= START_NOW_MINUTES ? START_NOW_COPY : rotate(START_COPY, `${habitId}|start`, key);
+  const text = english ? bodyEn : body;
+  return {
+    title: english ? titleEn : title,
+    body: fillCopy(range ? text : text.replace(/ ?[（(]\{range\}[）)]/, ""), { habit: name, minutes, range })
+  };
+}
+
+export function countCopy(kind, english, { userId, key, count, nth }) {
+  const [title, body, titleEn, one, many] = rotate(COUNT_COPY[kind], `${userId}|${kind}`, key, nth);
+  return { title: english ? titleEn : title, body: fillCopy(english ? (count === 1 ? one : many) : body, { count }) };
+}
+
 // 這個使用者接下來 LEAD_MINUTES 分鐘內要開始、還沒完成的習慣，快開始的在前面。任何時間都提醒；
 // 剛過午夜就開始的習慣，前一天深夜就要提醒，而且要不要做看的是習慣那天。
 // key 是習慣那天的日期，start 是那天的開始時間（HH:MM），index.ts 用這兩個記「提醒過了」
@@ -109,16 +200,13 @@ function remindersOn(data, key, minutes) {
     if (isUntouchedSample(habit) && start === clockMinutes(SAMPLE_HABITS.get(habit.id).time)) return [];
     const name = String(habit.name || "").slice(0, 60);
     const range = source.startTime && source.endTime ? `${source.startTime}–${source.endTime}` : "";
-    const body = english
-      ? `"${name}" starts in ${minutesLeft} min${range ? ` (${range})` : ""}`
-      : `「${name}」再 ${minutesLeft} 分鐘開始${range ? `（${range}）` : ""}`;
     return [{
       key,
       habitId: String(habit.id),
       start: clockText(start),
       minutesLeft,
       // App 的 checkHabitReminders 用一樣的 tag：兩邊都送時，後到的只會蓋掉前一則，不會響兩次
-      payload: { title: english ? "Habitly reminder" : "Habitly 習慣提醒", body, tag: `reminder-${habit.id}-${key}` }
+      payload: { ...startCopy(english, { habitId: habit.id, key, name, minutes: minutesLeft, range }), tag: `reminder-${habit.id}-${key}` }
     }];
   }).sort((a, b) => a.minutesLeft - b.minutesLeft);
 }
@@ -213,20 +301,18 @@ function justReached(at, minutes) {
 
 // 固定時間的每日提醒現在該不該送；不用送就回傳 null。選了不定時的人不送這個。
 // 只寫數量，不寫習慣名稱（鎖定畫面旁人看得到）
-export function dailyReminder(data, { key, minutes }) {
+export function dailyReminder(data, { key, minutes }, userId) {
   const at = dailyReminderMinutes(data?.settings);
   if (at < 0 || randomReminderOn(data.settings) || !justReached(at, minutes)) return null;
   // 和選的時間比，不和現在比：晚幾分鐘補送時，剛開始的習慣也不會突然算進來
   const count = unfinishedCount(data, key, at);
   if (!count) return null;
-  const english = data.settings.language === "en";
   return {
     id: DAILY_ID,
     key,
     count,
     payload: {
-      title: english ? "Habitly daily reminder" : "Habitly 每日提醒",
-      body: english ? `${count} habit${count === 1 ? "" : "s"} left today` : `今天還有 ${count} 個習慣沒完成`,
+      ...countCopy("daily", data.settings.language === "en", { userId, key, count }),
       tag: `daily-${key}`,
       url: "./"
     }
@@ -256,6 +342,25 @@ export function mayRemindUnfinished(data, local, userId) {
     .some(({ from }) => remindTimes(from, slots).some(({ at }) => minutes >= at && minutes < at + HABIT_GAP_MINUTES + 2 * GRACE_MINUTES)));
 }
 
+// 這一則是哪一種、今天的第幾則同一種（文字才會換）：全部都是第二次 → missed2；有習慣是因為下午或晚上的時段送的 →
+// afternoon、evening；其他 → missed。第幾則從送出紀錄推算，同一分鐘登記的就是同一則
+function unfinishedKind(local, sent, { allSecond, slot }) {
+  const today = new Map();
+  for (const { id, minutesAgo } of sent) {
+    const at = local.minutes - minutesAgo;
+    if (at >= 0) today.set(at, [...(today.get(at) || []), id]);
+  }
+  const earlier = [...today];
+  const isSlot = (id) => RANDOM_WINDOWS.some(([from]) => id === `@random-${from / 60}`);
+  const isSecond = (ids) => !ids.some((id) => id.startsWith("@unfinished-1-"));
+  if (allSecond) return { kind: "missed2", nth: earlier.filter(([, ids]) => isSecond(ids)).length };
+  if (slot) {
+    const seen = earlier.find(([, ids]) => ids.includes(slot));
+    return { kind: slot === "@random-12" ? "afternoon" : "evening", nth: seen ? earlier.filter(([at]) => at >= seen[0]).length : 0 };
+  }
+  return { kind: "missed", nth: earlier.filter(([, ids]) => !isSecond(ids) && !ids.some(isSlot)).length };
+}
+
 // 不定時提醒現在要送什麼；不用送就回傳 null。同時要提醒的習慣合併成一則，數量就是這一則提醒了幾個。
 // sent 是這個人今天、昨天的送出紀錄 { id, key, minutesAgo }；records 是送之前要登記的 { id, key }：
 //   • @unfinished-1-習慣 id、@unfinished-2-習慣 id：那個習慣那天的第幾次，登記不進第 3 次
@@ -264,6 +369,8 @@ export function unfinishedReminder(data, local, userId, sent) {
   if (!randomReminderOn(data?.settings)) return null;
   const records = new Map();
   let count = 0;
+  let allSecond = true;
+  let slot = "";
   for (const { key, minutes, slots } of randomDays(local, userId)) {
     const onDay = sent.filter((row) => row.key === key).map((row) => ({ id: row.id, at: minutes - row.minutesAgo }));
     const used = new Set(onDay.map((row) => row.id));
@@ -286,17 +393,18 @@ export function unfinishedReminder(data, local, userId, sent) {
       add(next);
       due.forEach(({ id }) => id && !used.has(id) && add(id));
       count += 1;
+      if (!past.length) allSecond = false;
+      // 昨天的習慣不看時段：凌晨送的才不會寫「午安」
+      if (key === local.key) slot = due.find(({ id }) => id)?.id || slot;
     }
   }
   if (!count) return null;
-  const english = data.settings.language === "en";
+  const { kind, nth } = unfinishedKind(local, sent, { allSecond, slot });
   return {
     records: [...records.values()],
     count,
     payload: {
-      title: english ? "Habitly reminder" : "Habitly 提醒",
-      // 不寫「今天還有」：時間還沒過、已經提醒過兩次的習慣不算在內
-      body: english ? `${count} habit${count === 1 ? "" : "s"} still to do` : `有 ${count} 個習慣還沒完成`,
+      ...countCopy(kind, data.settings.language === "en", { userId, key: local.key, count, nth }),
       // 每一則的 tag 都不同（加上送出的時間）：iPhone 上同一個 tag 的第二則可能只換掉內容、不會響。
       // 同一則重複送到時 tag 一樣，只會蓋掉，不會響兩次
       tag: `random-${local.key}-${clockText(local.minutes).replace(":", "")}`,
@@ -305,12 +413,12 @@ export function unfinishedReminder(data, local, userId, sent) {
   };
 }
 
-// 使用者在設定按「傳送測試通知」。tag 每次不同，不然第二次會悄悄蓋掉第一次、不會響
+// 使用者在設定按「傳送測試通知」。標題不要改：App 的測試視窗請使用者照這個標題找。tag 每次不同，不然第二次會悄悄蓋掉第一次、不會響
 export function testPayload(language, id) {
   const english = language === "en";
   return {
     title: english ? "Habitly test" : "Habitly 測試通知",
-    body: english ? "If you can see this, this device gets notifications." : "看到這則，代表這台裝置收得到通知。",
+    body: english ? "Hi, can you see me? This device gets notifications 🙌" : "嗨，看得到我嗎？這台裝置收得到通知 🙌",
     tag: `test-${id}`,
     url: "./"
   };

@@ -7,7 +7,7 @@
 import postgres from "npm:postgres@3.4.5";
 import { generateVapidKeys, importVapidKeys, sendWebPush } from "./webpush.js";
 import { INACTIVE_DAYS, dailyReminder, isPushEndpoint, localNow, mayRemindUnfinished, testPayload, unfinishedReminder, upcomingReminders } from "./reminders.js";
-import { socialPayloads } from "./social.js";
+import { recipientCode, socialPayloads } from "./social.js";
 
 // VAPID 規定要附上聯絡方式；用 App 的網址，不放個人信箱
 const SUBJECT = "https://alan123456789581-glitch.github.io/Habitly/";
@@ -31,7 +31,8 @@ async function loadVapid(row: { public_key: string | null; private_jwk: JsonWebK
     publicKey = saved.public_key;
     privateJwk = saved.private_jwk;
   }
-  return importVapidKeys(publicKey, privateJwk);
+  // secret 只用來算推播的收件代碼（recipientCode）
+  return { ...await importVapidKeys(publicKey, privateJwk), secret: privateJwk.d };
 }
 
 const timedFetch: typeof fetch = (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(10_000) });
@@ -135,7 +136,7 @@ async function sendTests(vapid: Awaited<ReturnType<typeof importVapidKeys>>) {
 // 社群通知：先標記「處理過了」再送，排程重疊也不會重複；
 // 只看 15 分鐘內還沒讀過的，沒開社群通知或沒有訂閱裝置的只標記、不送。
 // 時間到了還沒輪到的，把標記拿掉，下一分鐘再送。postponed 是這樣的則數
-async function sendSocial(vapid: Awaited<ReturnType<typeof importVapidKeys>>, stopAt: number) {
+async function sendSocial(vapid: Awaited<ReturnType<typeof loadVapid>>, stopAt: number) {
   const counts = { items: 0, sent: 0, removed: 0, failed: 0, skipped: 0, postponed: 0 };
   const items = await sql`
     with claimed as (
@@ -171,7 +172,8 @@ async function sendSocial(vapid: Awaited<ReturnType<typeof importVapidKeys>>, st
     }
     const devices = subscriptions.filter((subscription) => subscription.user_id === userId);
     // 手機關機或沒網路時，推播服務最多保留一天
-    for (const payload of socialPayloads(list, list[0].language)) await deliver(devices, payload, vapid, counts, 24 * 60 * 60);
+    const to = await recipientCode(vapid.secret, userId);
+    for (const payload of socialPayloads(list, list[0].language)) await deliver(devices, { ...payload, to }, vapid, counts, 24 * 60 * 60);
   }, () => { counts.failed += 1; });
   counts.postponed = postponed.length;
   if (postponed.length) {
@@ -283,9 +285,10 @@ async function claimUnfinished(user: Reminded, now: Date) {
       select habit_id as id, local_date::text as key, sent_at from public.habitly_push_sent
       where user_id = ${user.user_id}::uuid and local_date between ${local.key}::date - 1 and ${local.key}::date
         and (habit_id like '@unfinished-%' or habit_id like '@random-%')`;
-    const minuteOf = (date: Date) => Math.floor(date.getTime() / 60_000);
+    // 用當地時鐘算「幾分鐘前」，不用實際經過的時間：秋天時鐘調慢的那晚，同一個 1:30 會來兩次，第二次才認得出送過了
+    const clock = ({ key, minutes }: { key: string; minutes: number }) => Date.parse(key) / 60_000 + minutes;
     const reminder = unfinishedReminder(user.data, local, user.user_id,
-      sent.map((row) => ({ id: row.id, key: row.key, minutesAgo: minuteOf(now) - minuteOf(new Date(row.sent_at)) })));
+      sent.map((row) => ({ id: row.id, key: row.key, minutesAgo: clock(local) - clock(localNow(user.time_zone, new Date(row.sent_at))) })));
     if (!reminder) return null;
     try {
       await sql`
@@ -312,7 +315,7 @@ async function sendReminders(vapid: Awaited<ReturnType<typeof importVapidKeys>>,
   const dailyDue: { user: Reminded; daily: ReturnType<typeof dailyReminder> }[] = [];
   await forEachSafely("計算提醒", users, async (user) => {
     const local = localNow(user.time_zone, now);
-    const daily = dailyReminder(user.data, local);
+    const daily = dailyReminder(user.data, local, user.user_id);
     if (daily || mayRemindUnfinished(user.data, local, user.user_id)) dailyDue.push({ user, daily });
     const reminders = upcomingReminders(user.data, local);
     if (reminders.length) habitDue.push({ user, reminders });
@@ -380,7 +383,7 @@ Deno.serve(async (request) => {
     if (options?.dryRun === true) {
       if (options.social) return Response.json({ social: socialPayloads(options.social, options.language) });
       const local = localNow(options.timeZone || "Asia/Taipei", now);
-      return Response.json({ local, reminders: upcomingReminders(options.data, local), daily: dailyReminder(options.data, local) || unfinishedReminder(options.data, local, options.userId, options.sent || []) });
+      return Response.json({ local, reminders: upcomingReminders(options.data, local), daily: dailyReminder(options.data, local, options.userId) || unfinishedReminder(options.data, local, options.userId, options.sent || []) });
     }
 
     // 測試通知、社群通知、提醒同時進行、互不影響：其中一個出錯或卡住，其他的照樣送
