@@ -8,6 +8,10 @@ if (window.top !== window.self) {
     // 被別的網域嵌入時改不了外層網址，畫面維持隱藏
   }
 }
+// 網路字型載好才換上；抓不到就一直用手機內建的字，App 照常能用
+const webFonts = document.getElementById("web-fonts");
+if (webFonts.sheet) webFonts.media = "all";
+else webFonts.addEventListener("load", () => { webFonts.media = "all"; }, { once: true });
 const pad = (value) => String(value).padStart(2, "0");
 
 // ───────────── 動畫與提示訊息 ─────────────
@@ -113,18 +117,20 @@ function dismissToast(toast) {
 // details：第二行的小字；group：同一組只留最新一則（連續打卡時不會疊好幾層蓋住畫面）
 // 連按兩下時，第一下已經換了畫面，第二下會落在剛出現的東西上（視窗的背景或按鈕、後面的日曆…）。
 // 換畫面後的短時間內，點在同一個位置的不算；點別的地方、用鍵盤按的照常
-let lastPress = { x: 0, y: 0 };
-document.addEventListener("pointerdown", (event) => { lastPress = { x: event.clientX, y: event.clientY }; }, true);
+// 時間看手指真的按下和放開的時刻：很久以前按的不算，手機卡住時晚一點才處理到的第二下也擋得到
+let lastPress = { x: 0, y: 0, at: -Infinity };
+document.addEventListener("pointerdown", (event) => { lastPress = { x: event.clientX, y: event.clientY, at: event.timeStamp }; }, true);
+document.addEventListener("pointerup", (event) => { lastPress.at = event.timeStamp; }, true);
 function ignoreDoubleClick() {
-  const { x, y } = lastPress;
+  const { x, y, at } = lastPress;
   const ignore = (event) => {
-    if (!event.detail || Math.hypot(event.clientX - x, event.clientY - y) > 24) return;
+    if (!event.detail || event.timeStamp - at > 500 || Math.hypot(event.clientX - x, event.clientY - y) > 24) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
   const types = ["mousedown", "click"];
   types.forEach((type) => document.addEventListener(type, ignore, true));
-  setTimeout(() => types.forEach((type) => document.removeEventListener(type, ignore, true)), 500);
+  setTimeout(() => types.forEach((type) => document.removeEventListener(type, ignore, true)), 1000);
 }
 function showToast(message, tone = "info", { actions = [], onClose, details = [], group = "" } = {}) {
   if (group) toastRegion.querySelectorAll(`.toast[data-group="${group}"]:not(.leaving)`).forEach(dismissToast);
@@ -753,7 +759,8 @@ function showAuthPanel(name, { subtitle } = {}) {
   updateWebviewNote();
   document.getElementById("auth-footer").classList.toggle("hidden", !entry);
   const card = document.querySelector(".auth-card");
-  card.toggleAttribute("data-entry", entry);
+  if (entry) card.dataset.entry = name;
+  else delete card.dataset.entry;
   // 這次要特別說明的事（登入過期、這台裝置有本機資料…），有介紹或邀請時也要看得到
   card.toggleAttribute("data-note", Boolean(note));
   // 手機還停在介紹時跳到別的步驟：介紹要讓開
@@ -846,6 +853,7 @@ if (supabaseEnabled) {
 }
 document.getElementById("auth-switch-top").addEventListener("click", () => document.getElementById("toggle-auth").click());
 document.getElementById("toggle-auth").addEventListener("click", () => {
+  ignoreDoubleClick();
   // 自己切換到註冊時，就不是在搬本機資料了
   localStorage.removeItem("habitly-local-import");
   showAuthPanel(authState.panel === "register" ? "login" : "register");
@@ -1669,6 +1677,8 @@ function finishRemoteLogin(user) {
   Object.assign(profile, appData.user);
   normalizeHabitData();
   document.body.classList.add("authenticated");
+  // 在登入或註冊的表單往下捲過：總覽要從最上面開始看
+  window.scrollTo(0, 0);
   const defaultsApplied = applyNotificationDefaults();
   adoptAccountSettings();
   safeSetItem("habitly-settings", JSON.stringify(settings));
@@ -1692,7 +1702,7 @@ function finishRemoteLogin(user) {
     saveRemoteData();
   }
   announceNotificationDefaults();
-  resumePendingLinks(user);
+  resumePendingLinks(user).finally(() => startSetupAsk(user));
   resumePendingShares();
 }
 
@@ -1811,6 +1821,7 @@ function openAuthIntro() {
 }
 // 手機：從介紹換到表單。電腦兩邊同時看得到，這個 class 沒有作用
 function closeAuthIntro(panel) {
+  ignoreDoubleClick();
   authScreen.classList.remove("intro-open");
   if (authState.panel !== panel) showAuthPanel(panel);
   queueBackSync();
@@ -2167,8 +2178,12 @@ async function createRemoteProfile(user, { name, handle }) {
   localStorage.removeItem("habitly-local-import");
   saveAppDataCopy();
   safeSetItem("habitly-profile", JSON.stringify(appData.user));
+  // 剛建立帳號：進到總覽後教他加到主畫面
+  supabaseUser = user;
+  saveReminderNudgeMemo({ installOffer: Date.now() });
   finishRemoteLogin(user);
-  showToast(localImport ? "已把這台裝置上的習慣和紀錄帶進雲端帳號" : `歡迎加入 Habitly，${name}！`, "success");
+  if (localImport) showToast("已把這台裝置上的習慣和紀錄帶進雲端帳號", "success");
+  else showToast(`歡迎加入 Habitly，${name}！`, "success", { group: "welcome" });
   showLoginNotices(user);
 }
 
@@ -2305,6 +2320,7 @@ function showView(viewId) {
   });
   window.scrollTo({ top: 0 });
   queueBackSync();
+  queueSetupAsk();
 }
 
 // ───────────── 手機的返回鍵和返回手勢 ─────────────
@@ -5585,7 +5601,7 @@ function updateEmailNudge() {
   const user = accountSecurity.user || supabaseUser;
   const snoozedUntil = Number(localStorage.getItem(EMAIL_NUDGE_KEY) || 0);
   const expired = pendingEmailExpired(user);
-  nudge.hidden = !supabaseEnabled || !user || accountHasRealEmail(user) || (Boolean(user.new_email) && !expired) || Date.now() < snoozedUntil;
+  nudge.hidden = !supabaseEnabled || !user || nudgesQuiet() || accountHasRealEmail(user) || (Boolean(user.new_email) && !expired) || Date.now() < snoozedUntil;
   document.getElementById("email-nudge-hint").textContent = expired ? "上次的確認信已經過期，請重新寄一次。" : "忘記密碼時才收得到重設信。";
 
   updateInstallNudge();
@@ -5610,6 +5626,10 @@ const INSTALL_NUDGE_KEY = "habitly-install-nudge-later";
 const INSTALL_NUDGE_SNOOZE = 14 * 24 * 60 * 60 * 1000;
 const installModal = document.getElementById("install-modal");
 let deferredInstallPrompt = null;
+// 「立即安裝」和它下面那句「沒有反應的話…」一起出現、一起收起
+function showInstallNow(visible) {
+  ["install-now", "install-or"].forEach((id) => document.getElementById(id).classList.toggle("hidden", !visible));
+}
 function isIOSDevice() {
   return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 }
@@ -5644,7 +5664,7 @@ function updateInstallNudge() {
   const standalone = runningStandalone();
   const snoozedUntil = Number(localStorage.getItem(INSTALL_NUDGE_KEY) || 0);
   const otherNudgeShown = !document.getElementById("email-nudge").hidden || !document.getElementById("reminder-nudge").hidden;
-  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || otherNudgeShown || emailNudgeJustClosed() || Date.now() < snoozedUntil || !installNudgeReady();
+  nudge.hidden = standalone || !(isIOSDevice() || isAndroidDevice()) || otherNudgeShown || nudgesQuiet() || emailNudgeJustClosed() || Date.now() < snoozedUntil || !installNudgeReady();
   document.getElementById("install-nudge-open").textContent = deferredInstallPrompt ? "安裝" : "看怎麼安裝";
   document.getElementById("install-setting-row").classList.toggle("hidden", standalone);
 }
@@ -5658,7 +5678,9 @@ function focusLost() {
   const focused = document.activeElement;
   return !focused || focused === document.body || !focused.getClientRects().length;
 }
-function focusHabitList() {
+function focusHabitList({ from } = {}) {
+  // 視窗正在淡出，裡面的按鈕還算看得到：先放開焦點
+  if (from?.contains(document.activeElement)) document.activeElement.blur();
   if (!focusLost() || currentViewId !== "overview" || document.querySelector(".modal-backdrop.open")) return;
   document.querySelector("#overview .habit-list").focus({ preventScroll: true });
 }
@@ -5666,8 +5688,9 @@ function selectInstallTab(platform) {
   document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.installTab === platform)));
   document.querySelectorAll("[data-install-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.installPanel !== platform));
 }
-// reminder：從通知卡片進來，上方改說明加好之後還要做什麼
-function openInstallGuide({ reminder = false } = {}) {
+// reminder：從通知卡片進來，上方改說明加好之後還要做什麼。welcome：剛建立帳號，自己跳出來的
+function openInstallGuide({ reminder = false, welcome = false } = {}) {
+  setupAsk.installWelcome = welcome;
   const standalone = runningStandalone();
   const mobile = isIOSDevice() || isAndroidDevice();
   const warning = document.getElementById("install-warning");
@@ -5677,14 +5700,30 @@ function openInstallGuide({ reminder = false } = {}) {
     : "";
   warning.textContent = message;
   warning.classList.toggle("hidden", !message);
-  document.getElementById("install-intro").classList.toggle("hidden", standalone || reminder);
+  document.getElementById("install-intro").classList.toggle("hidden", standalone || reminder || welcome);
+  document.getElementById("install-welcome").classList.toggle("hidden", !welcome);
+  document.getElementById("install-foot").classList.toggle("hidden", !welcome);
   document.getElementById("install-saved").classList.toggle("hidden", standalone || !reminder);
-  document.getElementById("install-ios-last").textContent = reminder ? "從主畫面打開 Habitly，登入後按「開啟通知」" : "從主畫面打開 Habitly，登入後到「設定」開啟通知";
+  document.getElementById("install-ios-last").textContent = reminder ? "從主畫面打開 Habitly，登入後按「開啟通知」"
+    : anyNotificationOn() ? "從主畫面打開 Habitly，重新登入後，會問你要不要開通知"
+    : "從主畫面打開 Habitly，登入後到「設定」開啟通知";
   document.querySelector(".install-tabs").classList.toggle("hidden", standalone);
   document.getElementById("install-done").classList.toggle("hidden", !standalone);
-  document.getElementById("install-now").classList.toggle("hidden", !(deferredInstallPrompt && isAndroidDevice()));
+  showInstallNow(Boolean(deferredInstallPrompt) && isAndroidDevice());
   selectInstallTab(standalone ? "" : isAndroidDevice() ? "android" : "ios");
   installModal.classList.add("open");
+  installModal.querySelector(".modal").scrollTop = 0;
+  // 自己跳出來的：焦點放在視窗本身，不放在任何按鈕
+  if (welcome) installModal.querySelector(".modal").focus({ preventScroll: true });
+}
+// 剛建立帳號看完教學：安裝的卡片隔 14 天再出現，焦點回到習慣清單，可以直接開始選
+function closeInstallGuide() {
+  installModal.classList.remove("open");
+  if (!setupAsk.installWelcome) return;
+  setupAsk.installWelcome = false;
+  holdInstallNudge(14);
+  updateInstallNudge();
+  focusHabitList({ from: installModal });
 }
 // 系統的安裝視窗一個事件只能跳一次：用掉就清掉，之後 Chrome 會再給新的
 async function promptInstall() {
@@ -5692,7 +5731,7 @@ async function promptInstall() {
   if (!promptEvent) return openInstallGuide();
   deferredInstallPrompt = null;
   updateInstallNudge();
-  document.getElementById("install-now").classList.add("hidden");
+  showInstallNow(false);
   try {
     await promptEvent.prompt();
   } catch {
@@ -5702,13 +5741,15 @@ async function promptInstall() {
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
   deferredInstallPrompt = event;
+  // 教學已經開著才等到安裝按鈕：補上去
+  if (installModal.classList.contains("open") && isAndroidDevice() && !runningStandalone()) showInstallNow(true);
   updateInstallNudge();
 });
 window.addEventListener("appinstalled", () => {
   deferredInstallPrompt = null;
   safeSetItem(INSTALL_NUDGE_KEY, String(Date.now() + 365 * 24 * 60 * 60 * 1000));
   updateInstallNudge();
-  installModal.classList.remove("open");
+  closeInstallGuide();
   showToast("Habitly 已加到主畫面");
 });
 document.getElementById("install-nudge-open").addEventListener("click", () => (deferredInstallPrompt ? promptInstall() : openInstallGuide()));
@@ -5719,7 +5760,8 @@ document.getElementById("install-nudge-later").addEventListener("click", () => {
 });
 document.getElementById("install-now").addEventListener("click", promptInstall);
 document.getElementById("open-install-guide").addEventListener("click", () => openInstallGuide());
-document.getElementById("close-install-modal").addEventListener("click", () => installModal.classList.remove("open"));
+document.getElementById("close-install-modal").addEventListener("click", closeInstallGuide);
+document.getElementById("install-later").addEventListener("click", closeInstallGuide);
 document.querySelectorAll("[data-install-tab]").forEach((tab) => tab.addEventListener("click", () => selectInstallTab(tab.dataset.installTab)));
 async function refreshAccountSecurity() {
   if (!supabaseEnabled || !supabaseUser) return;
@@ -6055,11 +6097,13 @@ function checkHabitReminders() {
     // 再提醒一次的 tag 要和前一則不同，手機才會再響
     const tag = `reminder-${habit.id}-${habitDay}${earlierMarks(item).length ? `-${clock}` : ""}`;
     reminded.push(`${mark} ${clock}`);
-    const text = `「${habit.name}」再 ${minutesLeft} 分鐘開始（${habitTimeText(habit, habitDay)}）`;
+    // 和伺服器的 START_COPY 第一句、START_NOW_COPY 同一份文字：剩 2 分鐘以內不寫分鐘數
+    const starting = minutesLeft <= 2;
+    const text = `「${habit.name}」${starting ? "馬上開始" : `再 ${minutesLeft} 分鐘開始`}（${habitTimeText(habit, habitDay)}）`;
     let notified = false;
     if (document.hidden && browserNotificationsAllowed()) {
       try {
-        new Notification(tr("Habitly 習慣提醒"), { body: tr(text), tag });
+        new Notification(tr(starting ? "準備開始囉 👋" : "快到囉 👋"), { body: tr(text), tag });
         notified = true;
       } catch (error) {
         console.warn("無法顯示瀏覽器通知：", error);
@@ -6214,7 +6258,7 @@ const PUSH_STATUS = {
   blocked: { tone: "blocked", icon: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>', label: "被封鎖", text: "這台裝置擋住了 Habitly 的通知。照下面的步驟打開：" },
   off: { tone: "off", icon: BELL_ICON, label: "還沒開啟", text: "按「開啟通知」，系統問你時請選「允許」。", button: "開啟通知" },
   retry: { tone: "off", icon: BELL_ICON, label: "還沒開啟", text: "上次沒有開好，請檢查網路後再試一次。", button: "開啟通知" },
-  on: { tone: "on", icon: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>', label: "已開啟", text: "這台裝置允許 Habitly 傳通知。", button: "傳送測試通知" },
+  on: { tone: "on", icon: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>', label: "已開啟", text: "這台裝置允許 Habitly 傳通知。" },
   checking: { text: "載入中…" }
 };
 const PUSH_BLOCKED_STEPS = {
@@ -6233,11 +6277,10 @@ function renderPushStatus() {
   if (row.dataset.view === view) return;
   row.dataset.view = view;
   const { tone, icon, label, text, button } = PUSH_STATUS[state];
-  document.getElementById("push-status-text").innerHTML = `<strong>這台裝置</strong>${label ? `<span class="push-status is-${tone}"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${label}</span>` : ""}<span>${allOff ? "三種通知都關著。先打開下面任何一種，才能傳測試通知。" : text}</span>`;
+  document.getElementById("push-status-text").innerHTML = `<strong>這台裝置</strong>${label ? `<span class="push-status is-${tone}"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>${label}</span>` : ""}<span>${allOff ? "三種通知都關著。打開下面任何一種，才會收到。" : text}</span>`;
   const action = document.getElementById("push-status-action");
   action.hidden = !button;
   action.textContent = button || "";
-  action.disabled = allOff;
   row.classList.toggle("has-steps", state === "blocked");
   document.getElementById("push-steps").hidden = state !== "blocked";
 }
@@ -6276,6 +6319,7 @@ async function saveNotificationSettings(changes, turningOn) {
 }
 function notificationDeviceChanged() {
   renderPushStatus();
+  refreshPushAsk();
   updateInstallNudge();
 }
 // 回到 App、重新連上網路、或使用者剛到瀏覽器改了權限：重新看這台裝置的狀態
@@ -6320,12 +6364,11 @@ document.getElementById("push-status-action").addEventListener("click", async (e
   const button = event.currentTarget;
   const state = pushDeviceState();
   if (state === "home") return openInstallGuide();
-  if (state === "on") return openPushTest();
   holdInstallNudge(3);
   setBusy(button, true);
   const result = await turnOnThisDevice();
   setBusy(button, false);
-  // 等待時按鈕不能按，焦點會不見：放回按鈕；被封鎖時沒有按鈕，放在那一列的說明
+  // 等待時按鈕不能按，焦點會不見：放回按鈕；已開啟或被封鎖時沒有按鈕，放在那一列的說明
   if (focusLost() && settingsModal.classList.contains("open")) (button.hidden ? document.getElementById("push-status-text") : button).focus({ preventScroll: true });
   if (result === "failed") showToast(PUSH_FAILED_TEXT, "error");
 });
@@ -6347,7 +6390,7 @@ function saveReminderNudgeMemo(changes) {
   safeSetItem(REMINDER_NUDGE_KEY, JSON.stringify({ ...(isPlainObject(saved) ? saved : {}), [supabaseUser.id]: { ...reminderNudgeMemo(), ...changes } }));
 }
 function reminderNudgeView() {
-  if (!supabaseUser || !anyNotificationOn() || !installNudgeReady() || !document.getElementById("email-nudge").hidden || emailNudgeJustClosed()) return "";
+  if (!supabaseUser || nudgesQuiet() || !anyNotificationOn() || !installNudgeReady() || !document.getElementById("email-nudge").hidden || emailNudgeJustClosed()) return "";
   const memo = reminderNudgeMemo();
   if (memo.times >= REMINDER_NUDGE_TIMES || Date.now() < Number(memo.until || 0)) return "";
   const state = pushDeviceState();
@@ -6376,6 +6419,16 @@ function updateReminderNudge() {
   document.getElementById("reminder-nudge-device").hidden = !device;
   document.getElementById("reminder-nudge-on").textContent = home ? "看步驟" : "開啟通知";
 }
+// 卡片和視窗共用：請瀏覽器問完之後的說法
+function announceDeviceResult(result) {
+  if (result === "on") {
+    showToast("通知已經開啟", "success");
+    return;
+  }
+  // 沒選就關掉系統的視窗，也當作「先不要」
+  if (result === "dismissed") postponeReminderNudge();
+  showToast("沒有開啟通知。想開的話，到「設定」看步驟。");
+}
 function postponeReminderNudge() {
   saveReminderNudgeMemo({ until: Date.now() + REMINDER_NUDGE_SNOOZE, times: (Number(reminderNudgeMemo().times) || 0) + 1 });
 }
@@ -6403,13 +6456,7 @@ document.getElementById("reminder-nudge-on").addEventListener("click", async (ev
     showToast(PUSH_FAILED_TEXT, "error");
   } else {
     reminderNudgeStarted = false;
-    if (result === "on") {
-      showToast("通知已經開啟", "success", { actions: [{ label: "傳送測試", onClick: openPushTest }] });
-    } else {
-      // 沒選就關掉系統的視窗，也當作「先不要」
-      if (result === "dismissed") postponeReminderNudge();
-      showToast("沒有開啟通知。想開的話，到「設定」看步驟。");
-    }
+    announceDeviceResult(result);
   }
   updateInstallNudge();
   if (result !== "failed") focusHabitList();
@@ -6417,125 +6464,124 @@ document.getElementById("reminder-nudge-on").addEventListener("click", async (ev
   else if (focusLost() && !document.querySelector(".modal-backdrop.open")) button.focus({ preventScroll: true });
 });
 
-// ── 測試通知：由伺服器送到這台裝置，通常一分鐘內會到；60 秒後問有沒有收到，沒收到就列出檢查項目 ──
-const pushTestModal = document.getElementById("push-test-modal");
-const PUSH_TEST_WAIT = 60 * 1000;
-const pushTest = { view: "", run: 0, askTimer: null, waitTimer: null, againAt: 0 };
-const PUSH_CHECKS = {
-  ios: [["系統通知", "設定 → 通知 → Habitly，確認「允許通知」是開的。"], ["專注模式", "開著專注模式或勿擾時，通知可能不會跳出來。先關掉再試。"], ["網路", "打開任何一個網頁，確認這台裝置連得上網路。"]],
-  android: [["系統通知", "手機的「設定」→ 通知，確認 Chrome 或 Habitly 是開的。"], ["勿擾模式", "開著勿擾時，通知可能不會跳出來。先關掉再試。"], ["網路", "打開任何一個網頁，確認這台裝置連得上網路。"]],
-  pc: [["系統通知", "電腦的系統設定 → 通知，確認你用的瀏覽器是開的。"], ["專注模式", "開著專注模式或勿擾時，通知可能不會跳出來。先關掉再試。"], ["網路和瀏覽器", "確認連得上網路，瀏覽器也開著。"]]
-}[DEVICE_KIND];
-const pushTestButton = (action, label, primary = false) => `<button class="${primary ? "primary-btn" : "secondary-btn"}" type="button" data-push-test="${action}">${label}</button>`;
-const PUSH_TEST_VIEWS = {
-  send: () => ["測試通知傳送中", `<div role="status"><div class="auth-loading"><span class="spinner" aria-hidden="true"></span></div><p class="push-test-note">通常一分鐘內會到。你可以先切到別的 App，或關掉螢幕等一下。</p></div>`, pushTestButton("got", "已經收到了")],
-  ask: () => ["收到了嗎？", `<p class="push-test-note">通知的標題是「Habitly 測試通知」。</p>`, pushTestButton("missing", "沒收到") + pushTestButton("got", "收到了")],
-  help: () => ["檢查這三項", `<ul class="push-checks">${PUSH_CHECKS.map(([title, text]) => `<li><strong>${title}</strong><span>${text}</span></li>`).join("")}</ul>`, pushTestButton("close", "關閉") + pushTestButton("again", "再傳一次", true)],
-  fail: (reason) => ["沒有傳出去", `<p class="push-test-note">${escapeHtml(reason)}</p>`, pushTestButton("close", "關閉") + pushTestButton("again", "再試一次", true)]
-};
-function showPushTest(view, reason) {
-  clearInterval(pushTest.waitTimer);
-  pushTest.view = view;
-  const [title, body, buttons] = PUSH_TEST_VIEWS[view](reason);
-  const heading = document.getElementById("push-test-title");
-  heading.textContent = title;
-  document.getElementById("push-test-body").innerHTML = `${body}<div class="push-test-actions">${buttons}</div>`;
-  pushTestModal.classList.add("open");
-  // 換了內容，焦點移到標題，螢幕閱讀器才會念出來
-  heading.focus({ preventScroll: true });
-  if (view === "help") countDownPushTest();
+// ── 自己跳出來的兩個視窗：教人加到主畫面、問要不要開通知 ──
+// 剛建立帳號的人在手機瀏覽器先看到教學；從主畫面打開、還沒決定要不要通知的人，直接問。
+// 每個帳號在每台裝置各跳一次。先讓人看到總覽，有邀請或別的視窗就等它們結束。
+// 紀錄和通知卡片放在一起：installOffer 是建立帳號的時間（還沒跳過教學），pushAsked 是問過通知，
+// quietOn 是哪一天跳過視窗：那天總覽的卡片都不出現，一次只問一件事
+const SETUP_ASK_DELAY = 900;
+const SETUP_ASK_GUARD = 500;
+const INSTALL_OFFER_TTL = 24 * 60 * 60 * 1000;
+const pushAskModal = document.getElementById("push-ask-modal");
+const setupAsk = { readyAt: Infinity, timer: null, openedAt: 0, installWelcome: false, pushBusy: false };
+function installOfferWanted() {
+  const offeredAt = Number(reminderNudgeMemo().installOffer) || 0;
+  if (!offeredAt || Date.now() - offeredAt > INSTALL_OFFER_TTL) return false;
+  // 這台裝置已經裝過（appinstalled 會把安裝卡片延後一年）：不用再教
+  const installed = Number(localStorage.getItem(INSTALL_NUDGE_KEY) || 0) - Date.now() > 100 * 24 * 60 * 60 * 1000;
+  return !installed && !runningStandalone() && !inAppBrowser() && (isIOSDevice() || isAndroidDevice());
 }
-// 一分鐘內不能再傳：按鈕上倒數
-function countDownPushTest() {
-  const button = pushTestModal.querySelector('[data-push-test="again"]');
-  const tick = () => {
-    const left = Math.ceil((pushTest.againAt - Date.now()) / 1000);
-    button.disabled = left > 0;
-    button.textContent = left > 0 ? `${left} 秒後可以再傳` : "再傳一次";
-    if (left <= 0) clearInterval(pushTest.waitTimer);
-  };
-  tick();
-  if (button.disabled) pushTest.waitTimer = setInterval(tick, 500);
+function pushAskWanted() {
+  if (!runningStandalone() || !anyNotificationOn() || pushDeviceState() !== "off") return false;
+  const memo = reminderNudgeMemo();
+  return !memo.pushAsked && !(memo.times >= REMINDER_NUDGE_TIMES) && Date.now() >= Number(memo.until || 0);
 }
-function openPushTest() {
-  // 上一則還在路上：接著等，不再傳一次
-  if (pushTest.view === "send") return showPushTest("send");
-  startPushTest();
+function setupAskWanted() {
+  return Boolean(supabaseUser) && (installOfferWanted() || pushAskWanted());
 }
-async function startPushTest() {
-  pushTest.run += 1;
-  const { run } = pushTest;
-  clearTimeout(pushTest.askTimer);
-  showPushTest("send");
-  let result;
-  let problem = "";
-  try {
-    result = await requestPushTest();
-  } catch (error) {
-    console.warn("測試通知沒有傳出去：", error?.message || error);
-    problem = pushTestProblem(error);
-  }
-  // 已經按了「已經收到了」
-  if (run !== pushTest.run) return;
-  const open = pushTestModal.classList.contains("open");
-  if (result?.ok) {
-    // 多留 2 秒，手機和伺服器的時間差一點也不會被擋
-    pushTest.againAt = Date.now() + PUSH_TEST_WAIT + 2000;
-    pushTest.askTimer = setTimeout(() => {
-      if (pushTestModal.classList.contains("open")) showPushTest("ask");
-      else pushTest.view = "";
-    }, PUSH_TEST_WAIT);
+// 等一下要跳視窗，或今天跳過了：總覽的卡片（補 Email、通知、安裝）先不出現
+function nudgesQuiet() {
+  return Boolean(supabaseUser) && (reminderNudgeMemo().quietOn === currentDateKey() || setupAskWanted());
+}
+function queueSetupAsk() {
+  clearTimeout(setupAsk.timer);
+  if (setupAsk.readyAt === Infinity || !setupAskWanted()) return;
+  setupAsk.timer = setTimeout(openSetupAsk, Math.max(300, setupAsk.readyAt - performance.now()));
+}
+// 登入後的邀請、個人頁都處理完了：再過一下才跳，先看到自己的總覽
+function startSetupAsk(user) {
+  if (!supabaseUser || supabaseUser.id !== user.id) return;
+  setupAsk.readyAt = performance.now() + SETUP_ASK_DELAY;
+  queueSetupAsk();
+}
+// 不能跳的時候就先不跳；視窗關掉、回到總覽、切回 App 時會再排一次
+function openSetupAsk() {
+  if (!setupAskWanted() || sessionEnding || loggingOut || document.hidden || heldInvite) return;
+  if (currentViewId !== "overview" || document.querySelector(".modal-backdrop.open")) return;
+  const install = installOfferWanted();
+  saveReminderNudgeMemo({ quietOn: currentDateKey(), ...(install ? { installOffer: 0 } : { pushAsked: true }) });
+  setupAsk.openedAt = performance.now();
+  updateEmailNudge();
+  // 「歡迎加入」看過了，先收起來，不要蓋在視窗上
+  toastRegion.querySelectorAll('.toast[data-group="welcome"]:not(.leaving)').forEach(dismissToast);
+  if (install) openInstallGuide({ welcome: true });
+  else openPushAsk();
+}
+// 視窗是自己跳出來的：本來要點後面習慣的那一下，不能算成按了視窗裡的按鈕或關掉。鍵盤和返回鍵送出的 detail 是 0，不受影響
+[installModal, pushAskModal].forEach((backdrop) => backdrop.addEventListener("click", (event) => {
+  if (!event.detail || performance.now() - setupAsk.openedAt >= SETUP_ASK_GUARD) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true));
+function openPushAsk() {
+  // 關過某種通知的人，不說會提醒哪些
+  const lines = notificationSwitches().includes(false)
+    ? ["會照你在設定裡開著的項目通知，隨時可以改。"]
+    : ["習慣快開始、朋友找你時，跟你說一聲。", "隨時可以在設定關掉。"];
+  // 一句一行
+  document.getElementById("push-ask-text").replaceChildren(...lines.map((line) => {
+    const span = document.createElement("span");
+    span.textContent = line;
+    return span;
+  }));
+  document.getElementById("push-ask-error").textContent = "";
+  pushAskModal.classList.add("open");
+  pushAskModal.querySelector(".modal").focus({ preventScroll: true });
+}
+function hidePushAsk() {
+  pushAskModal.classList.remove("open");
+  updateInstallNudge();
+  focusHabitList({ from: pushAskModal });
+}
+// 「先不要」、×、返回、點背景都一樣：記 14 天，之後由總覽的卡片接手。
+// 系統正在問、或已經允許只是還沒登記好時關掉，不算拒絕
+function closePushAsk() {
+  if (!setupAsk.pushBusy && pushDeviceState() === "off") postponeReminderNudge();
+  hidePushAsk();
+}
+document.getElementById("close-push-ask").addEventListener("click", closePushAsk);
+document.getElementById("push-ask-later").addEventListener("click", closePushAsk);
+document.getElementById("push-ask-on").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (setupAsk.pushBusy) return;
+  const userId = supabaseUser?.id;
+  document.getElementById("push-ask-error").textContent = "";
+  setupAsk.pushBusy = true;
+  setBusy(button, true);
+  const result = await turnOnThisDevice();
+  setupAsk.pushBusy = false;
+  setBusy(button, false);
+  if (sessionEnding || supabaseUser?.id !== userId) return;
+  if (result === "failed") {
+    if (!pushAskModal.classList.contains("open")) return showToast(PUSH_FAILED_TEXT, "error");
+    document.getElementById("push-ask-error").textContent = PUSH_FAILED_TEXT;
+    if (focusLost()) button.focus({ preventScroll: true });
     return;
   }
-  pushTest.view = "";
-  if (result?.reason === "too_soon") {
-    pushTest.againAt = Date.now() + Math.max(1, Number(result.retry_after) || 0) * 1000;
-    if (open) showPushTest("help");
-    return;
-  }
-  const reason = problem || "請檢查網路後再試一次。";
-  if (open) showPushTest("fail", reason);
-  else showToast(`測試通知沒有傳出去。${reason}`, "error");
-}
-// 先確定這台裝置已經登記，再請伺服器送；伺服器說沒登記就重新登記一次
-async function requestPushTest() {
-  let result;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await setupReminderPush();
-    const registration = await navigator.serviceWorker.getRegistration();
-    const subscription = reminderPushActive ? await registration?.pushManager.getSubscription() : null;
-    if (!subscription) throw new Error("這台裝置還沒有訂閱推播");
-    const { data, error } = await supabaseClient.rpc("request_habitly_push_test", { sub_endpoint: subscription.endpoint });
-    if (error) throw error;
-    result = data;
-    if (result?.reason !== "not_registered") break;
-  }
-  return result;
-}
-function pushTestProblem(error) {
-  if (isRateLimitError(error)) return error.message;
-  if (error?.code === "42501") return "登入已過期，請重新登入。";
-  if (error?.code === "PGRST202" || missingInDatabase(error)) return "這個功能還在更新，請晚一點再試。";
-  return "";
-}
-document.getElementById("close-push-test-modal").addEventListener("click", () => {
-  clearInterval(pushTest.waitTimer);
-  // 傳送中關掉視窗不會取消測試，也不用再問有沒有收到
-  if (pushTest.view !== "send") pushTest.view = "";
-  pushTestModal.classList.remove("open");
+  announceDeviceResult(result);
+  hidePushAsk();
 });
-pushTestModal.addEventListener("click", (event) => {
-  const action = event.target.closest("[data-push-test]")?.dataset.pushTest;
-  if (!action) return;
-  if (action === "missing") return showPushTest("help");
-  if (action === "again") return startPushTest();
-  if (action === "got") {
-    pushTest.run += 1;
-    pushTest.view = "";
-    clearTimeout(pushTest.askTimer);
-  }
-  closeTopModal();
-  if (action === "got") showToast("這台裝置收得到通知", "success");
+// 視窗開著時，在別的地方允許或封鎖了通知，或把通知都關掉：不用再問
+function refreshPushAsk() {
+  if (!pushAskModal.classList.contains("open") || setupAsk.pushBusy) return;
+  const state = pushDeviceState();
+  if (state === "on" || state === "blocked" || !anyNotificationOn()) hidePushAsk();
+}
+document.addEventListener("visibilitychange", queueSetupAsk);
+// 電腦按「安裝」後，同一頁會直接變成獨立視窗
+window.matchMedia?.("(display-mode: standalone)").addEventListener?.("change", () => {
+  updateEmailNudge();
+  queueSetupAsk();
 });
 function notificationText(item) {
   const detail = item.detail ? escapeHtml(item.detail) : "";
@@ -6964,7 +7010,7 @@ function inviteSummaryHtml(data, { showInviter = true } = {}) {
 async function renderInviteBanner(invite) {
   // 先把位置留好，讀到之後標題才不會跳
   const card = document.querySelector(".auth-card");
-  const joinNote = `<p><span>註冊或登入後就會接著加入，不用下載。</span> <span>${SHARE_CHOICE_TEXT}</span></p>`;
+  const joinNote = `<p><span>註冊或登入後就會接著加入，不用下載。</span> <span class="invite-share">${SHARE_CHOICE_TEXT}</span></p>`;
   card.classList.add("has-invite");
   inviteBanner.innerHTML = `<div class="invite-hero"><span class="avatar sk" aria-hidden="true"></span><h1>朋友邀請你一起養</h1></div><div class="sk invite-loading" aria-hidden="true"></div>${joinNote}`;
   inviteBanner.classList.remove("hidden");
@@ -9599,12 +9645,15 @@ function syncModalLock() {
   if (locked) root.style.setProperty("--scrollbar-gap", `${Math.max(0, window.innerWidth - root.clientWidth)}px`);
   root.classList.toggle("modal-locked", locked);
 }
-const modalLockObserver = new MutationObserver(() => {
+const modalLockObserver = new MutationObserver((changes) => {
+  // 連按兩下打開視窗：第二下不能點到視窗的背景（馬上又關掉）或裡面的按鈕（例如「完成」）
+  if (changes.some(({ target, oldValue }) => target.classList.contains("open") && !/\bopen\b/.test(oldValue || ""))) ignoreDoubleClick();
   syncModalLock();
   queueBackSync();
   openHeldInvite();
+  queueSetupAsk();
 });
-modalBackdrops.forEach((backdrop) => modalLockObserver.observe(backdrop, { attributes: true, attributeFilter: ["class"] }));
+modalBackdrops.forEach((backdrop) => modalLockObserver.observe(backdrop, { attributes: true, attributeOldValue: true, attributeFilter: ["class"] }));
 
 // 把每個視窗的叉叉、小標與標題包進固定在頂端的標題列
 document.querySelectorAll(".modal-backdrop .modal").forEach((modal) => {
