@@ -537,12 +537,17 @@ const authState = {
   recovery: authRedirect.type === "recovery" || sessionStorage.getItem("habitly-recovery") === "1",
   user: null,
   mfaFactors: [],
-  lastEmail: ""
+  lastEmail: "",
+  // 剛才送出註冊時勾過已滿 18 歲：只有從確認信畫面按「改 Email」回來時才用
+  signupAdult: false
 };
 if (authState.recovery) sessionStorage.setItem("habitly-recovery", "1");
 // Supabase 後台開了哪些第三方登入（讀不到時照常顯示按鈕）
 let authProviderSettings = null;
 
+// 整個網站的寄信額度用完了，不是這個人按太多次
+const MAIL_FULL_TEXT = "現在用的人比較多，信暫時寄不出去，請一個小時後再試。";
+const MAIL_FAILED_TEXT = "信暫時寄不出去，請過一會兒再試一次。";
 // Supabase 的錯誤訊息是英文，換成看得懂的中文；沒對應到的保留原文方便回報
 const AUTH_ERROR_TEXT = {
   invalid_credentials: "帳號或密碼錯誤。",
@@ -553,7 +558,7 @@ const AUTH_ERROR_TEXT = {
   same_password: "新密碼不能和目前的密碼一樣。",
   current_password_required: "請輸入目前密碼。",
   current_password_invalid: "目前密碼不正確。",
-  over_email_send_rate_limit: "寄信次數太多了，請過一段時間再試。",
+  over_email_send_rate_limit: MAIL_FULL_TEXT,
   over_request_rate_limit: "嘗試次數太多了，請稍後再試。",
   email_address_invalid: "這個 Email 無法使用，請換一個。",
   email_address_not_authorized: "網站的寄信服務還沒設定好，暫時沒辦法寄信到這個 Email。",
@@ -591,8 +596,12 @@ function isNetworkError(error) {
 function authErrorMessage(error, fallback = "發生錯誤，請稍後再試。") {
   if (!error) return fallback;
   const code = error.code || error.error_code;
-  if (code && AUTH_ERROR_TEXT[code]) return AUTH_ERROR_TEXT[code];
   const message = String(error.message || error || "");
+  // 同一個人連續要信，要等幾秒才能再寄：和額度用完是同一個錯誤代碼，只有文字不同
+  if (/only request this (after|once)/i.test(message)) return "寄信次數太多了，請過一段時間再試。";
+  if (/error sending\b.*mail/i.test(message)) return MAIL_FAILED_TEXT;
+  if (/email rate limit/i.test(message)) return MAIL_FULL_TEXT;
+  if (code && AUTH_ERROR_TEXT[code]) return AUTH_ERROR_TEXT[code];
   if (/invalid login credentials/i.test(message)) return AUTH_ERROR_TEXT.invalid_credentials;
   if (/email not confirmed/i.test(message)) return AUTH_ERROR_TEXT.email_not_confirmed;
   if (/already (been )?registered/i.test(message)) return AUTH_ERROR_TEXT.user_already_exists;
@@ -600,6 +609,13 @@ function authErrorMessage(error, fallback = "發生錯誤，請稍後再試。")
   if (/aal2/i.test(message)) return AUTH_ERROR_TEXT.insufficient_aal;
   if (isNetworkError(message)) return OFFLINE_TEXT;
   return message ? `${fallback}（${message}）` : fallback;
+}
+// 註冊的確認信寄不出去：第一次來的人要知道不是自己的錯，也知道什麼時候再試
+function signupErrorMessage(error, fallback) {
+  const message = authErrorMessage(error, fallback);
+  if (message === MAIL_FULL_TEXT) return "現在註冊的人比較多，確認信暫時寄不出去，請一個小時後再試。";
+  if (message === MAIL_FAILED_TEXT) return "確認信暫時寄不出去，請過一會兒再試一次。";
+  return message;
 }
 function isInsufficientAal(error) {
   return error?.code === "insufficient_aal" || /aal2/i.test(String(error?.message || ""));
@@ -731,6 +747,8 @@ function showAuthPanel(name, { subtitle } = {}) {
 const AGE_CHECK_TEXT = "Habitly 只開放給滿 18 歲的人使用，請先勾選確認。";
 // 註冊時已經確認過的記號，存在帳號資料（user_metadata）裡
 const ADULT_FIELD = "adult_confirmed";
+// 這個使用者 ID 是系統取的：點了確認信才發現有人用了，就直接換一個，不用打擾他
+const AUTO_HANDLE_FIELD = "handle_auto";
 // 表單錯誤顯示在按鈕上方，有指定欄位時輕晃並把游標移過去
 function setAuthError(id, message, field) {
   document.getElementById(id).textContent = message;
@@ -786,6 +804,7 @@ function offerLocalImport(handle, account) {
   safeSetItem("habitly-local-import", JSON.stringify({ handle }));
   document.getElementById("register-name").value = account.data?.user?.name || "";
   document.getElementById("register-handle").value = handle;
+  showHandleHint("register");
   document.getElementById("register-email").value = "";
   document.getElementById("register-password").value = "";
   showAuthPanel("register", { subtitle: "這台裝置上有這個 ID 的本機資料。用 Email 建立雲端帳號後，習慣和紀錄會一起帶過去。" });
@@ -817,10 +836,47 @@ document.querySelectorAll("[data-auth-go]").forEach((button) => {
   });
 });
 document.querySelectorAll("[data-auth-signout]").forEach((button) => button.addEventListener("click", () => signOutToLogin()));
-["register-handle", "onboarding-handle"].forEach((id) => {
-  document.getElementById(id).addEventListener("input", (event) => {
-    event.target.value = event.target.value.replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9._-]/g, "");
+// 系統幫新朋友取的使用者 ID：暱稱裡的英文和數字（最多 12 個，小手機的欄位才看得到全部），加 6 位隨機數字。不用 Email，因為 ID 是公開的
+function handleDigits() {
+  return String(100000 + (window.crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+}
+function suggestHandle(name, digits = handleDigits()) {
+  const letters = String(name || "").normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12);
+  return `${letters.length >= 3 ? letters : "habit"}${digits}`;
+}
+// 欄位裡還是系統取的那個，就是還沒自己改過
+function isAutoHandle(input) {
+  return Boolean(input.value) && input.value === input.dataset.auto;
+}
+// form 是 register 或 onboarding。空白，或還是系統取的才帶入；自己取的不動
+function fillAutoHandle(form) {
+  const name = document.getElementById(`${form}-name`).value.trim();
+  const input = document.getElementById(`${form}-handle`);
+  if (!name || (input.value && !isAutoHandle(input))) return;
+  input.dataset.digits ||= handleDigits();
+  input.value = suggestHandle(name, input.dataset.digits);
+  input.dataset.auto = input.value;
+  showHandleHint(form);
+}
+function showHandleHint(form, wrongText = false) {
+  document.getElementById(`${form}-handle-hint`).textContent = wrongText
+    ? "只能用英文、數字和 . _ -"
+    : `${isAutoHandle(document.getElementById(`${form}-handle`)) ? "已經幫你取好，也可以自己改。" : ""}註冊後不能更改，朋友會用它找到你。`;
+}
+["register", "onboarding"].forEach((form) => {
+  const input = document.getElementById(`${form}-handle`);
+  const clean = () => {
+    const typed = input.value.normalize("NFKC").replace(/^@+/, "").toLowerCase();
+    const allowed = typed.replace(/[^a-z0-9._-]/g, "");
+    if (input.value !== allowed) input.value = allowed;
+    showHandleHint(form, typed !== allowed);
+  };
+  // 注音這類輸入法還在組字時先不要動，組完再清，不然字會打不出來又不知道原因
+  input.addEventListener("input", (event) => {
+    if (!event.isComposing) clean();
   });
+  input.addEventListener("compositionend", clean);
+  document.getElementById(`${form}-name`).addEventListener("change", () => fillAutoHandle(form));
 });
 // 驗證碼只留數字；登入時輸入滿 6 碼就直接送出
 ["mfa-code", "mfa-enroll-code"].forEach((id) => {
@@ -868,6 +924,12 @@ document.getElementById("register-form").addEventListener("submit", async (event
   const emailInput = document.getElementById("register-email");
   const passwordInput = document.getElementById("register-password");
   const name = nameInput.value.trim();
+  fillAutoHandle("register");
+  // 只存在這台裝置的帳號：馬上查得到有沒有重複
+  while (!supabaseEnabled && isAutoHandle(handleInput) && authAccounts[handleInput.value]) {
+    handleInput.dataset.digits = handleDigits();
+    fillAutoHandle("register");
+  }
   const handle = cleanHandle(handleInput.value);
   const email = emailInput.value.trim().toLowerCase();
   const password = passwordInput.value;
@@ -882,7 +944,7 @@ document.getElementById("register-form").addEventListener("submit", async (event
   if (supabaseEnabled) {
     const adultInput = document.getElementById("register-adult");
     if (!adultInput.checked) return setAuthError("register-error", AGE_CHECK_TEXT, adultInput);
-    await registerWithSupabase({ name, handle, email, password }, button);
+    await registerWithSupabase({ name, handle, autoHandle: isAutoHandle(handleInput), email, password }, button);
     return;
   }
   if (authAccounts[handle]) return setAuthError("register-error", "這個使用者 ID 已經被使用。", handleInput);
@@ -945,9 +1007,17 @@ document.getElementById("signup-resend").addEventListener("click", async (event)
   setBusy(button, true);
   const { error } = await supabaseClient.auth.resend({ type: "signup", email: authState.lastEmail, options: { emailRedirectTo: appUrl() } });
   setBusy(button, false);
-  if (error) return showToast(authErrorMessage(error, "重新寄送失敗，請稍後再試。"), "error");
+  if (error) return showToast(signupErrorMessage(error, "重新寄送失敗，請稍後再試。"), "error");
   showToast(`已重新寄出確認信到 ${authState.lastEmail}`, "success");
   startCooldown(button);
+});
+// Email 打錯了：回到註冊表單，剛才填的都還在
+document.getElementById("signup-change-email").addEventListener("click", () => {
+  showAuthPanel("register");
+  document.getElementById("register-adult").checked = authState.signupAdult;
+  const input = document.getElementById("register-email");
+  input.focus({ preventScroll: true });
+  input.select();
 });
 document.getElementById("mfa-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1004,6 +1074,7 @@ document.getElementById("onboarding-form").addEventListener("submit", async (eve
   const nameInput = document.getElementById("onboarding-name");
   const handleInput = document.getElementById("onboarding-handle");
   const name = nameInput.value.trim();
+  fillAutoHandle("onboarding");
   const handle = cleanHandle(handleInput.value);
   setAuthError("onboarding-error", "");
   if (!name) return setAuthError("onboarding-error", "請填寫暱稱。", nameInput);
@@ -1012,11 +1083,8 @@ document.getElementById("onboarding-form").addEventListener("submit", async (eve
   if (!adultInput.checked) return setAuthError("onboarding-error", AGE_CHECK_TEXT, adultInput);
   setBusy(button, true);
   try {
-    if (!(await handleAvailable(handle, authState.user.id))) {
-      setAuthError("onboarding-error", `@${handle} 已經有人用了，請換一個使用者 ID。`, handleInput);
-      return;
-    }
-    await createRemoteProfile(authState.user, { name, handle });
+    const taken = await createProfileWithHandle(authState.user, { name, handle, auto: isAutoHandle(handleInput) });
+    if (taken) setAuthError("onboarding-error", taken, handleInput);
   } catch (error) {
     setAuthError("onboarding-error", error.message || "建立失敗，請再試一次。");
   } finally {
@@ -1570,7 +1638,7 @@ function finishRemoteLogin(user) {
 }
 
 // ───────────── 雲端帳號：註冊、登入、開機流程 ─────────────
-async function registerWithSupabase({ name, handle, email, password }, button) {
+async function registerWithSupabase({ name, handle, autoHandle, email, password }, button) {
   // 從本機帳號搬過來時記下 Email，只有用這個 Email 註冊成功的帳號才會匯入那份資料
   const pendingImport = readLocalImport(null);
   if (pendingImport) safeSetItem("habitly-local-import", JSON.stringify({ handle: pendingImport.handle, email }));
@@ -1580,13 +1648,14 @@ async function registerWithSupabase({ name, handle, email, password }, button) {
     email,
     password,
     // 暱稱、ID 和已滿 18 歲的確認先放在帳號資料裡：在別的裝置點確認信，也能接著建立個人檔案
-    options: { emailRedirectTo: appUrl(), data: { handle, name, [ADULT_FIELD]: true, ...(accountLink ? { [ACCOUNT_LINK_FIELD]: accountLink } : {}) } }
+    options: { emailRedirectTo: appUrl(), data: { handle, name, [ADULT_FIELD]: true, ...(autoHandle ? { [AUTO_HANDLE_FIELD]: true } : {}), ...(accountLink ? { [ACCOUNT_LINK_FIELD]: accountLink } : {}) } }
   });
   setBusy(button, false);
   if (error) {
     const exists = ["user_already_exists", "email_exists"].includes(error.code) || /already (been )?registered/i.test(error.message || "");
-    const message = exists ? "這個 Email 已經註冊過了，請直接登入；忘記密碼可以按「忘記密碼？」重設。" : authErrorMessage(error, "註冊失敗，請稍後再試。");
-    setAuthError("register-error", message, document.getElementById(exists ? "register-email" : "register-password"));
+    const message = exists ? "這個 Email 已經註冊過了，請直接登入；忘記密碼可以按「忘記密碼？」重設。" : signupErrorMessage(error, "註冊失敗，請稍後再試。");
+    // 信寄不出去和填的內容無關，不要指著某一格
+    setAuthError("register-error", message, /寄不出去/.test(message) ? null : document.getElementById(exists ? "register-email" : "register-password"));
     return;
   }
   // 開著「確認 Email」時，用已註冊的 Email 再註冊不會回錯誤，而是回一個沒有任何登入方式的帳號
@@ -1601,6 +1670,7 @@ async function registerWithSupabase({ name, handle, email, password }, button) {
     return;
   }
   authState.lastEmail = email;
+  authState.signupAdult = true;
   rememberDevice();
   showAuthPanel("signup-sent", { subtitle: `確認信已寄到 ${email}。` });
   startCooldown(document.getElementById("signup-resend"));
@@ -1627,6 +1697,7 @@ async function signInWithSupabase(identifier, password, button) {
     }
     if (error?.code === "email_not_confirmed" || /email not confirmed/i.test(error?.message || "")) {
       authState.lastEmail = email;
+      authState.signupAdult = false;
       rememberDevice();
       showAuthPanel("signup-sent", { subtitle: `${email} 還沒完成驗證，請到信箱點確認連結。` });
       return;
@@ -1785,31 +1856,47 @@ async function prepareNewProfile(user) {
   const chosenHandle = cleanHandle(meta.handle || localImport?.handle || "");
   // 註冊時沒有確認過已滿 18 歲（例如第三方登入、更新前註冊的）：不能自動建立，先請他勾選
   if (meta[ADULT_FIELD] !== true) {
-    showOnboarding(user, { name, handle: chosenHandle || suggestHandle(user.email) });
+    showOnboarding(user, { name, handle: chosenHandle });
     return;
   }
   // 註冊時已經填好暱稱和 ID：ID 沒被別人搶走就直接建立
   if (name && HANDLE_PATTERN.test(chosenHandle)) {
-    if (await handleAvailable(chosenHandle, user.id)) {
-      try {
-        await createRemoteProfile(user, { name, handle: chosenHandle });
-      } catch (error) {
-        if (authState.user) showOnboarding(user, { name, handle: chosenHandle, error: error.message });
-      }
-      return;
+    let problem = "";
+    try {
+      problem = await createProfileWithHandle(user, { name, handle: chosenHandle, auto: Boolean(meta.handle) && meta[AUTO_HANDLE_FIELD] === true });
+    } catch (error) {
+      problem = error.message;
     }
-    showOnboarding(user, { name, handle: chosenHandle, error: `@${chosenHandle} 已經有人用了，請換一個使用者 ID。` });
+    if (problem && authState.user) showOnboarding(user, { name, handle: chosenHandle, error: problem });
     return;
   }
-  showOnboarding(user, { name, handle: chosenHandle || suggestHandle(user.email) });
+  showOnboarding(user, { name, handle: chosenHandle });
 }
-function suggestHandle(email) {
-  return String(email || "").split("@")[0].toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 30);
+// 建立個人檔案。系統取的 ID 剛好有人用了，就換一個再試；自己取的才請他換（回傳要顯示的說明）
+async function createProfileWithHandle(user, { name, handle, auto }) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (attempt) handle = suggestHandle(name);
+    if (await handleAvailable(handle, user.id)) {
+      // 查的時候已經登出或換人了
+      if (authState.user?.id !== user.id) return "";
+      try {
+        await createRemoteProfile(user, { name, handle });
+        return "";
+      } catch (error) {
+        if (!error.handleTaken) throw error;
+      }
+    }
+    if (!auto) break;
+  }
+  return `@${handle} 已經有人用了，請換一個使用者 ID。`;
 }
 function showOnboarding(user, { name = "", handle = "", error = "" } = {}) {
   authState.user = user;
   document.getElementById("onboarding-name").value = name;
+  // 之前選好的 ID 照用；沒有的話幫他取一個
   document.getElementById("onboarding-handle").value = handle;
+  fillAutoHandle("onboarding");
+  showHandleHint("onboarding");
   // 第一次用 Google / Facebook 登入的人，可能其實是還沒連結的舊帳號
   document.getElementById("onboarding-link-existing").classList.toggle("hidden", !pendingOAuthProvider(user));
   showAuthPanel("onboarding");
@@ -1943,6 +2030,8 @@ async function createRemoteProfile(user, { name, handle }) {
     // 只有剛才確認過沒有個人檔案時才建立（base 是空的）；已經有了就用 0，伺服器會擋下來，不會蓋掉原本的資料
     result = await saveCloudData(user.id, JSON.parse(newData), syncState.userId === user.id && !syncState.base ? syncState.revision : 0);
   } catch (error) {
+    // 查的時候還沒有人用，存的時候被搶先了：資料庫會擋下來
+    if (/habitly_profiles_handle_key/i.test(error?.message || "")) throw Object.assign(new Error(`@${handle} 已經有人用了，請換一個使用者 ID。`), { handleTaken: true });
     console.error("無法建立帳號資料：", error?.message || error);
     throw new Error(isNetworkError(error) ? "無法建立帳號資料，請檢查網路後再試一次。" : friendlyError(error.message) || "無法建立帳號資料，請檢查網路後再試一次。");
   }
@@ -2265,7 +2354,9 @@ function newMediaId() {
 async function uploadCheckinMedia(type, blob, contentType) {
   const extension = type === "video" ? videoExtension(contentType) : "jpg";
   const path = `${supabaseUser.id}/${newMediaId()}.${extension}`;
-  const { error } = await supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET).upload(path, blob, { contentType, upsert: false });
+  // 每個檔案的名稱都是新的，內容不會換，只有本人看得到：瀏覽器可以一直留著。
+  // 公開的貼文照片和大頭貼不能這樣設：刪掉以後，拿到網址的人還可能看到快取裡的那張
+  const { error } = await supabaseClient.storage.from(CHECKIN_MEDIA_BUCKET).upload(path, blob, { contentType, upsert: false, cacheControl: "31536000" });
   return error ? { error } : { item: { type, path } };
 }
 // 舊格式（data:）的照片影片：照片重新壓縮後上傳，影片直接上傳
@@ -2818,7 +2909,18 @@ function undoQuickComplete(habit, date, applied, previous) {
   showToast(`已復原「${current.name}」`);
 }
 // 打卡紀錄改完之後：同步共同習慣、存檔，再更新所有畫面
+// 今天打卡的先後，後完成的排在後面（只記在這個分頁裡，重新打開就用清單的最後一個）
+const doneOrder = new Map();
+function lastDoneToday(habits) {
+  const today = currentDateKey();
+  const order = [...doneOrder.values()];
+  const at = (habit) => order.indexOf(`${today}|${habit.id}`);
+  return [...habits].sort((a, b) => at(a) - at(b)).pop();
+}
 function afterRecordSaved(habit) {
+  const doneKey = `${currentDateKey()}|${habit.id}`;
+  if (!isHabitCompletedOn(habit, currentDateKey())) doneOrder.delete(doneKey);
+  else if (!doneOrder.has(doneKey)) doneOrder.set(doneKey, doneKey);
   // 今天改成沒完成：還在排隊的自動分享就不發了
   if (!isHabitCompletedOn(habit, currentDateKey()) && readPendingShares()[habit.id]) setPendingShare(habit.id, false);
   queueGroupSync(habit);
@@ -2905,7 +3007,9 @@ document.getElementById("save-reflection").addEventListener("click", async () =>
   try {
     media = await prepareReflectionMedia(hint);
   } catch (error) {
-    showToast(`${error.message}\n紀錄還沒儲存，可以再按一次儲存。`, "error");
+    // 空間滿了：再按一次也一樣，但文字還是存得了
+    const full = /空間.*(用完|快滿)/.test(error.message);
+    showToast(`${error.message}\n${full ? "紀錄還沒儲存，先拿掉這次加的照片和影片就能存。" : "紀錄還沒儲存，可以再按一次儲存。"}`, "error");
     return;
   } finally {
     reflectionSaving = false;
@@ -5086,11 +5190,15 @@ function addStarterHabits() {
     if (event.key === " " && event.target === list) event.preventDefault();
   };
   list.addEventListener("keydown", keepStill);
+  const toast = showToast("做完了，點右邊的圓圈打卡", "info", { group: "starter", ...inviteToastOptions(habits[habits.length - 1]) });
+  // 第二下也可能落在提示的「邀請朋友」上：一樣先擋一下，不要自己打開邀請
+  const ignoreClick = (event) => event.stopImmediatePropagation();
+  toast.addEventListener("click", ignoreClick, true);
   setTimeout(() => {
     list.style.pointerEvents = "";
     list.removeEventListener("keydown", keepStill);
+    toast.removeEventListener("click", ignoreClick, true);
   }, 400);
-  showToast("做完了，點右邊的圓圈打卡", "info", { group: "starter" });
 }
 // 新增習慣視窗：名稱下面放幾個常見習慣，點一下就填好名稱和圖示，還是可以再改
 const habitSuggestions = document.getElementById("habit-suggestions");
@@ -5124,9 +5232,18 @@ habitNameInput.addEventListener("input", syncHabitSuggestions);
 function inviteToastOptions(habit) {
   return supabaseEnabled && supabaseUser ? { actions: [{ label: "邀請朋友", onClick: () => openInviteShare(habit) }] } : {};
 }
+// 還沒有夥伴一起養成任何習慣（名單讀到了才知道）
+function hasNoPartners() {
+  return Boolean(supabaseEnabled && supabaseUser) && groupState.loaded && ![...groupState.byId.values()].some((group) => Number(group.member_count) > 1);
+}
 document.addEventListener("click", (event) => {
   if (event.target.closest("[data-today-community]")) {
     showView("community");
+    return;
+  }
+  const inviteButton = event.target.closest("[data-today-invite]");
+  if (inviteButton) {
+    openInviteShare(appData.habits.find((habit) => habit.id === inviteButton.dataset.todayInvite));
     return;
   }
   if (event.target.closest("[data-starter-custom]")) {
@@ -5170,9 +5287,14 @@ function renderHabitViews() {
   document.getElementById("overview").classList.toggle("no-habits", !appData.habits.length);
   const allDone = todayDone > 0 && todayDone === todayHabits.length;
   todayCount.classList.toggle("all-done", allDone);
-  // 今天全部完成：給一句鼓勵，順便帶去看朋友的進度
+  // 今天全部完成：給一句鼓勵。還沒有夥伴的，請他找朋友一起；有夥伴的，帶去看朋友的進度
   if (allDone) {
-    todayList.insertAdjacentHTML("beforeend", `<div class="today-done"><span class="brand-mark" aria-hidden="true">${document.querySelector(".mobile-brand .brand-mark").innerHTML}</span><div><strong>今天的習慣都完成了</strong><span>明天再繼續，也去幫朋友加油。</span></div>${supabaseEnabled && supabaseUser ? '<button class="secondary-btn small-btn" type="button" data-today-community>看看動態</button>' : ""}</div>`);
+    const inviteHabit = hasNoPartners() ? lastDoneToday(todayHabits) : null;
+    const text = inviteHabit ? "下一個，找朋友一起吧。" : "明天再繼續，也去幫朋友加油。";
+    const action = inviteHabit
+      ? `<button class="secondary-btn small-btn" type="button" data-today-invite="${escapeHtml(inviteHabit.id)}">邀請朋友</button>`
+      : supabaseEnabled && supabaseUser ? '<button class="secondary-btn small-btn" type="button" data-today-community>看看動態</button>' : "";
+    todayList.insertAdjacentHTML("beforeend", `<div class="today-done"><span class="brand-mark" aria-hidden="true">${document.querySelector(".mobile-brand .brand-mark").innerHTML}</span><div><strong>今天的習慣都完成了</strong><span>${text}</span></div>${action}</div>`);
   }
   renderHabitLibrary();
   updateWeeklyCompletionRate();
@@ -7763,12 +7885,20 @@ const groupTitle = document.getElementById("group-title");
 const groupModalState = { groupId: null, data: null, loading: false, error: "" };
 let groupsReloadTimer = null;
 
-// 沒有網路、或網站先上線但資料庫還沒執行新的 SQL 時，給看得懂的提示
+// 給使用者看的錯誤說明。我們自己寫的錯誤都是中文，直接顯示；
+// 其他的是伺服器或瀏覽器的英文技術訊息，使用者看不懂，改說接下來怎麼做，原文留在主控台
 function friendlyError(message) {
-  if (isNetworkError(message)) return OFFLINE_TEXT;
-  return /schema cache|does not exist|could not find|bucket not found/i.test(String(message || ""))
-    ? "資料庫還沒更新，請在 Supabase 執行最新的 SQL。"
-    : String(message || "");
+  const text = String(message || "");
+  if (isNetworkError(text)) return OFFLINE_TEXT;
+  if (!text || /[\u4e00-\u9fff]/.test(text)) return text;
+  console.warn("伺服器的錯誤：", text);
+  if (/schema cache|does not exist|could not find|bucket not found/i.test(text)) return "這個功能還在更新，請晚一點再試。";
+  if (/\bjwt\b/i.test(text)) return "登入已過期，請重新登入。";
+  return "伺服器暫時有問題，請稍後再試。";
+}
+// 對貼文按讚、留言被資料庫擋下來：貼文已經刪除，或對方改成看不到了，再試也沒用
+function postActionError(error) {
+  return /row-level security|foreign key/i.test(String(error?.message || "")) ? "這則貼文已經看不到了，請重新整理動態。" : friendlyError(error?.message);
 }
 // 伺服器的次數上限（十分鐘內或一天內做太多次）：馬上再試也不會成功
 function isRateLimitError(error) {
@@ -7849,14 +7979,22 @@ async function syncGroupCheckins(habit) {
   return true;
 }
 function refreshGroupsSoon() {
+  // 名單剛變過，還在路上的那一次已經是舊的
+  groupsRequest += 1;
   clearTimeout(groupsReloadTimer);
   groupsReloadTimer = setTimeout(() => loadGroups(), 300);
 }
+// 只用最後一次讀到的：比較早開始、卻比較晚回來的是舊名單，會讓剛建立的共同習慣不見、剛離開的又跑回來
+let groupsRequest = 0;
+let groupsResync = false;
 async function loadGroups({ resync = false } = {}) {
   if (!supabaseEnabled || !supabaseUser) return;
+  const request = ++groupsRequest;
+  groupsResync ||= resync;
   // 讀取途中才建立或加入的，這次的結果裡不會有，不能當成已經離開
   const linkedBefore = new Set(appData.habits.map((habit) => habit.groupId));
   const { data, error } = await supabaseClient.rpc("get_habitly_groups", { local_today: dateKey(new Date()) });
+  if (request !== groupsRequest) return;
   if (error) {
     console.warn("無法載入共同習慣：", error.message);
     groupState.error = error.message;
@@ -7875,7 +8013,8 @@ async function loadGroups({ resync = false } = {}) {
     }
   });
   if (unlinked) persistCurrentData();
-  if (resync) appData.habits.forEach((habit) => queueGroupSync(habit));
+  if (groupsResync) appData.habits.forEach((habit) => queueGroupSync(habit));
+  groupsResync = false;
   renderGroupSide();
   renderHabitViews();
 }
@@ -7895,10 +8034,12 @@ async function createHabitGroup(habit) {
   }
   habit.groupId = data;
   persistCurrentData();
+  refreshGroupsSoon();
   await syncGroupCheckins(habit);
   return data;
 }
 function leaveGroupRemote(groupId) {
+  groupsRequest += 1;
   groupState.byId.delete(groupId);
   feedState.posts.forEach((post) => {
     if (post.habit?.group_id === groupId && post.group_joined) {
@@ -8507,32 +8648,37 @@ async function joinHabitFromPost(post, { linkId = "", original = null, onJoined,
       if (data?.name) template = { symbol: source.symbol, ...data };
     }
   }
-  let habit;
-  if (sameName) {
+  // 等的時候，別的裝置可能已經加入同一個，或刪掉了要接上的習慣：先看最新的資料再決定
+  if (joinedGroup) await Promise.race([pullRemoteData(), wait(3000)]);
+  let habit = joinedGroup ? appData.habits.find((item) => item.groupId === groupId) : null;
+  const already = Boolean(habit);
+  const linked = already || !sameName ? null : appData.habits.find((item) => item.id === sameName.id && !item.groupId) || null;
+  if (linked) {
     // 已經有同名的習慣：直接把它接上共同習慣，過去的打卡也一起算
-    sameName.groupId = groupId;
+    linked.groupId = groupId;
     persistCurrentData();
-    habit = sameName;
+    habit = linked;
     queueGroupSync(habit);
-  } else {
+  } else if (!already) {
     // 同名的習慣已經屬於另一個共同習慣：另外新增一個，名稱加上對方暱稱
     habit = createHabitFromTemplate(template, { joinedFrom: post.handle || "", ...(joinedGroup ? { groupId, ...privateHabitName(template.name, post.name || post.handle, groupId) } : {}) });
   }
   if (joinedGroup) {
     post.group_joined = true;
-    post.group_member_count = (Number(post.group_member_count) || 0) + 1;
+    if (!already) post.group_member_count = (Number(post.group_member_count) || 0) + 1;
     refreshGroupsSoon();
   }
   renderHabitViews();
   renderFeed();
   // 額滿或已不存在、只複製了習慣，就不通知發文的人
-  if (supabaseEnabled && supabaseUser && post.id && !copiedNote) {
+  if (supabaseEnabled && supabaseUser && post.id && !copiedNote && !already) {
     supabaseClient.rpc("notify_habitly_join", { target_post: post.id }).then(({ error }) => {
       if (error) console.warn("無法通知貼文作者：", error.message);
     });
   }
   if (copiedNote) showToast(copiedNote);
-  else showToast(sameName
+  else if (already) showToast("你已經在這個共同習慣裡了。");
+  else showToast(linked
     ? `已把你的「${habit.name}」接上共同習慣，和大家一起養成！`
     : joinedGroup ? `已加入「${habit.name}」共同習慣，一起加油！` : `已把「${habit.name}」加入你的習慣，一起加油！`, "success");
   onJoined?.(habit);
@@ -8839,7 +8985,7 @@ feedList.addEventListener("submit", async (event) => {
     setCommentFormBusy(postId, false);
   }
   if (error) {
-    showToast(`留言失敗：${friendlyError(error.message)}`, "error");
+    showToast(`留言失敗：${postActionError(error)}`, "error");
     return;
   }
   commentState.drafts.delete(postId);
@@ -8924,11 +9070,13 @@ feedList.addEventListener("click", async (event) => {
     } finally {
       likePending.delete(post.id);
     }
+    // 在別的裝置已經按過讚了：結果一樣，不算失敗
+    if (error?.code === "23505") error = null;
     if (error) {
       post.liked = wasLiked;
       post.like_count = Math.max(0, (Number(post.like_count) || 0) + (wasLiked ? 1 : -1));
       updateLikeButton(post);
-      showToast(`按讚失敗：${friendlyError(error.message)}`, "error");
+      showToast(`按讚失敗：${postActionError(error)}`, "error");
     }
     return;
   }

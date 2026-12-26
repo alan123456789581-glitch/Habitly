@@ -9,7 +9,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Habitly" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <script src="i18n.js?v=2026122503"></script>
+    <script src="i18n.js?v=2026122601"></script>
     <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -30,7 +30,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=2026122503" />
+    <link rel="stylesheet" href="styles.css?v=2026122601" />
   </head>
   <body>
     <section class="auth-screen" id="auth-screen">
@@ -57,8 +57,8 @@
         </form>
         <form id="register-form" class="auth-form auth-panel hidden" data-auth-panel="register" novalidate>
           <label>暱稱<input id="register-name" maxlength="20" autocomplete="nickname" placeholder="你的暱稱" /></label>
-          <label>使用者 ID<div class="handle-input"><span>@</span><input id="register-handle" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="username" /></div></label>
-          <p class="auth-hint auth-hint-left">使用者 ID 只能用英文小寫、數字、句點、底線或連字號，朋友會用它找到你。</p>
+          <label>使用者 ID<div class="handle-input"><span>@</span><input id="register-handle" maxlength="30" aria-describedby="register-handle-hint" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="username" /></div></label>
+          <p class="auth-hint auth-hint-left" id="register-handle-hint" role="status">註冊後不能更改，朋友會用它找到你。</p>
           <label class="cloud-only">Email<input id="register-email" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com" /></label>
           <p class="auth-hint auth-hint-left cloud-only">Email 用來登入和找回密碼，不會公開給其他人。</p>
           <label>密碼<input id="register-password" type="password" autocomplete="new-password" placeholder="至少 6 個字元" /></label>
@@ -81,6 +81,7 @@
         <div class="auth-panel hidden" data-auth-panel="signup-sent">
           <div class="auth-note"><p>點信裡的確認連結就能完成註冊。信可能要幾分鐘才會到，沒看到的話也請看看垃圾郵件。</p><p>點連結後，Habitly 可能會在另一個瀏覽器打開。之後從那裡繼續用就好。</p></div>
           <button class="secondary-btn full" type="button" id="signup-resend">重新寄送確認信</button>
+          <button class="auth-switch" type="button" id="signup-change-email">改 Email</button>
           <button class="auth-switch" type="button" data-auth-go="login">已經確認了？登入</button>
         </div>
         <form id="mfa-form" class="auth-form auth-panel hidden" data-auth-panel="mfa" novalidate>
@@ -101,8 +102,8 @@
         <form id="onboarding-form" class="auth-form auth-panel hidden" data-auth-panel="onboarding" novalidate>
           <p class="auth-note auth-link-existing hidden" id="onboarding-link-existing">以前就有 Habitly 帳號？<button class="auth-link" type="button" data-auth-go="link-existing">連結到原本的帳號</button></p>
           <label>暱稱<input id="onboarding-name" maxlength="20" autocomplete="nickname" placeholder="你的暱稱" /></label>
-          <label>使用者 ID<div class="handle-input"><span>@</span><input id="onboarding-handle" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="username" /></div></label>
-          <p class="auth-hint auth-hint-left">使用者 ID 只能用英文小寫、數字、句點、底線或連字號，朋友會用它找到你。</p>
+          <label>使用者 ID<div class="handle-input"><span>@</span><input id="onboarding-handle" maxlength="30" aria-describedby="onboarding-handle-hint" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="username" /></div></label>
+          <p class="auth-hint auth-hint-left" id="onboarding-handle-hint" role="status">註冊後不能更改，朋友會用它找到你。</p>
           <label class="share-toggle age-check cloud-only"><input id="onboarding-adult" type="checkbox" autocomplete="off" aria-describedby="onboarding-error" data-age-check /> <span>我已滿 18 歲</span></label>
           <p class="auth-error" id="onboarding-error" role="alert"></p>
           <button class="primary-btn full" type="submit">開始使用</button>
@@ -220,6 +221,6 @@
     <script src="supabase-config.js"></script>
     <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script src="app.js?v=2026122503"></script>
+    <script src="app.js?v=2026122601"></script>
   </body>
 </html>

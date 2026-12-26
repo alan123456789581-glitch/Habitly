@@ -308,6 +308,8 @@ body{background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;-webki
 .group-modal{max-width:520px}
 .group-summary{display:flex;align-items:center;gap:12px;margin:4px 0 14px}
 .group-summary .habit-icon{flex:none}
+.group-summary>div{min-width:0}
+.group-summary>div,.modal-help{overflow-wrap:anywhere}
 .group-summary>div>strong,.group-summary>div>span{display:block}
 .group-summary>div>strong{font-size:14px}
 .group-summary>div>span{font-size:12px;color:var(--muted);margin-top:2px}
@@ -664,6 +666,9 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 @media(max-width:360px){.auth-card{padding:28px 24px}}
 .auth-hint{margin:12px 0 0;color:var(--muted);font-size:12px;line-height:1.6;text-align:center}
 .auth-hint-left{text-align:left;margin:-4px 0 0}
+/* 確認信畫面有兩個連結排在一起：可以按的範圍加到 44，看起來的間距不變 */
+[data-auth-panel="signup-sent"] .auth-switch{min-height:44px;margin-top:0;padding:0 16px}
+[data-auth-panel="signup-sent"] .secondary-btn+.auth-switch{margin-top:8px}
 .auth-footer .auth-hint{margin-top:14px}
 /* 聯絡信箱：點一下就選取整個信箱，沒有信件程式時可以複製 */
 .contact-email{display:inline-block;color:var(--ink);-webkit-user-select:all;user-select:all}
@@ -1119,7 +1124,9 @@ span.user-count{cursor:default}
 .habit-suggestions button{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:36px;padding:0 13px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:500 13px inherit;font-family:inherit;white-space:nowrap;cursor:pointer}
 .habit-suggestions button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-strong)}
 .dark-theme .habit-suggestions button[aria-pressed="true"]{color:#5cc0ff}
-@media(min-width:621px){.habit-suggestions{flex-wrap:wrap;margin:-4px 0 0;padding:0;overflow:visible}}
+@media(min-width:621px){.habit-suggestions{flex-wrap:wrap;margin:-4px 0 0;padding:0;overflow:visible}
+  /* 名稱很長時折行，視窗才不會變寬要左右捲 */
+  .habit-suggestions button{max-width:100%;padding-block:6px;text-align:left;white-space:normal;overflow-wrap:anywhere}.habit-suggestions button>*{flex:none}.habit-suggestions button>:last-child{flex:0 1 auto;min-width:0}}
 .picker-field .status-picker{margin:0}
 
 /* 星期改成圓形按鈕，手指比較好點 */
@@ -1429,6 +1436,8 @@ html[lang="en"] .group-day-label{min-width:58px}
 .day-time::after{content:"";position:absolute;inset:-7px -10px -15px}
 .day-time .icon-svg{flex:none;width:14px;height:14px;stroke-width:2.2}
 .day-time:hover{color:var(--ink)}
+/* 外框貼著時間，不要蓋到旁邊和下一行的字 */
+.day-time:focus-visible{outline-offset:0}
 /* 這天改過：加淺藍底 */
 .day-time.changed{gap:3px;padding:1px 5px 1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--ink);font-weight:600}
 .day-time.changed:focus-visible{border-radius:999px}
