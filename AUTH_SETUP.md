@@ -279,7 +279,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 目前密碼是 App 確認的：用另一個不存登入狀態的連線試登入，密碼錯就不會更新。
 - 想讓伺服器也強制檢查（擋住不經過 App、直接呼叫 API 的情況）：Supabase 後台 → **Authentication → Sign In / Providers → Email**，打開 **Require current password when updating**。App 已經會把目前密碼一起送出，打開後不用改程式，「忘記密碼」的信也照常能用。
 
-## 20. 每日提醒和測試通知
+## 20. 每日提醒
 
 遷移檔：`supabase-migration-2026-12-23-daily-reminder.sql`；程式：`supabase/functions/habitly-reminders`（規則在 `reminders.js`）。
 
@@ -316,8 +316,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 - 14 天沒打開 App，每日提醒（固定時間和不定時）就暫停。看 `auth.sessions.updated_at`（打開 App 會更新登入憑證，不管哪台裝置）和推播裝置的登記時間，取比較新的。
   - 已知限制：分頁或電腦上的 App 一直開在畫面上的人，登入憑證會自動更新，看起來像一直有在用，14 天後可能不會暫停。先不處理。
 - 固定時間送過的記在 `habitly_push_sent`（`habit_id = '@daily-reminder'`），一個人一個日期一次。所有送出紀錄留 30 天，刪除帳號時一起刪。
-- 測試通知：App 呼叫 `request_habitly_push_test`，由每分鐘的排程送出，超過 5 分鐘沒送就作廢。
-- 測試通知、社群通知、每日提醒、開始前提醒同時進行，一種卡住不會擋住其他的。開始前提醒沒有則數上限，快開始的先送；一個人很多則時每次送 20 則，大家輪流。執行超過 50 秒就不再送新的，留給下一分鐘的排程接著送（社群通知也是）；雲端函式最多跑 150 秒（免費方案）。
+- 社群通知、每日提醒、開始前提醒同時進行，一種卡住不會擋住其他的。開始前提醒沒有則數上限，快開始的先送；一個人很多則時每次送 20 則，大家輪流。執行超過 50 秒就不再送新的，留給下一分鐘的排程接著送（社群通知也是）；雲端函式最多跑 150 秒（免費方案）。
 - 推播網址本身就是祕密，執行紀錄只寫主機名稱、狀態碼和錯誤種類。
 - 推播裝置只收已知推播服務的主機：`fcm.googleapis.com`（Chrome 和多數 Chromium 瀏覽器）、`jmt17.google.com`（Chrome 的 Beta、Dev、Canary）、`updates.push.services.mozilla.com`（Firefox）、`*.push.apple.com`（Safari、iPhone）、`*.notify.windows.com`（Windows 版 Edge）。登記時和送出前各檢查一次，清單在 `save_habitly_push_subscription` 和 `reminders.js` 的 `PUSH_ENDPOINT`，要一起改。用其他推播服務的瀏覽器登記不了，只能開著 App 時提醒。
   - 重新執行 `supabase-migration-2026-12-23-rate-limits.sql` 會把主機檢查蓋掉，之後要再執行一次這份 SQL。
@@ -332,8 +331,8 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 **部署**
 
 1. 執行 SQL。
-2. 部署 `habitly-reminders`，`index.ts`、`reminders.js`、`social.js`、`webpush.js` 四個檔案都要上傳，`verify_jwt` 要設成 `false`（函式自己檢查排程暗號，開了排程會被擋下）。
-3. 看下一分鐘的排程回應：`select created, status_code, content from net._http_response order by created desc limit 3;`。`status_code` 要是 200，`content` 裡有 `test`、`daily`、`errors`，`test` 裡沒有 `error`，`errors` 是 0。
+2. 部署 `habitly-reminders`，`index.ts`、`reminders.js`、`social.js`、`webpush.js`、`feedback.js` 五個檔案都要上傳，`verify_jwt` 要設成 `false`（函式自己檢查排程暗號，開了排程會被擋下）。
+3. 看下一分鐘的排程回應：`select created, status_code, content from net._http_response order by created desc limit 3;`。`status_code` 要是 200，`content` 裡有 `daily`、`social`、`errors`，`social` 裡沒有 `error`，`errors` 是 0。
    - 排程只等 20 秒：推播服務卡住時 `status_code` 可能是空的，不代表失敗，看下一分鐘的。
 4. 正常之後前端再上線。
 
@@ -371,8 +370,8 @@ on conflict do nothing;
 ```
 
 - 重新部署上一版的四個檔案（內容在 git `2c1cfcd`，一樣 `verify_jwt=false`），SQL 不用退。留著的主機檢查和新欄位，舊函式都能用。
-- 只想拿掉不定時：改用 git `a05d647` 的四個檔案，每日提醒和測試通知都照常，社群通知會回到沒有上限；選不定時的人會收不到提醒，前端要先收起這個選項。
-- 退到 `2c1cfcd` 就不會送每日提醒，測試通知按了也不會送到，前端的入口要一起收起來。
+- 只想拿掉不定時：改用 git `a05d647` 的四個檔案，每日提醒照常，社群通知會回到沒有上限；選不定時的人會收不到提醒，前端要先收起這個選項。
+- 退到 `2c1cfcd` 就不會送每日提醒，前端的入口要一起收起來。
 - 舊函式每分鐘會把 `habitly_push_sent` 刪到剩 3 天，30 天的紀錄會不見，救不回來（每日備份不含這張表）。要留的話先匯出再退回。
 
 ## 21. 發文前後的人潮（2026-12-26，空間保護已套用；登記推播變快那段還沒）
@@ -399,7 +398,7 @@ on conflict do nothing;
 
 登出後，舊的邀請通知還留在手機上。下一個人在登入畫面點開它再登入，邀請會變成他的。
 
-做法：每則社群推播多帶一個 `to`，是收件人的代碼。App 登入後查自己的代碼，不一樣就不打開。代碼用只有伺服器知道的推播私鑰算出來，看不出是誰，拿別人的使用者 ID 也算不出來。提醒和測試通知不帶，因為它們只會打開首頁。
+做法：每則社群推播多帶一個 `to`，是收件人的代碼。App 登入後查自己的代碼，不一樣就不打開。代碼用只有伺服器知道的推播私鑰算出來，看不出是誰，拿別人的使用者 ID 也算不出來。提醒不帶，因為它只會打開首頁。
 
 照這個順序上線，每一步單獨上都不會壞：
 
@@ -412,6 +411,79 @@ on conflict do nothing;
 **注意**：換推播金鑰時代碼會跟著變，換之前送出的通知點了不會打開。算法在 `social.js` 的 `recipientCode` 和這個資料庫函式各有一份，要改就一起改。
 
 同一版函式也修好：秋天時鐘調慢的那晚，不定時提醒不會再因為同一個時間出現兩次而多送一次。
+
+## 23. 拿掉「傳送測試通知」（2026-12-27 都已上線）
+
+遷移檔：`supabase-migration-2026-12-27-remove-push-test.sql`；程式：`supabase/functions/habitly-reminders`。
+
+全部做完了：函式 2026-12-27 23:08 部署（第 12 版），和意見回饋一起。
+
+1. ✅ 網頁拿掉按鈕並上線（12/27 03:07）。
+2. ✅ 確認沒有人再按：上線後是 0 台。查詢只讀，每台裝置只記最近一次：
+
+   ```sql
+   select count(*) as 上線後還按過的裝置, max(test_requested_at) as 最近一次
+   from public.habitly_push_subscriptions
+   where test_requested_at > timestamptz '2026-12-27 03:07+08';
+   ```
+
+3. ✅ 執行遷移檔（12/27 03:14）。`request_habitly_push_test` 改成只回說明，還沒更新的分頁按了會看到「這個功能還在更新，請晚一點再試。」
+4. 等 2 分鐘，讓已經按下去的送完。
+5. **還沒做**：部署函式，和第 24 節一起部署，做法和檢查見第 20 節。部署前回應裡還會有 `test`，數字都是 0；部署後就沒有了。
+
+第 3、5 步不能對調：函式先拿掉的話，舊分頁會一直說「傳送中」，卻永遠收不到。
+
+- 說明文字裡的 `does not exist` 不能拿掉，舊網頁靠它判斷「功能還在更新」，沒有的話會說成網路問題。
+- `habitly_push_subscriptions` 的 `test_requested_at`、`test_requested_by` 和索引都留著，也沒有清資料。留著才能直接退回舊版函式。
+- 重新執行 `supabase-migration-2026-12-23-daily-reminder.sql` 會把舊的 `request_habitly_push_test` 帶回來，之後要再執行一次這份。
+
+**退回**：先部署 git `0d05e36` 的四個檔案，再執行 `supabase-migration-2026-12-23-daily-reminder.sql` 裡建立 `request_habitly_push_test` 的那一段（從 `create or replace` 到 `grant`）。不要整份重跑，不然 `save_habitly_push_subscription` 也會變回那一版。網頁也要退回，按鈕才會回來。
+
+## 24. App 內意見回饋（2026-12-27 已上線）
+
+遷移檔：`supabase-migration-2026-12-27-feedback.sql`；程式：`supabase/functions/habitly-reminders` 的 `feedback.js`（信的內容和額度）和 `index.ts` 的 `sendFeedback`（登記和補寄）。
+
+使用者在設定打字送出 → `submit_habitly_feedback` 存進 `habitly_feedback` → 每分鐘的排程寄到我們的信箱。存好就算送出成功，不等寄信。
+
+- **誰看得到**：任何使用者都讀不到，包括自己送的。要看全部的意見，到 Supabase 後台的 Table Editor。
+- **可以回覆**：使用者有勾，才在寄信那一刻查他的 Email，放在回覆地址；資料表不存 Email。沒勾的信裡沒有 Email、暱稱和使用者 ID。舊帳號的系統 Email 當成沒有 Email。
+- **次數**：10 分鐘 3 則、一天 5 則。10 分鐘是固定的一格（例如 10:00～10:10），剛好跨格時可以多送。
+- **額度**：一天最多寄 20 封意見信；當天確認信加意見信估到 70 封就先停，把額度留給新朋友的確認信。台灣早上 8 點重新算，沒寄的會接著寄。數字在 `feedback.js` 的 `FEEDBACK_DAILY`、`MAIL_RESERVE`。
+- **補寄**：失敗後隔 1、2、5、15、30 分鐘再試，之後每小時一次；金鑰或設定不對時最多隔 10 分鐘。同一則用同一個防重複代碼，24 小時內重試不會重寄。
+- **保存**：滿 180 天由排程清掉；刪除帳號時一起刪，還沒寄的也不寄。備份最多再留 14 天。已經寄到信箱的信不會跟著刪。
+
+**密鑰**（由帳號擁有者自己貼，不要放進程式碼、文件或對話）：Supabase 後台 → **Edge Functions → Secrets**
+
+- `RESEND_API_KEY`：Resend 的新金鑰，權限 **Sending access**，網域只限 `auth.habitlyclub.com`。不要和登入信共用同一把，之後才能分開停用。
+- `FEEDBACK_TO`：收意見的信箱。專案是公開的，地址只放在這裡。
+
+兩個都貼好才會開始寄。沒貼之前意見照樣存著，貼好的下一分鐘自動補寄，不用重新部署。
+
+**上線順序**
+
+1. 執行遷移檔。
+2. 部署函式，五個檔案（多了 `feedback.js`），`verify_jwt` 一樣是 `false`。第 23 節的最後一步也一起完成。
+3. 看下一分鐘的排程回應（做法見第 20 節）：多了 `feedback`，裡面沒有 `error`。
+4. 貼上兩個密鑰。
+5. 用自己的帳號送一則，確認信箱收得到，而且不在垃圾信件匣。
+6. 網頁上線，隱私權政策一起更新。
+
+**寄不出去時**：看卡住的原因，只有狀態碼，沒有內容。
+
+```sql
+select mail_error as 原因, count(*) as 則數, max(mail_attempts) as 最多試過幾次, min(created_at) as 最早一則
+from public.habitly_feedback where mailed_at is null group by 1;
+```
+
+- 原因是空的：還沒貼密鑰，或今天的額度用完了。
+- `401`、`403`：金鑰不對、被停用，或寄件網域沒有驗證。換好後 10 分鐘內會自動補寄。
+- `422`：多半是 `FEEDBACK_TO` 的地址格式不對。
+- `429`：Resend 今天或這個月的額度用完了，會自動再試。
+- `409 concurrent_idempotent_requests`：上一次還在處理，會自動再試。
+
+`409 invalid_idempotent_request` 不會出現在這裡：它表示同一則 24 小時內已經寄過，只是再試時內容變了（例如逾時後對方改了 Email）。這種直接當成已經寄出，不再寄第二封，`mail_error` 會留著這個代號。信箱裡的是第一次寄的內容。
+
+**退回**：網頁先收起入口，再部署 git `0d05e36` 的四個檔案。資料表和函式留著沒有影響，已經收到的意見也不會不見。舊版函式不會清滿 180 天的意見，長期退回時要另外手動清，才符合隱私權政策。只想先停寄信的話，刪掉 `RESEND_API_KEY` 這個密鑰就好，意見會繼續存著。
 
 ## 已知風險與之後可以做的事
 

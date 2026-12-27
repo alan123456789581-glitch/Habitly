@@ -413,17 +413,6 @@ export function unfinishedReminder(data, local, userId, sent) {
   };
 }
 
-// 使用者在設定按「傳送測試通知」。標題不要改：App 的測試視窗請使用者照這個標題找。tag 每次不同，不然第二次會悄悄蓋掉第一次、不會響
-export function testPayload(language, id) {
-  const english = language === "en";
-  return {
-    title: english ? "Habitly test" : "Habitly 測試通知",
-    body: english ? "Hi, can you see me? This device gets notifications 🙌" : "嗨，看得到我嗎？這台裝置收得到通知 🙌",
-    tag: `test-${id}`,
-    url: "./"
-  };
-}
-
 // 只送到已知的推播服務，主機整個比對。登記裝置的 save_habitly_push_subscription 也有同一份（那邊有寫各是哪個瀏覽器），改的話兩邊一起改
 const PUSH_ENDPOINT = /^https:\/\/(fcm\.googleapis\.com|jmt17\.google\.com|updates\.push\.services\.mozilla\.com|[a-z0-9-]+\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)\/\S+$/;
 export function isPushEndpoint(endpoint) {
