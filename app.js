@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 // ───────────── 剛更新時，網頁和程式可能不是同一版 ─────────────
 // 瀏覽器會把 index.html 留 10 分鐘，剛上新版時可能是舊網頁配新程式（或反過來）。
 // 這個號碼要和 index.html 的三個 ?v= 一樣，改的時候四個一起改
-const APP_VERSION = "2026122802";
+const APP_VERSION = "2026122803";
 const pageVersion = /[?&]v=(\w+)/.exec(document.currentScript?.src || "")?.[1] || "";
 const openedUrl = window.location.href;
 const VERSION_REFRESH_KEY = "habitly-version-refresh";
@@ -959,7 +959,10 @@ document.querySelectorAll("[data-auth-go]").forEach((button) => {
     showAuthPanel(target);
   });
 });
-document.querySelectorAll("[data-auth-signout]").forEach((button) => button.addEventListener("click", () => signOutToLogin()));
+document.querySelectorAll("[data-auth-signout]").forEach((button) => button.addEventListener("click", () => {
+  if (authState.user) removeFeedbackDraft(authState.user.id);
+  signOutToLogin();
+}));
 // 系統幫新朋友取的使用者 ID：暱稱裡的英文和數字（最多 12 個，小手機的欄位才看得到全部），加 6 位隨機數字。不用 Email，因為 ID 是公開的
 function handleDigits() {
   return String(100000 + (window.crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
@@ -5899,6 +5902,7 @@ async function refreshAccountSecurity() {
   }
   accountSecurity.user = data.user;
   renderAccountSecurity();
+  renderFeedback();
 }
 function renderAccountSecurity() {
   const user = accountSecurity.user;
@@ -7969,7 +7973,10 @@ deleteAccountButton.addEventListener("click", async () => {
   }
   stopPersisting();
   sessionEnding = true;
-  if (supabaseUser) discardUnsynced(supabaseUser.id);
+  if (supabaseUser) {
+    discardUnsynced(supabaseUser.id);
+    removeFeedbackDraft(supabaseUser.id);
+  }
   ["habitly-session", "habitly-app-data", "habitly-profile", "habitly-schedule", "habitly-schedule-times", REMINDER_KEY, EMAIL_NUDGE_KEY, INSTALL_NUDGE_KEY, REMINDER_NUDGE_KEY, PENDING_INVITE_KEY, PENDING_PROFILE_KEY, PENDING_SHARE_KEY, "habitly-local-import"].forEach((key) => localStorage.removeItem(key));
   sessionStorage.setItem(ACCOUNT_DELETED_KEY, "1");
   // 帳號已經不在了，伺服器說登出失敗也沒關係
@@ -9581,6 +9588,181 @@ document.addEventListener("pointerdown", (event) => {
 }, true);
 window.addEventListener("scroll", () => closePostMenu(), { passive: true });
 window.addEventListener("resize", () => closePostMenu());
+// ───────────── 設定 → 寫給我們 ─────────────
+// 邊打邊把草稿存在這台裝置，每個帳號各存各的。送出成功或自己登出就刪掉；7 天沒再改，下次打開 Habitly 時刪掉
+const FEEDBACK_DRAFT_PREFIX = "habitly-feedback-draft:";
+const FEEDBACK_DRAFT_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+const FEEDBACK_MAX_LENGTH = 1000;
+const FEEDBACK_TIMEOUT = 15 * 1000;
+const FEEDBACK_FAILED = "沒送出去，你寫的還在。再試一次吧。";
+const FEEDBACK_REPLIES = {
+  too_short: "多寫一點點，我們才看得懂。",
+  too_fast: "寫得好快！過幾分鐘再送。",
+  daily_limit: "今天的 5 則用完了，明天再跟我們說！"
+};
+const feedbackModal = document.getElementById("feedback-modal");
+const feedbackBody = document.getElementById("feedback-body");
+const feedbackReply = document.getElementById("feedback-reply");
+// attempt：上次送的編號、內容和勾選。內容一樣就沿用編號，第一次其實已經存好時才不會變成兩則
+// stored：草稿有沒有寫進這台裝置；空間滿了就只留在這個分頁
+const feedbackState = { userId: "", canReply: false, attempt: null, stored: true, sending: false, error: "" };
+// 資料庫只收標準格式的編號；舊瀏覽器沒有 randomUUID 時自己組
+function newFeedbackId() {
+  if (window.crypto.randomUUID) return window.crypto.randomUUID();
+  const hex = [...window.crypto.getRandomValues(new Uint8Array(16))].map((byte, index) => (index === 6 ? (byte & 15) | 64 : index === 8 ? (byte & 63) | 128 : byte).toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+function removeFeedbackDraft(userId) {
+  localStorage.removeItem(FEEDBACK_DRAFT_PREFIX + userId);
+}
+function readFeedbackDraft(userId) {
+  const draft = readStoredJson(FEEDBACK_DRAFT_PREFIX + userId);
+  return typeof draft?.body === "string" && Math.abs(Date.now() - Number(draft.at)) < FEEDBACK_DRAFT_MAX_AGE ? draft : null;
+}
+function saveFeedbackDraft() {
+  if (!supabaseUser || sessionEnding) return;
+  const key = FEEDBACK_DRAFT_PREFIX + supabaseUser.id;
+  try {
+    if (feedbackBody.value) localStorage.setItem(key, JSON.stringify({ body: feedbackBody.value, at: Date.now(), attempt: feedbackState.attempt }));
+    else localStorage.removeItem(key);
+    feedbackState.stored = true;
+  } catch {
+    feedbackState.stored = false;
+  }
+}
+Object.keys(localStorage).filter((key) => key.startsWith(FEEDBACK_DRAFT_PREFIX)).forEach((key) => {
+  const userId = key.slice(FEEDBACK_DRAFT_PREFIX.length);
+  if (!readFeedbackDraft(userId)) removeFeedbackDraft(userId);
+});
+function renderFeedback() {
+  const { sending, canReply, error } = feedbackState;
+  const user = accountSecurity.user || supabaseUser;
+  // 舊帳號的系統 Email 收不到信，當成沒有 Email
+  const hasEmail = accountHasRealEmail(user);
+  feedbackBody.readOnly = sending;
+  feedbackReply.disabled = sending || !hasEmail;
+  feedbackReply.checked = hasEmail && canReply;
+  document.getElementById("feedback-reply-hint").textContent = !hasEmail ? "想收到回覆，先到設定補上 Email" : canReply ? `會附上你的 Email：${user.email}` : "";
+  const left = FEEDBACK_MAX_LENGTH - feedbackBody.value.length;
+  document.getElementById("feedback-count").textContent = left <= 100 ? `還可以寫 ${Math.max(0, left)} 字` : "";
+  document.getElementById("feedback-error").textContent = error;
+  const button = document.getElementById("submit-feedback");
+  button.disabled = sending;
+  button.setAttribute("aria-busy", sending ? "true" : "false");
+  button.textContent = sending ? "送出中…" : "送出";
+}
+function openFeedback() {
+  const userId = supabaseUser?.id || "";
+  if (!feedbackState.sending) {
+    if (feedbackState.userId !== userId) Object.assign(feedbackState, { userId, canReply: false, attempt: null, stored: true });
+    if (feedbackState.stored) {
+      const draft = readFeedbackDraft(userId);
+      feedbackBody.value = draft?.body || "";
+      feedbackState.attempt = draft?.attempt || null;
+    }
+    feedbackState.error = "";
+  }
+  renderFeedback();
+  feedbackModal.classList.add("open");
+  if (canAutoFocus()) feedbackBody.focus({ preventScroll: true });
+}
+function closeFeedback() {
+  const focusInside = feedbackModal.contains(document.activeElement);
+  feedbackModal.classList.remove("open");
+  if (focusInside) document.getElementById("open-feedback").focus({ preventScroll: true });
+}
+// 自動附上的資訊：只有這幾項，不附完整的瀏覽器識別文字
+function feedbackContext() {
+  const agent = navigator.userAgent;
+  const kind = inAppBrowserKind();
+  const device = isIOSDevice() ? (/iPhone|iPod/.test(agent) ? "iphone" : "ipad") : isAndroidDevice() ? "android" : "computer";
+  const browser = kind === "line" ? "line"
+    : /Barcelona/i.test(agent) ? "threads"
+    : /Instagram/i.test(agent) ? "instagram"
+    : /FBAN|FBAV|FB_IAB/i.test(agent) ? "facebook"
+    : kind || /OPR\/|OPiOS|GSA\/|DuckDuckGo/i.test(agent) ? "other"
+    : /SamsungBrowser/i.test(agent) ? "samsung"
+    : /Edg(e|A|iOS)?\//.test(agent) ? "edge"
+    : /Firefox|FxiOS/.test(agent) ? "firefox"
+    : /Chrome|CriOS/.test(agent) ? "chrome"
+    // iPhone 從主畫面打開時沒有「Safari/」這幾個字
+    : /Safari\//.test(agent) || (isIOSDevice() && runningStandalone()) ? "safari" : "other";
+  return { app_version: APP_VERSION, device, browser, standalone: runningStandalone(), language: settings.language === "en" ? "en" : "zh" };
+}
+function feedbackProblem(error) {
+  if (isNetworkError(error)) return "連不上網路，你寫的還在。連上後再送一次。";
+  // 沒有登入資訊時，伺服器回的是「沒有權限」
+  if (["PGRST301", "PGRST302", "PGRST303", "42501"].includes(error?.code) || /\bjwt\b/i.test(error?.message || "")) return "登入過期了，你寫的還在。重新登入再送。";
+  console.warn("意見沒有送出：", error?.message || error);
+  return FEEDBACK_FAILED;
+}
+async function sendFeedback() {
+  if (feedbackState.sending) return;
+  const body = feedbackBody.value.trim();
+  if ([...body].length < 2) {
+    feedbackState.error = FEEDBACK_REPLIES.too_short;
+    renderFeedback();
+    feedbackBody.focus({ preventScroll: true });
+    return;
+  }
+  const userId = supabaseUser?.id;
+  if (!userId) {
+    feedbackState.error = FEEDBACK_FAILED;
+    renderFeedback();
+    return;
+  }
+  const canReply = feedbackReply.checked;
+  const last = feedbackState.attempt;
+  // 改過內容或勾選就是新的一則：沿用舊編號的話，伺服器會以為已經收過，改的部分就不見了
+  if (last?.body !== body || last.canReply !== canReply) feedbackState.attempt = { id: newFeedbackId(), body, canReply };
+  // 送出前先記下編號：沒等到回應就重新整理，再送也是同一則
+  saveFeedbackDraft();
+  Object.assign(feedbackState, { sending: true, error: "" });
+  renderFeedback();
+  const abort = new AbortController();
+  let result;
+  try {
+    result = await Promise.race([
+      supabaseClient.rpc("submit_habitly_feedback", { p_id: feedbackState.attempt.id, p_body: body, p_can_reply: canReply, p_context: feedbackContext() }).abortSignal(abort.signal),
+      wait(FEEDBACK_TIMEOUT).then(() => ({ error: new Error("等太久沒有回應") }))
+    ]);
+  } catch (error) {
+    result = { error };
+  }
+  abort.abort();
+  feedbackState.sending = false;
+  const sent = !result.error && result.data === "ok";
+  if (sent) removeFeedbackDraft(userId);
+  // 等的時候登出或換人了：畫面不用再更新
+  if (sessionEnding || supabaseUser?.id !== userId) return;
+  const open = feedbackModal.classList.contains("open");
+  if (sent) {
+    feedbackBody.value = "";
+    Object.assign(feedbackState, { canReply: false, attempt: null, stored: true });
+    renderFeedback();
+    if (open) closeFeedback();
+    showToast("收到了，謝謝你！", "success");
+    return;
+  }
+  feedbackState.error = result.error ? feedbackProblem(result.error) : FEEDBACK_REPLIES[result.data] || FEEDBACK_FAILED;
+  renderFeedback();
+  // 送出時按鈕不能按，鍵盤的位置會跑掉：放回按鈕上，可以直接再按
+  if (!open) showToast(feedbackState.error, "error");
+  else if (document.activeElement === document.body) document.getElementById("submit-feedback").focus({ preventScroll: true });
+}
+document.getElementById("open-feedback").addEventListener("click", openFeedback);
+document.getElementById("close-feedback").addEventListener("click", closeFeedback);
+document.getElementById("submit-feedback").addEventListener("click", sendFeedback);
+feedbackBody.addEventListener("input", () => {
+  feedbackState.error = "";
+  saveFeedbackDraft();
+  renderFeedback();
+});
+feedbackReply.addEventListener("change", () => {
+  feedbackState.canReply = feedbackReply.checked;
+  renderFeedback();
+});
+
 // 檢舉與封鎖：貼文、留言、個人頁都打開同一個視窗
 // 檢舉送到資料庫（只有管理者看得到），送出後那則內容就不再顯示給自己；勾選封鎖時一起封鎖作者
 const reportModal = document.getElementById("report-modal");
@@ -9771,6 +9953,7 @@ document.getElementById("logout").addEventListener("click", async (event) => {
     sessionEnding = true;
     // 選了放棄：其他分頁手上的也不能再留，之後登入才不會又跑回來
     if (unsynced) discardUnsynced(supabaseUser.id);
+    if (supabaseUser) removeFeedbackDraft(supabaseUser.id);
     await Promise.race([stopReminderPush(), wait(4000)]);
     // 只登出這台裝置，其他裝置照常登入
     await signOutHere();

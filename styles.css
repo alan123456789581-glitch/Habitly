@@ -677,7 +677,6 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .auth-footer .auth-hint{margin-top:14px}
 /* 聯絡信箱：點一下就選取整個信箱，沒有信件程式時可以複製 */
 .contact-email{display:inline-block;color:var(--ink);-webkit-user-select:all;user-select:all}
-.contact-actions{flex:none;display:flex;gap:8px}
 #contact-row{gap:10px}
 .contact-btn{position:relative;text-decoration:none}
 .contact-btn::after{content:"";position:absolute;inset:-8px 0}
@@ -997,6 +996,20 @@ span.user-count{cursor:default}
 .modal label.report-reason{display:flex;align-items:center;gap:10px;margin:0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--ink);font-size:14px;font-weight:500;cursor:pointer}
 .modal label.report-reason input{display:inline-block;width:auto;margin:0;accent-color:var(--accent)}
 .modal label.report-reason:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+/* 設定 → 寫給我們：字級固定 16px，iPhone 打字時才不會放大畫面 */
+.feedback-modal #feedback-body{display:block;width:100%;min-height:120px;padding:11px;font:inherit;font-size:16px;line-height:1.6;resize:vertical;color:var(--ink)}
+.feedback-count{min-height:18px;margin:4px 0;color:var(--muted);font-size:12px;line-height:18px;text-align:right}
+.feedback-modal .share-toggle{align-items:flex-start;margin:0;padding:11px 12px;line-height:22px}
+.feedback-modal .share-toggle input{margin:4px 0 0!important}
+.feedback-modal .share-toggle>span{min-width:0;overflow-wrap:anywhere}
+.feedback-modal .share-toggle-hint:empty{display:none}
+.feedback-modal .share-toggle:has(input:disabled),.feedback-modal .share-toggle input:disabled{cursor:default}
+.feedback-modal .feedback-note{margin:12px 0 0;font-size:12px}
+.feedback-modal .auth-error{margin:10px 0;font-size:13px;line-height:1.5}
+#submit-feedback{min-height:44px}
+.feedback-modal .primary-btn:disabled{opacity:.55;cursor:default}
+.feedback-email{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:18px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+.feedback-email>span{min-width:0;overflow-wrap:anywhere}
 .report-modal textarea{display:block;width:100%;margin-top:7px;min-height:72px;border:1px solid var(--line);border-radius:8px;padding:11px;font:inherit;resize:vertical;background:var(--surface);color:var(--ink)}
 .blocks-list{display:grid;gap:10px}
 .block-item{display:flex;align-items:center;gap:12px}
@@ -1249,7 +1262,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 @media(hover:hover){.share-choice:hover{background:var(--surface-2)}}
 .share-ask-foot{margin:14px 0 0;color:var(--muted);font-size:12px;line-height:1.5;text-wrap:pretty}
 /* 手機：詢問視窗開著時，提示訊息移到最上面，才不會蓋住選項 */
-@media(max-width:620px){html:has(#share-ask-modal.open,#delete-account-modal.open,#push-ask-modal.open,#install-modal.open) .toast-region{top:calc(12px + env(safe-area-inset-top));bottom:auto}}
+@media(max-width:620px){html:has(#share-ask-modal.open,#delete-account-modal.open,#push-ask-modal.open,#install-modal.open,#feedback-modal.open) .toast-region{top:calc(12px + env(safe-area-inset-top));bottom:auto}}
 /* 寫心得：分享勾選下方的說明 */
 .share-toggle-hint{display:block;margin-top:4px;font-size:12px;font-weight:400;line-height:1.5;text-wrap:pretty}
 /* 小手機：兩格不用一樣高，下方說明才露得出來 */

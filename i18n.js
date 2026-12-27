@@ -837,9 +837,25 @@
     "稍後再說": "Later",
     "隱私權政策": "Privacy Policy",
     "聯絡我們": "Contact us",
-    "遇到問題或有建議": "Problems or suggestions",
-    "寄信給我們：": "Email us:",
-    "寄信": "Email",
+    // 設定 → 寫給我們
+    "有話想說？": "Got something to say?",
+    "卡住了、有點子，都跟我們說": "Stuck, or got an idea? Tell us",
+    "寫給我們": "Write to us",
+    "想跟我們說什麼？": "What's on your mind?",
+    "哪裡卡住了？想要什麼功能？": "What went wrong? What would you like to see?",
+    "可以回覆我": "You can reply to me",
+    "會附上你的 Email：": "We'll include your email: ",
+    "想收到回覆，先到設定補上 Email": "Add your email in Settings to get a reply",
+    "只有 Habitly 團隊看得到。會附上 App 版本、裝置、瀏覽器和語言，幫我們找問題。": "Only the Habitly team can see this. We'll include your app version, device, browser and language to help us find problems.",
+    "送出中…": "Sending…",
+    "收到了，謝謝你！": "Got it. Thank you!",
+    "多寫一點點，我們才看得懂。": "Tell us a little more so we can help.",
+    "連不上網路，你寫的還在。連上後再送一次。": "You're offline, but your message is safe. Send it again once you're back.",
+    "沒送出去，你寫的還在。再試一次吧。": "That didn't send, but your message is safe. Please try again.",
+    "登入過期了，你寫的還在。重新登入再送。": "You've been logged out, but your message is safe. Log in and send it again.",
+    "寫得好快！過幾分鐘再送。": "That was fast! Try again in a few minutes.",
+    "今天的 5 則用完了，明天再跟我們說！": "That's all 5 for today. Tell us more tomorrow!",
+    "也可以寄到": "You can also email",
     "檢舉": "Report",
     "檢舉或封鎖": "Report or block",
     "檢舉與封鎖": "Report & block",
@@ -1129,6 +1145,7 @@
   const dayName = (char) => DAYS[char] || char;
   const shortDate = (month, day) => `${MONTHS_SHORT[Number(month) - 1]} ${Number(day)}`;
   const PATTERNS = [
+    [/^還可以寫 (\d+) 字$/, (_, n) => `${plural(n, "character")} left`],
     // 只改某一天的時間
     [/^只改 (\d+) 月 (\d+) 日$/, (_, m, d) => `${shortDate(m, d)} only`],
     [/^平常是 (.+)，其他天不會變。$/, (_, time) => `Usually ${translateCore(time)}. Other days won't change.`],
