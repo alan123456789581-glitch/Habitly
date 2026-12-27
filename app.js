@@ -8,10 +8,75 @@ if (window.top !== window.self) {
     // 被別的網域嵌入時改不了外層網址，畫面維持隱藏
   }
 }
-// 網路字型載好才換上；抓不到就一直用手機內建的字，App 照常能用
+// ───────────── 剛更新時，網頁和程式可能不是同一版 ─────────────
+// 瀏覽器會把 index.html 留 10 分鐘，剛上新版時可能是舊網頁配新程式（或反過來）。
+// 這個號碼要和 index.html 的三個 ?v= 一樣，改的時候四個一起改
+const APP_VERSION = "2026122802";
+const pageVersion = /[?&]v=(\w+)/.exec(document.currentScript?.src || "")?.[1] || "";
+const openedUrl = window.location.href;
+const VERSION_REFRESH_KEY = "habitly-version-refresh";
+if (pageVersion && pageVersion !== APP_VERSION) {
+  // 新程式要找的元素，舊網頁可能還沒有：先給一個不在畫面上的，少一塊也不會讓整個 App 停住
+  const findById = document.getElementById.bind(document);
+  const standIns = new Map();
+  document.getElementById = (id) => {
+    const found = findById(id);
+    if (found) return found;
+    if (!standIns.has(id)) {
+      const standIn = Object.assign(document.createElement("div"), { options: [] });
+      standIn.querySelector = (selector) => Element.prototype.querySelector.call(standIn, selector) || document.createElement("div");
+      document.createElement("div").append(standIn);
+      standIns.set(id, standIn);
+    }
+    return standIns.get(id);
+  };
+  refreshMixedVersion();
+}
+// 抓到同一版的檔案才重新整理，而且只做一次；沒有網路、太慢、已經開始操作就不重整，照常用，下次打開就是新的
+async function refreshMixedVersion() {
+  // 從信件或 Google 登入回來的網址只能用一次，這次先不重整
+  if (/[?#&](access_token|refresh_token|token_hash|code|error|error_code|type|message)=/.test(openedUrl)) return;
+  const mark = `${pageVersion}>${APP_VERSION}`;
+  let touched = false;
+  ["pointerdown", "keydown"].forEach((type) => window.addEventListener(type, () => { touched = true; }, { capture: true, once: true }));
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 8000);
+  const fresh = async (url) => {
+    const response = await fetch(url, { cache: "reload", signal: abort.signal });
+    if (!response.ok) throw new Error(`${url} ${response.status}`);
+    return response.text();
+  };
+  // 記不下來就不重整，才不會一直重整
+  const remember = () => {
+    localStorage.setItem(VERSION_REFRESH_KEY, JSON.stringify({ mark, at: Date.now() }));
+    return JSON.parse(localStorage.getItem(VERSION_REFRESH_KEY)).mark === mark;
+  };
+  try {
+    const last = JSON.parse(localStorage.getItem(VERSION_REFRESH_KEY) || "null");
+    if (last && (last.mark === mark || Math.abs(Date.now() - last.at) < 10 * 60 * 1000)) return;
+    const latest = /app\.js\?v=(\w+)/.exec(await fresh(window.location.pathname))?.[1];
+    if (!latest) return;
+    if (latest === pageVersion) {
+      // 網頁已經是最新的，舊的是程式：把三個檔案重新抓一次
+      if (!remember()) return;
+      const [program] = await Promise.all(["app.js", "i18n.js", "styles.css"].map((file) => fresh(`${file}?v=${pageVersion}`)));
+      if (!program.includes(`APP_VERSION = "${pageVersion}"`)) return;
+    }
+    if (touched || document.querySelector(".modal-backdrop.open") || !remember()) return;
+    // 邀請、貼文連結開機時會從網址拿掉：放回去，重新整理後才接得上
+    history.replaceState(history.state, "", openedUrl);
+    window.location.reload();
+  } catch (error) {
+    console.warn("網頁和程式版本不同，這次先照常使用：", error?.message || error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// 程式都載好了才下載網路字型，載好才換上；抓不到就一直用手機內建的字，App 照常能用
 const webFonts = document.getElementById("web-fonts");
-if (webFonts.sheet) webFonts.media = "all";
-else webFonts.addEventListener("load", () => { webFonts.media = "all"; }, { once: true });
+if (webFonts?.dataset.href) webFonts.href = webFonts.dataset.href;
+if (webFonts?.sheet) webFonts.media = "all";
+else webFonts?.addEventListener("load", () => { webFonts.media = "all"; }, { once: true });
 const pad = (value) => String(value).padStart(2, "0");
 
 // ───────────── 動畫與提示訊息 ─────────────
@@ -257,6 +322,10 @@ function readAuthRedirect() {
 const authRedirect = readAuthRedirect();
 // 邀請連結 ?join=<共同習慣編號>&from=<邀請人 ID>：先記在這台裝置上，
 // 註冊、點確認信、第三方登入回來之後都還找得到，登入完成再請對方確認要不要加入
+// 從通知來的連結多帶一個 to：這則通知是給哪個帳號的（代碼，看不出是誰）。打開前要先比對（checkRecipient）
+function recipientOf(value) {
+  return /^[0-9a-f]{32}$/.test(value || "") ? value : "";
+}
 const PENDING_INVITE_KEY = "habitly-pending-invite";
 const INVITE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 // user：這個邀請是哪個帳號的。沒有的是還沒登入就點了連結（或舊版存的），由接著登入的人接手（claimPendingInvite）。
@@ -271,15 +340,15 @@ function readPendingInvite() {
   localStorage.removeItem(PENDING_INVITE_KEY);
   return null;
 }
-// 登入後馬上記下是誰的：還沒打開就換人登入，也不會跑到別人那裡
+// 登入後馬上記下是誰的：還沒打開就換人登入，也不會跑到別人那裡。從通知來的要先比對過（admitPendingInvite），不能直接接手
 function claimPendingInvite() {
   const invite = readPendingInvite();
-  if (invite && !invite.user) safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ ...invite, user: supabaseUser.id }));
+  if (invite && !invite.user && !invite.to) safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ ...invite, user: supabaseUser.id }));
 }
-function storePendingInvite(query, user = "") {
+function storePendingInvite(query, user = "", to = "") {
   const group = query.get("join");
   if (!isGroupId(group)) return false;
-  safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group, from: cleanHandle(query.get("from")).slice(0, 30), at: Date.now(), ...(user ? { user } : {}) }));
+  safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group, from: cleanHandle(query.get("from")).slice(0, 30), at: Date.now(), ...(to ? { to } : user ? { user } : {}) }));
   return true;
 }
 // 個人頁連結 ?u=<ID>：一樣先記下來，登入後打開對方的個人頁
@@ -294,35 +363,45 @@ function readPendingProfile() {
   localStorage.removeItem(PENDING_PROFILE_KEY);
   return null;
 }
+function storePendingProfile(handle, to = "") {
+  if (!/^[a-z0-9._-]{1,30}$/.test(handle)) return false;
+  safeSetItem(PENDING_PROFILE_KEY, JSON.stringify({ handle, at: Date.now(), ...(to ? { to } : {}) }));
+  return true;
+}
 // 換到別的瀏覽器或裝置時，localStorage 帶不過去：把還沒處理的邀請、個人頁放回網址，讓對方那邊接著打開。
 // 只放驗證過的編號和 ID，不會有任何登入資訊。openExternalBrowser=1 是 LINE 的參數，會直接改用手機的瀏覽器開
 function continueUrl() {
   const query = new URLSearchParams();
-  const invite = readPendingInvite();
-  const target = readPendingProfile();
+  // 網址只能帶一個收件代碼：照打開的順序，只放和第一個同一個收件人的
+  const pending = [readPendingInvite(), readPendingProfile(), pendingPushTarget];
+  const to = pending.find(Boolean)?.to || "";
+  const [invite, target, push] = pending.map((item) => (item && (item.to || "") === to ? item : null));
   if (invite) {
     query.set("join", invite.group);
     if (invite.from) query.set("from", invite.from);
   }
   if (target) query.set("u", target.handle);
-  if (pendingPushTarget?.postId) {
-    query.set("post", pendingPushTarget.postId);
-    if (pendingPushTarget.comments) query.set("comments", "1");
-  } else if (pendingPushTarget?.list) {
+  if (push?.postId) {
+    query.set("post", push.postId);
+    if (push.comments) query.set("comments", "1");
+  } else if (push?.list) {
     query.set("notifications", "1");
   }
+  if (to) query.set("to", to);
   query.set("openExternalBrowser", "1");
   return `${appUrl()}?${query}`;
 }
 // 註冊時也把邀請放進帳號資料：在別的裝置或瀏覽器點確認信，登入後還是接得回來（adoptAccountLink）
 const ACCOUNT_LINK_FIELD = "pending_link";
 const ACCOUNT_LINK_DONE_KEY = "habitly-account-link-done";
+// 從通知來的不算：新帳號不可能是收件人，也還不確定是不是現在這個人的
+const withoutRecipient = (item) => (item?.to ? null : item);
 function pendingLinkTime() {
-  return Math.max(Number(readPendingInvite()?.at) || 0, Number(readPendingProfile()?.at) || 0);
+  return Math.max(Number(withoutRecipient(readPendingInvite())?.at) || 0, Number(withoutRecipient(readPendingProfile())?.at) || 0);
 }
 function pendingLinkForAccount() {
-  const invite = readPendingInvite();
-  const target = readPendingProfile();
+  const invite = withoutRecipient(readPendingInvite());
+  const target = withoutRecipient(readPendingProfile());
   if (!invite && !target) return null;
   return {
     ...(invite ? { group: invite.group, from: invite.from || "" } : {}),
@@ -364,18 +443,18 @@ async function adoptAccountLink(user) {
 }
 // 點社群推播打開的連結：?post=<貼文編號>（&comments=1 展開留言）或 ?notifications=1，登入完成再打開
 let pendingPushTarget = null;
-function capturePushTarget(query) {
-  if (isGroupId(query.get("post"))) pendingPushTarget = { postId: query.get("post"), comments: query.get("comments") === "1" };
-  else if (query.get("notifications") === "1") pendingPushTarget = { list: true };
+function capturePushTarget(query, to = "") {
+  if (isGroupId(query.get("post"))) pendingPushTarget = { postId: query.get("post"), comments: query.get("comments") === "1", to };
+  else if (query.get("notifications") === "1") pendingPushTarget = { list: true, to };
 }
 (function captureInviteFromUrl() {
   const query = new URLSearchParams(window.location.search);
-  if (!["join", "u", "post", "notifications", "openExternalBrowser"].some((key) => query.has(key))) return;
-  if (supabaseEnabled) capturePushTarget(query);
-  if (supabaseEnabled) storePendingInvite(query);
-  const profileHandle = cleanHandle(query.get("u"));
-  if (supabaseEnabled && /^[a-z0-9._-]{1,30}$/.test(profileHandle)) {
-    safeSetItem(PENDING_PROFILE_KEY, JSON.stringify({ handle: profileHandle, at: Date.now() }));
+  if (!["join", "u", "post", "notifications", "openExternalBrowser", "to"].some((key) => query.has(key))) return;
+  if (supabaseEnabled) {
+    const to = recipientOf(query.get("to"));
+    capturePushTarget(query, to);
+    storePendingInvite(query, "", to);
+    storePendingProfile(cleanHandle(query.get("u")), to);
   }
   query.delete("join");
   query.delete("from");
@@ -383,6 +462,7 @@ function capturePushTarget(query) {
   query.delete("post");
   query.delete("comments");
   query.delete("notifications");
+  query.delete("to");
   query.delete("openExternalBrowser");
   const rest = query.toString();
   history.replaceState(history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
@@ -739,7 +819,7 @@ async function loadAuthProviderSettings() {
   applyProviderAvailability();
 }
 
-function showAuthPanel(name, { subtitle } = {}) {
+function showAuthPanel(name, { subtitle, inviteFirst = false } = {}) {
   const [eyebrow, title, defaultSubtitle] = authPanelText[name] || authPanelText.login;
   const changed = authState.panel !== name;
   authState.panel = name;
@@ -763,6 +843,8 @@ function showAuthPanel(name, { subtitle } = {}) {
   else delete card.dataset.entry;
   // 這次要特別說明的事（登入過期、這台裝置有本機資料…），有介紹或邀請時也要看得到
   card.toggleAttribute("data-note", Boolean(note));
+  // 等確認信時點了邀請連結：先看到邀請，收信的提醒放在下面
+  card.toggleAttribute("data-invite-first", inviteFirst);
   // 手機還停在介紹時跳到別的步驟：介紹要讓開
   if (name !== "register") authScreen.classList.remove("intro-open");
   if (authScreen.classList.contains("with-intro")) queueBackSync();
@@ -868,6 +950,11 @@ document.querySelectorAll("[data-auth-go]").forEach((button) => {
     if (target === "link-existing") {
       const label = OAUTH_PROVIDERS[pendingOAuthProvider(authState.user)] || "第三方帳號";
       document.getElementById("link-existing-note").textContent = `你剛剛用 ${label} 登入，但它還沒連結到任何 Habitly 帳號。確認原本帳號的密碼後，剛剛自動建立的空帳號會刪掉，${label} 改成連結到原本的帳號，之後按「使用 ${label} 繼續」就會直接進到原本的帳號。`;
+    }
+    // 在收信畫面按「登入」：不再提醒收信，Email 幫他填好
+    if (target === "login" && authState.panel === "signup-sent") {
+      forgetSignupSent();
+      document.getElementById("login-handle").value = authState.lastEmail;
     }
     showAuthPanel(target);
   });
@@ -1065,6 +1152,31 @@ document.getElementById("forgot-resend").addEventListener("click", async (event)
   showToast(`已重新寄出重設連結到 ${authState.lastEmail}`, "success");
   startCooldown(button);
 });
+// 註冊後還沒點確認信：把 Email 記在這台裝置，重新載入或晚一點回來時，還看得到要去收信。
+// 登入成功、按「已經確認了？登入」或過了 24 小時就清掉。mailAt：最後一次寄信的時間，0 是這次沒有寄
+const SIGNUP_SENT_KEY = "habitly-signup-sent";
+const SIGNUP_SENT_MAX_AGE = 24 * 60 * 60 * 1000;
+function rememberSignupSent(email, mailAt = Date.now()) {
+  safeSetItem(SIGNUP_SENT_KEY, JSON.stringify({ email, at: Date.now(), mailAt }));
+}
+function forgetSignupSent() {
+  localStorage.removeItem(SIGNUP_SENT_KEY);
+}
+function readSignupSent() {
+  const sent = readStoredJson(SIGNUP_SENT_KEY);
+  if (sent && EMAIL_PATTERN.test(sent.email || "") && Math.abs(Date.now() - Number(sent.at)) < SIGNUP_SENT_MAX_AGE) return sent;
+  forgetSignupSent();
+  return null;
+}
+// 開機時接著顯示：剛寄過信的，重寄按鈕接著倒數。有邀請時先顯示邀請；邀請失效或讀不到，就和平常一樣
+function resumeSignupSent({ email, mailAt }, { inviteFirst = false } = {}) {
+  authState.lastEmail = email;
+  document.getElementById("register-email").value = email;
+  document.getElementById("signup-reminder-email").textContent = `確認信已寄到 ${email}。`;
+  showAuthPanel("signup-sent", { subtitle: `確認信已寄到 ${email}。`, inviteFirst });
+  const left = Math.min(60, Math.ceil(60 - (Date.now() - Number(mailAt)) / 1000));
+  if (left > 0) startCooldown(document.getElementById("signup-resend"), left);
+}
 document.getElementById("signup-resend").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   if (!authState.lastEmail) return showAuthPanel("register");
@@ -1072,6 +1184,7 @@ document.getElementById("signup-resend").addEventListener("click", async (event)
   const { error } = await supabaseClient.auth.resend({ type: "signup", email: authState.lastEmail, options: { emailRedirectTo: appUrl() } });
   setBusy(button, false);
   if (error) return showToast(signupErrorMessage(error, "重新寄送失敗，請稍後再試。"), "error");
+  rememberSignupSent(authState.lastEmail);
   showToast(`已重新寄出確認信到 ${authState.lastEmail}`, "success");
   startCooldown(button);
 });
@@ -1722,6 +1835,7 @@ async function registerWithSupabase({ name, handle, autoHandle, email, password 
   setBusy(button, false);
   if (error) {
     const exists = ["user_already_exists", "email_exists"].includes(error.code) || /already (been )?registered/i.test(error.message || "");
+    if (exists) forgetSignupSent();
     const message = exists ? "這個 Email 已經註冊過了，請直接登入；忘記密碼可以按「忘記密碼？」重設。" : signupErrorMessage(error, "註冊失敗，請稍後再試。");
     // 信寄不出去和填的內容無關，不要指著某一格
     setAuthError("register-error", message, /寄不出去/.test(message) ? null : document.getElementById(exists ? "register-email" : "register-password"));
@@ -1729,6 +1843,7 @@ async function registerWithSupabase({ name, handle, autoHandle, email, password 
   }
   // 開著「確認 Email」時，用已註冊的 Email 再註冊不會回錯誤，而是回一個沒有任何登入方式的帳號
   if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    forgetSignupSent();
     document.getElementById("login-handle").value = email;
     showAuthPanel("login");
     showToast("這個 Email 已經註冊過了，請直接登入；忘記密碼可以按「忘記密碼？」重設。", "error");
@@ -1741,6 +1856,7 @@ async function registerWithSupabase({ name, handle, autoHandle, email, password 
   authState.lastEmail = email;
   authState.signupAdult = true;
   rememberDevice();
+  rememberSignupSent(email);
   showAuthPanel("signup-sent", { subtitle: `確認信已寄到 ${email}。` });
   startCooldown(document.getElementById("signup-resend"));
 }
@@ -1768,6 +1884,7 @@ async function signInWithSupabase(identifier, password, button) {
       authState.lastEmail = email;
       authState.signupAdult = false;
       rememberDevice();
+      rememberSignupSent(email, 0);
       showAuthPanel("signup-sent", { subtitle: `${email} 還沒完成驗證，請到信箱點確認連結。` });
       return;
     }
@@ -1904,11 +2021,16 @@ async function bootSupabaseAuth() {
       return;
     }
     // 從邀請連結進來的多半是新朋友：先顯示註冊，上方說明是誰邀請一起做什麼
-    const invite = readPendingInvite();
-    const profileTarget = invite ? null : readPendingProfile();
+    // 從通知來的不顯示是誰邀請的：現在要登入的不一定是收件人
+    const invite = withoutRecipient(readPendingInvite());
+    const profileTarget = invite ? null : withoutRecipient(readPendingProfile());
     const firstVisit = !(redirectProblem || error || knownDevice());
+    // 還沒點確認信就回來（或信件連結過期了）：接著顯示去收信。取消 Google 登入這類的照常回登入畫面
+    const staleLink = Boolean(linkProblem) || authRedirect.errorCode === "otp_expired";
+    const signupSent = ended || error || (redirectProblem && !staleLink) ? null : readSignupSent();
     if (!ended && !invite && !profileTarget && firstVisit) openAuthIntro();
     if (ended) showSessionEnded(ended, { toast: !redirectProblem });
+    else if (signupSent) resumeSignupSent(signupSent, { inviteFirst: Boolean(invite) });
     else showAuthPanel(invite || profileTarget || firstVisit ? "register" : "login");
     if (invite) renderInviteBanner(invite);
     else if (profileTarget) renderProfileBanner(profileTarget.handle);
@@ -1923,6 +2045,7 @@ async function continueWithSession(session) {
   // 從重設密碼的信回來時，PASSWORD_RECOVERY 事件會晚一步才發出，先等它
   await nextTask();
   localStorage.removeItem(SIGNED_OUT_KEY);
+  forgetSignupSent();
   rememberDevice();
   authState.user = session.user;
   const { data: aal, error } = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
@@ -5223,20 +5346,17 @@ function updateWeeklyCompletionRate() {
   updateWeeklyProgressNote({ due, done, waiting });
   renderWeeklyProgress();
 }
-// 「這一週」的那句話跟著實際進度換；完成一半以上只看數字就好
+// 「這一週」的那句話跟著實際進度換。有漏掉的就說可以補打卡；都做到了只看數字就好。
+// due 不含今天還沒做的，也不含跳過和那天不用做的，所以少掉的都是漏掉、現在還能補的
 function updateWeeklyProgressNote({ due, done, waiting }) {
   const note = document.getElementById("weekly-progress-note");
   if (!note) return;
-  const rate = due ? done / due : 0;
-  let text;
+  let text = "";
   if (!due && !waiting) text = "這週到今天還沒有要做的習慣。";
   else if (!due) text = "新的一週開始了，從今天的第一個習慣做起。";
-  else if (rate >= 0.8) text = "保持穩定，你做得很棒！";
-  else if (rate >= 0.5) text = "進度不錯，再加把勁！";
-  else if (done > 0) text = "慢慢來，漏掉的點那一天就能補打卡。";
-  else text = "這週還沒有完成紀錄，今天就開始吧。";
+  else if (done < due) text = done / due >= 0.5 ? "進度不錯，漏掉的點那一天就能補打卡。" : "慢慢來，漏掉的點那一天就能補打卡。";
   note.textContent = text;
-  note.hidden = rate >= 0.5;
+  note.hidden = !text;
 }
 // 還沒有習慣的人先選第一個習慣。最前面 6 個（STARTER_FIRST）先出現，也是「新增習慣」視窗的建議；
 // 按「看更多習慣」才依分類顯示其他的。沒寫 days 就是每天，沒寫 start 就是整天
@@ -6187,6 +6307,8 @@ function stopReminderPush() {
     if (!("serviceWorker" in navigator)) return;
     try {
       const registration = await navigator.serviceWorker.getRegistration();
+      // 留在通知列的先關掉，下一個人才不會點開
+      (await registration?.getNotifications?.() || []).forEach((notification) => notification.close());
       const subscription = await registration?.pushManager?.getSubscription();
       if (subscription) await subscription.unsubscribe();
       localStorage.removeItem(PUSH_OWNER_KEY);
@@ -7010,7 +7132,7 @@ function inviteSummaryHtml(data, { showInviter = true } = {}) {
 async function renderInviteBanner(invite) {
   // 先把位置留好，讀到之後標題才不會跳
   const card = document.querySelector(".auth-card");
-  const joinNote = `<p><span>註冊或登入後就會接著加入，不用下載。</span> <span class="invite-share">${SHARE_CHOICE_TEXT}</span></p>`;
+  const joinNote = `<p><span class="invite-next">註冊或登入後就會接著加入，不用下載。</span> <span class="invite-next-confirm">確認信箱後，回到這裡登入就能加入。</span> <span class="invite-share">${SHARE_CHOICE_TEXT}</span></p>`;
   card.classList.add("has-invite");
   inviteBanner.innerHTML = `<div class="invite-hero"><span class="avatar sk" aria-hidden="true"></span><h1>朋友邀請你一起養</h1></div><div class="sk invite-loading" aria-hidden="true"></div>${joinNote}`;
   inviteBanner.classList.remove("hidden");
@@ -7044,6 +7166,9 @@ async function resumePendingLinks(user) {
   inviteBanner.classList.add("hidden");
   // 內建瀏覽器裡把邀請放在網址上（updateWebviewNote），登入後就不需要了
   if (inAppBrowser()) history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
+  // 從通知來的先比對收件人，再接手邀請
+  await admitPendingInvite();
+  if (supabaseUser?.id !== user.id) return;
   claimPendingInvite();
   try {
     await adoptAccountLink(user);
@@ -7051,43 +7176,118 @@ async function resumePendingLinks(user) {
     console.warn("無法讀取帳號資料裡的邀請：", error);
   }
   if (!supabaseUser) return;
-  const profileTarget = readPendingProfile();
-  localStorage.removeItem(PENDING_PROFILE_KEY);
-  const openedInvite = await resumePendingInvite();
+  const profileTarget = await takePendingProfile();
+  const openedInvite = await resumePendingInvite({ admitted: true });
   if (profileTarget && !openedInvite) openUserProfile(profileTarget.handle);
-  else if (!openedInvite) openPushTarget();
+  else if (!openedInvite) await openPushTarget();
 }
-function openPushTarget() {
+// 這則通知是不是給現在登入的人的。open：打開；other：給別人的，丟掉；wait：暫時查不到，先留著；gone：查的時候登出或換人了
+const RECIPIENT_TIMEOUT = 10 * 1000;
+let recipientRetryAt = 0;
+async function checkRecipient(to) {
+  if (!to) return "open";
+  const userId = supabaseUser?.id;
+  let result;
+  try {
+    result = await Promise.race([supabaseClient.rpc("get_habitly_push_code"), wait(RECIPIENT_TIMEOUT).then(() => ({ error: new Error("等太久沒有回應") }))]);
+  } catch (error) {
+    result = { error };
+  }
+  if (!userId || supabaseUser?.id !== userId || sessionEnding || loggingOut) return "gone";
+  const { data, error } = result;
+  if (error?.code === "PGRST202") return "open";
+  if (error || !recipientOf(data)) {
+    console.warn("無法確認通知是給誰的：", error?.message || "沒有代碼");
+    // 重試還是查不到就不用再說一次
+    if (!recipientRetryAt) showToast("暫時無法打開這則通知，請稍後再試。", "error", { group: "push-recipient" });
+    recipientRetryAt = Date.now();
+    return "wait";
+  }
+  recipientRetryAt = 0;
+  if (data === to) return "open";
+  showToast("這則通知是給另一個帳號的。", "info", { group: "push-recipient" });
+  return "other";
+}
+// 比對暫存的邀請：是自己的就接手，是別人的就丟掉。回傳 true 才能打開
+async function admitPendingInvite() {
+  const invite = readPendingInvite();
+  if (!invite?.to) return Boolean(invite);
+  const verdict = await checkRecipient(invite.to);
+  // 查的時候又點了另一則：留給那一則處理
+  const now = readPendingInvite();
+  if (now?.at !== invite.at || now.to !== invite.to) return false;
+  if (verdict === "open") safeSetItem(PENDING_INVITE_KEY, JSON.stringify({ group: invite.group, from: invite.from, at: invite.at, user: supabaseUser.id }));
+  else if (verdict === "other") localStorage.removeItem(PENDING_INVITE_KEY);
+  return verdict === "open";
+}
+// 拿出暫存的個人頁：可以打開就回傳，並從暫存刪掉
+async function takePendingProfile() {
+  const target = readPendingProfile();
+  const verdict = target ? await checkRecipient(target.to) : "other";
+  if (["open", "other"].includes(verdict) && (!target || readPendingProfile()?.at === target.at)) localStorage.removeItem(PENDING_PROFILE_KEY);
+  return verdict === "open" ? target : null;
+}
+async function openPushTarget() {
   const target = pendingPushTarget;
-  pendingPushTarget = null;
   if (!target || !supabaseUser) return;
+  const verdict = await checkRecipient(target.to);
+  if (verdict === "wait" || verdict === "gone") return;
+  if (pendingPushTarget === target) pendingPushTarget = null;
+  if (verdict !== "open") return;
   if (target.list) document.getElementById("open-notifications").click();
   else focusPostInFeed(target.postId, { openCommentsToo: target.comments });
 }
+// 剛才查不到收件人的通知：恢復連線或回到 App 時再試一次；隔太久就等下次打開 App
+let retryingRecipient = false;
+async function retryRecipient() {
+  if (!recipientRetryAt || retryingRecipient || document.hidden || !supabaseUser) return;
+  if (Date.now() - recipientRetryAt > 10 * 60 * 1000) return;
+  retryingRecipient = true;
+  try {
+    if (await resumePendingInvite()) return;
+    const target = readPendingProfile()?.to ? await takePendingProfile() : null;
+    if (target) openUserProfile(target.handle);
+    else await openPushTarget();
+  } finally {
+    retryingRecipient = false;
+  }
+}
+window.addEventListener("online", retryRecipient);
+document.addEventListener("visibilitychange", retryRecipient);
 // App 開著時點了推播：背景程式把連結傳過來
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type !== "habitly-open") return;
     const query = new URL(event.data.url, window.location.href).searchParams;
+    const to = recipientOf(event.data.to);
+    // 新點的一則，查不到時要再說明一次
+    recipientRetryAt = 0;
     // 還沒登入就先留著，登入完成會接著打開
-    if (storePendingInvite(query, supabaseUser?.id)) {
+    if (storePendingInvite(query, supabaseUser?.id, to)) {
       if (supabaseUser) resumePendingInvite();
       return;
     }
     const handle = cleanHandle(query.get("u"));
+    if (to && storePendingProfile(handle, to)) {
+      if (supabaseUser) takePendingProfile().then((target) => { if (target) openUserProfile(target.handle); });
+      return;
+    }
     if (supabaseUser && /^[a-z0-9._-]{1,30}$/.test(handle)) {
       openUserProfile(handle);
       return;
     }
-    capturePushTarget(query);
+    capturePushTarget(query, to);
     // 還沒登入就先留著，登入完成會接著打開
     if (supabaseUser) openPushTarget();
   });
 }
 // 從邀請連結來的就問要不要加入；有打開視窗就回傳 true
-async function resumePendingInvite() {
+async function resumePendingInvite({ admitted = false } = {}) {
+  if (!supabaseEnabled || !supabaseUser) return false;
+  if (!admitted && !await admitPendingInvite()) return false;
   const invite = readPendingInvite();
-  if (!invite || !supabaseEnabled || !supabaseUser) return false;
+  // 還帶著收件代碼的，就是還沒比對過的
+  if (!invite || invite.to || !supabaseUser) return false;
   return openInvite(invite.group, invite.from);
 }
 // 這四個視窗會蓋在邀請上面。看照片、粉絲名單只是在看，直接關掉；

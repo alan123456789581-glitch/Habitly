@@ -16,21 +16,25 @@ self.addEventListener("push", (event) => {
     renotify: Boolean(data.renotify && data.tag),
     icon: "icons/icon-192.png",
     badge: "icons/badge-96.png",
-    data: { url: new URL(data.url || "./", self.registration.scope).href }
+    // to：這則通知是給哪個帳號的（代碼）。打開前由 App 比對，換人登入就不會打開別人的
+    data: { url: new URL(data.url || "./", self.registration.scope).href, ...(data.to ? { to: String(data.to) } : {}) }
   }));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const target = event.notification.data?.url || self.registration.scope;
+  const to = event.notification.data?.to;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const open = windows.find((client) => client.url.startsWith(self.registration.scope));
     if (open) {
       // App 已經開著：請它打開通知指的貼文或個人頁，不用重新載入
-      open.postMessage({ type: "habitly-open", url: target });
+      open.postMessage({ type: "habitly-open", url: target, ...(to ? { to } : {}) });
       return open.focus();
     }
-    return self.clients.openWindow(target);
+    const url = new URL(target);
+    if (to) url.searchParams.set("to", to);
+    return self.clients.openWindow(url.href);
   })());
 });

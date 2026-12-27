@@ -9,7 +9,15 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Habitly" />
     <link rel="manifest" href="manifest.webmanifest" />
-    <script src="i18n.js?v=2026122703"></script>
+    <!-- 程式放在最前面、加上 defer：網頁一打開就開始下載，等畫面的內容都讀完才照順序執行。慢網路才不用一個等一個 -->
+    <link rel="preconnect" href="https://vnhqzzwxgndxdchychrf.supabase.co" crossorigin />
+    <script defer src="supabase-config.js"></script>
+    <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
+    <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script defer fetchpriority="low" src="app.js?v=2026122802"></script>
+    <!-- 樣式要在 i18n.js 前面，兩個才會一起下載 -->
+    <link rel="stylesheet" href="styles.css?v=2026122802" />
+    <script src="i18n.js?v=2026122802"></script>
     <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -29,9 +37,8 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- media="print"：字型不擋畫面，先用手機內建的字，載好後由 app.js 換上（CSP 不能寫 onload） -->
-    <link id="web-fonts" media="print" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="styles.css?v=2026122703" />
+    <!-- 字型不擋畫面，也不和程式搶網路：先用手機內建的字，app.js 開始執行才把 data-href 換成 href 去下載（CSP 不能寫 onload） -->
+    <link id="web-fonts" media="print" data-href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body>
     <section class="auth-screen" id="auth-screen">
@@ -87,6 +94,7 @@
           <button class="auth-switch" type="button" data-auth-go="login">回到登入</button>
         </div>
         <div class="auth-panel hidden" data-auth-panel="signup-sent">
+          <div class="auth-note signup-reminder"><p><strong>請到信箱確認</strong></p><p id="signup-reminder-email"></p><p>信可能要幾分鐘才會到，沒看到的話也請看看垃圾郵件。</p></div>
           <div class="auth-note"><p>點信裡的確認連結就能完成註冊。信可能要幾分鐘才會到，沒看到的話也請看看垃圾郵件。</p><p>點連結後，Habitly 可能會在另一個瀏覽器打開。之後從那裡繼續用就好。</p></div>
           <button class="secondary-btn full" type="button" id="signup-resend">重新寄送確認信</button>
           <button class="auth-switch" type="button" id="signup-change-email">改 Email</button>
@@ -226,9 +234,5 @@
     <div class="modal-backdrop" id="photo-modal"><div class="modal photo-modal" role="dialog" aria-label="照片"><button class="close-modal" id="close-photo-modal" type="button">×</button><div class="photo-modal-stage" id="photo-modal-stage"><img id="photo-modal-image" alt="" /></div></div></div>
     <div class="modal-backdrop" id="share-ask-modal"><div class="modal share-ask-modal" role="dialog" aria-modal="true" aria-labelledby="share-ask-title" aria-describedby="share-ask-foot" tabindex="-1"><button class="close-modal" id="close-share-ask" type="button">×</button><p class="eyebrow" id="share-ask-habit" data-i18n-skip></p><h2 id="share-ask-title">打卡記好了，要分享嗎？</h2><div class="share-choices"><button class="share-choice" id="share-ask-public" type="button"><span class="share-choice-text"><strong id="share-ask-public-title">公開</strong><span id="share-ask-public-text">習慣名稱、頻率和時間會發到社群動態，登入 Habitly 的人都看得到，也能加入。這個習慣的完成日期也會公開，包括以前的。</span></span></button><button class="share-choice" id="share-ask-private" type="button"><span class="share-choice-text"><strong>只給自己看</strong><span>不發到社群動態。</span><span id="share-ask-shared-note">共同習慣例外：夥伴和其他登入的人，仍看得到你完成的日期。</span></span></button></div><p class="share-ask-foot" id="share-ask-foot">以後打卡都照這個選擇，可以到「設定 → 打卡自動分享」更改。</p></div></div>
     <div id="sync-status" class="sync-status" role="status" hidden>還沒同步到雲端，連上網路後會自動再試</div>
-    <script src="supabase-config.js"></script>
-    <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script src="app.js?v=2026122703"></script>
   </body>
 </html>
