@@ -2,10 +2,11 @@
 //   • 習慣提醒：10 分鐘內要開始、還沒完成的習慣
 //   • 每日提醒：到了自己選的時間；或不定時，習慣過了時間還沒做就提醒，每個習慣一天最多兩次（只寫數量）
 //   • 社群通知：新的按讚、留言、追蹤、邀請、加入習慣（要在設定打開「社群通知」）
-// 另外也把 App 內的意見回饋寄到我們的信箱（feedback.js）
+// 另外也把檢舉（report.js）和 App 內的意見回饋（feedback.js）寄到我們的信箱
 // 只接受帶著排程暗號（x-habitly-cron，存在 habitly_push_keys，只有伺服器讀得到）的呼叫
 import postgres from "npm:postgres@3.4.5";
 import { FEEDBACK_BATCH, FEEDBACK_DAILY, MAIL_RESERVE, feedbackMail, retryMinutes, sendMail } from "./feedback.js";
+import { REPORT_BATCH, REPORT_DAILY, REPORT_PER_PERSON, reportMail } from "./report.js";
 import { generateVapidKeys, importVapidKeys, sendWebPush } from "./webpush.js";
 import { INACTIVE_DAYS, dailyReminder, isPushEndpoint, localNow, mayRemindUnfinished, unfinishedReminder, upcomingReminders } from "./reminders.js";
 import { recipientCode, socialPayloads } from "./social.js";
@@ -340,6 +341,97 @@ async function sendReminders(vapid: Awaited<ReturnType<typeof importVapidKeys>>,
   return result;
 }
 
+// 寄信要的金鑰和收件信箱；還沒設定就是空的
+const mailSecrets = () => ({ key: Deno.env.get("RESEND_API_KEY")?.trim() || "", to: Deno.env.get("FEEDBACK_TO")?.trim() || "" });
+
+// 今天（UTC）用掉的寄信額度：意見信、檢舉信、確認信。剛試過、還不知道結果的也先算進去。
+// 確認信的數量是從帳號資料推算的，和 launch-check.sql 一樣
+const mailUsed = (tx: typeof sql) => tx`
+  today as (
+    select date_trunc('day', now(), 'UTC') as start
+  ), used as (
+    select (select count(*) from public.habitly_feedback, today
+             where mailed_at >= today.start or (mailed_at is null and mail_tried_at > now() - interval '5 minutes' and mail_next_at > now())) as feedback,
+           (select count(*) from public.habitly_reports, today
+             where mailed_at >= today.start or (mailed_at is null and mail_tried_at > now() - interval '5 minutes' and mail_next_at > now())) as reports,
+           (select count(*) filter (where u.confirmation_sent_at >= today.start)
+                 + count(*) filter (where u.recovery_sent_at >= today.start)
+                 + count(*) filter (where u.email_change_sent_at >= today.start)
+              from auth.users u, today) as account
+  )`;
+
+type Report = {
+  id: string; target_kind: string; reason: string; snapshot: Record<string, unknown> | null; created_at: Date; mail_attempts: number;
+  handle: string | null; deleted: boolean; mail_text: string | null; has_detail: boolean; people: number; hidden: boolean; suspended: boolean;
+};
+
+// 檢舉通知：寄到同一個信箱，比意見信先寄。已經處理過的（不是 open）不寄。
+// 查詢只拿信裡要用的欄位，檢舉的人是誰、補充說明的內容都不會讀出來
+async function sendReports(stopAt: number) {
+  const counts = { sent: 0, failed: 0, waiting: 0 };
+  const [{ waiting, due }] = await sql`
+    select count(*)::int as waiting, count(*) filter (where mail_next_at <= now())::int as due
+    from public.habitly_reports where mailed_at is null and status = 'open'`;
+  counts.waiting = waiting;
+  const { key, to } = mailSecrets();
+  if (!due || !key || !to || Date.now() > stopAt) return counts;
+
+  // 和意見信用同一把鎖：一次只有一個排程能登記，兩種信加起來也不會超過額度。
+  // 每個人的第一則先寄，再輪到第二則，有人一次檢舉很多則也不會擋住別人
+  const claimed = await sql.begin(async (tx) => {
+    const [{ mine }] = await tx`select pg_try_advisory_xact_lock(hashtextextended('habitly_feedback_mail', 0)) as mine`;
+    if (!mine) return [];
+    return await tx<Report[]>`
+      with ${mailUsed(tx as unknown as typeof sql)}, ranked as (
+        select r.id, r.created_at, r.mail_next_at,
+               row_number() over (partition by r.reporter_id order by r.created_at, r.id)
+               + (select count(*) from public.habitly_reports o, today where o.reporter_id = r.reporter_id and o.mailed_at >= today.start) as nth
+        from public.habitly_reports r
+        where r.mailed_at is null and r.status = 'open'
+      ), picked as (
+        select ranked.id from ranked
+        where ranked.nth <= ${REPORT_PER_PERSON}::int and ranked.mail_next_at <= now()
+        order by ranked.nth, ranked.created_at
+        limit (select greatest(0, least(${REPORT_BATCH}::int, ${REPORT_DAILY}::int - reports, ${MAIL_RESERVE}::int - feedback - reports - account)) from used)
+      )
+      update public.habitly_reports r
+         set mail_attempts = r.mail_attempts + 1, mail_tried_at = now(), mail_next_at = now() + interval '10 minutes'
+        from picked
+       where r.id = picked.id
+      returning r.id, r.target_kind, r.reason, r.snapshot, r.created_at, r.mail_attempts, r.mail_text, r.detail is not null as has_detail,
+                r.target_user_id is null as deleted,
+                (select p.data->'user'->>'handle' from public.habitly_profiles p where p.user_id = r.target_user_id) as handle,
+                (select count(*)::int from public.habitly_reports o
+                  where o.target_kind = r.target_kind and o.target_id = r.target_id and o.status <> 'dismissed') as people,
+                public.habitly_report_hidden(r.target_kind, r.target_id) as hidden,
+                public.habitly_is_suspended(r.target_user_id) as suspended`;
+  });
+
+  const left = waiting - claimed.length;
+  await forEachSafely("檢舉信", [...claimed], async (item) => {
+    const mail = reportMail({ ...item, waiting: left });
+    // 人數、狀態、等待數會變，重寄一定要用第一次存下來的那份：同一個代碼配上不同內容，Resend 會拒絕（409），
+    // 我們會以為已經寄過，信就不見了。先存好再寄，存不進去就不寄
+    if (item.mail_text) mail.text = item.mail_text;
+    else await sql`update public.habitly_reports set mail_text = ${mail.text} where id = ${item.id}`;
+    const outcome = await sendMail(mail, { key, to, idempotencyKey: `habitly-report-${item.id}`, fetchImpl: timedFetch })
+      .catch((error) => ({ ok: false, status: 0, error: errorSummary(error).slice(0, 60) }));
+    if (outcome.ok) {
+      counts.sent += 1;
+      counts.waiting -= 1;
+      await sql`update public.habitly_reports set mailed_at = now(), mail_error = ${outcome.error || null}, mail_text = null where id = ${item.id}`;
+    } else {
+      counts.failed += 1;
+      console.warn("檢舉信沒寄出去，晚點再試：", outcome.error);
+      await sql`
+        update public.habitly_reports
+           set mail_error = ${outcome.error}, mail_next_at = now() + make_interval(mins => ${retryMinutes(item.mail_attempts, outcome.status)})
+         where id = ${item.id}`;
+    }
+  }, () => { counts.failed += 1; });
+  return counts;
+}
+
 type Feedback = { id: string; body: string; can_reply: boolean; context: Record<string, unknown>; created_at: Date; email: string | null; mail_attempts: number };
 
 // 意見回饋：寄到 FEEDBACK_TO。還沒設定金鑰時只存著，不算失敗，設定好的下一分鐘就會補寄。
@@ -350,31 +442,20 @@ async function sendFeedback(stopAt: number) {
     select count(*)::int as waiting, count(*) filter (where mail_next_at <= now())::int as due
     from public.habitly_feedback where mailed_at is null`;
   counts.waiting = waiting;
-  const key = Deno.env.get("RESEND_API_KEY")?.trim();
-  const to = Deno.env.get("FEEDBACK_TO")?.trim();
+  const { key, to } = mailSecrets();
   if (!due || !key || !to || Date.now() > stopAt) return counts;
 
   // 先登記再寄，一次只有一個排程能登記，才不會重複寄或超過上限。
-  // 登記後 10 分鐘內沒有結果（例如函式被強制結束）就會再試。
-  // 確認信的數量是從帳號資料推算的，和 launch-check.sql 一樣；剛試過、還不知道結果的意見信也先算進去
+  // 登記後 10 分鐘內沒有結果（例如函式被強制結束）就會再試
   const claimed = await sql.begin(async (tx) => {
     const [{ mine }] = await tx`select pg_try_advisory_xact_lock(hashtextextended('habitly_feedback_mail', 0)) as mine`;
     if (!mine) return [];
     return await tx<Feedback[]>`
-      with today as (
-        select date_trunc('day', now(), 'UTC') as start
-      ), used as (
-        select (select count(*) from public.habitly_feedback, today
-                 where mailed_at >= today.start or (mailed_at is null and mail_tried_at > now() - interval '5 minutes' and mail_next_at > now())) as feedback,
-               (select count(*) filter (where u.confirmation_sent_at >= today.start)
-                     + count(*) filter (where u.recovery_sent_at >= today.start)
-                     + count(*) filter (where u.email_change_sent_at >= today.start)
-                  from auth.users u, today) as account
-      ), picked as (
+      with ${mailUsed(tx as unknown as typeof sql)}, picked as (
         select f.id from public.habitly_feedback f
         where f.mailed_at is null and f.mail_next_at <= now()
         order by f.created_at
-        limit (select greatest(0, least(${FEEDBACK_BATCH}::int, ${FEEDBACK_DAILY}::int - feedback, ${MAIL_RESERVE}::int - feedback - account)) from used)
+        limit (select greatest(0, least(${FEEDBACK_BATCH}::int, ${FEEDBACK_DAILY}::int - feedback, ${MAIL_RESERVE}::int - feedback - reports - account)) from used)
         for update skip locked
       )
       update public.habitly_feedback f
@@ -423,15 +504,20 @@ Deno.serve(async (request) => {
       return Response.json({ local, reminders: upcomingReminders(options.data, local), daily: dailyReminder(options.data, local, options.userId) || unfinishedReminder(options.data, local, options.userId, options.sent || []) });
     }
 
-    // 社群通知、提醒、意見信同時進行、互不影響：其中一個出錯或卡住，其他的照樣送
+    // 社群通知、提醒、寄信同時進行、互不影響：其中一個出錯或卡住，其他的照樣送
     const safely = <T>(label: string, work: Promise<T>) => work.catch((error) => {
       console.error(`${label}失敗：`, errorSummary(error));
       return { error: errorSummary(error) };
     });
-    const [social, reminders, feedback] = await Promise.all([
+    // 檢舉信先寄，額度不夠時留給它；它出錯也不會擋住意見信
+    const sendMails = async () => ({
+      reports: await safely("檢舉信", sendReports(stopAt)),
+      feedback: await safely("意見信", sendFeedback(stopAt))
+    });
+    const [social, reminders, mails] = await Promise.all([
       safely("社群推播", sendSocial(vapid, stopAt)),
       safely("提醒", sendReminders(vapid, now, stopAt)),
-      safely("意見信", sendFeedback(stopAt))
+      sendMails()
     ]);
 
     // 每小時清一次舊紀錄，資料庫才不會越長越大：送出紀錄留 30 天，用來看成效；排程每分鐘的執行紀錄留 3 天；意見回饋留 180 天（隱私權政策有寫，要改就一起改）
@@ -443,7 +529,7 @@ Deno.serve(async (request) => {
       await sql`delete from public.habitly_feedback where created_at < now() - interval '180 days'`
         .catch((error) => console.warn("清除意見回饋失敗：", errorSummary(error)));
     }
-    return Response.json({ ...reminders, social, feedback }, { status: "error" in reminders ? 500 : 200 });
+    return Response.json({ ...reminders, social, ...mails }, { status: "error" in reminders ? 500 : 200 });
   } catch (error) {
     console.error("習慣提醒執行失敗：", errorSummary(error));
     return Response.json({ error: errorSummary(error) }, { status: 500 });
