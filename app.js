@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 // ───────────── 剛更新時，網頁和程式可能不是同一版 ─────────────
 // 瀏覽器會把 index.html 留 10 分鐘，剛上新版時可能是舊網頁配新程式（或反過來）。
 // 這個號碼要和 index.html 的三個 ?v= 一樣，改的時候四個一起改
-const APP_VERSION = "2026122805";
+const APP_VERSION = "2026122901";
 const pageVersion = /[?&]v=(\w+)/.exec(document.currentScript?.src || "")?.[1] || "";
 const openedUrl = window.location.href;
 const VERSION_REFRESH_KEY = "habitly-version-refresh";
@@ -718,6 +718,11 @@ function passwordTooCommon(password) {
   const lower = password.toLowerCase();
   return COMMON_PASSWORDS.has(lower) || new Set(lower).size === 1;
 }
+// 伺服器只收 72 位元組以內的密碼（中文一個字算 3，表情符號算 4），超過會被退回
+function passwordTooLong(password) {
+  return new TextEncoder().encode(password).length > 72;
+}
+const LONG_PASSWORD_TEXT = "密碼太長，請縮短一點。";
 const COMMON_PASSWORD_TEXT = "這組密碼太常見，很容易被猜到，請換一組。";
 // 連不上網路時，瀏覽器丟出來的是英文，而且每一家寫法不同
 const OFFLINE_TEXT = "連不上伺服器，請檢查網路後再試。";
@@ -1124,6 +1129,7 @@ document.getElementById("register-form").addEventListener("submit", async (event
     if (isLegacyEmail(email)) return setAuthError("register-error", "這個 Email 收不到信，請換一個你自己的 Email。", emailInput);
   }
   if (passwordTooShort(password)) return setAuthError("register-error", "密碼至少需要 8 個字元。", passwordInput);
+  if (passwordTooLong(password)) return setAuthError("register-error", LONG_PASSWORD_TEXT, passwordInput);
   if (passwordTooCommon(password)) return setAuthError("register-error", COMMON_PASSWORD_TEXT, passwordInput);
   if (supabaseEnabled) {
     const adultInput = document.getElementById("register-adult");
@@ -1264,6 +1270,7 @@ document.getElementById("recovery-form").addEventListener("submit", async (event
   const confirmInput = document.getElementById("recovery-confirm");
   setAuthError("recovery-error", "");
   if (passwordTooShort(passwordInput.value)) return setAuthError("recovery-error", "新密碼至少需要 8 個字元。", passwordInput);
+  if (passwordTooLong(passwordInput.value)) return setAuthError("recovery-error", LONG_PASSWORD_TEXT, passwordInput);
   if (passwordTooCommon(passwordInput.value)) return setAuthError("recovery-error", COMMON_PASSWORD_TEXT, passwordInput);
   if (passwordInput.value !== confirmInput.value) return setAuthError("recovery-error", "兩次輸入的密碼不一樣。", confirmInput);
   setBusy(button, true);
@@ -1819,6 +1826,79 @@ async function loadRemoteData(user) {
   return true;
 }
 
+// ───────────── 帳號停用 ─────────────
+// 停用的人照常記錄習慣，只是不能用社群功能。真正擋下來的是資料庫；
+// 這裡把發文、留言、追蹤、邀請的入口收起來（styles.css 的 .account-suspended），並說明原因
+const SUSPENDED_TEXT = "你的帳號已停用，不能使用社群功能；記錄習慣不受影響。有疑問請寫信到 support@habitlyclub.com";
+const SUSPENDED_NOTE_KEY = "habitly-suspended-told";
+// known：問到答案了（資料庫還沒有這個功能也算）；ready：登入後問的那一次
+const accountStatus = { suspended: false, since: "", known: false, ready: null };
+function accountSuspended() {
+  return accountStatus.suspended;
+}
+function setAccountSuspended(suspended, since = "") {
+  const changed = suspended !== accountStatus.suspended;
+  Object.assign(accountStatus, { suspended, since: suspended ? since || accountStatus.since : "", known: true });
+  document.body.classList.toggle("account-suspended", suspended);
+  updateSuspendedNotes();
+  if (!changed) return;
+  // 正在問要不要分享：不能分享了，不用再問
+  if (suspended) answerShareAsk("");
+  invalidateFeedHtml();
+  renderSocialState();
+  renderFeed();
+  renderGroupSide();
+  renderHabitViews();
+  updateEmailNudge();
+}
+// 社群頁一直顯示；總覽的可以按掉，同一次停用在這台裝置不再出現
+function updateSuspendedNotes() {
+  const told = `${supabaseUser?.id}|${accountStatus.since}`;
+  document.getElementById("suspended-note").hidden = !accountStatus.suspended;
+  document.getElementById("suspended-overview-note").hidden = !accountStatus.suspended || localStorage.getItem(SUSPENDED_NOTE_KEY) === told;
+}
+document.getElementById("close-suspended-note").addEventListener("click", () => {
+  safeSetItem(SUSPENDED_NOTE_KEY, `${supabaseUser?.id}|${accountStatus.since}`);
+  // 空間滿了記不住，這次也先收起來
+  document.getElementById("suspended-overview-note").hidden = true;
+  updateEmailNudge();
+  focusHabitList();
+});
+async function loadAccountStatus() {
+  if (!supabaseEnabled || !supabaseUser) return;
+  const userId = supabaseUser.id;
+  const { data, error } = await supabaseClient.rpc("get_habitly_account_status");
+  if (supabaseUser?.id !== userId) return;
+  if (error) {
+    // 資料庫還沒有這個功能：當成沒停用，也不用再問。其他錯誤下一分鐘再試
+    if (missingInDatabase(error)) accountStatus.known = true;
+    else console.warn("無法確認帳號狀態：", error.message);
+    return;
+  }
+  setAccountSuspended(data?.suspended === true, data?.since || "");
+}
+// 要先知道有沒有停用才能決定的事（打開邀請、補發分享）：等登入時問的那一次，最多 3 秒
+async function accountStatusReady() {
+  if (!accountStatus.known) await Promise.race([accountStatus.ready, wait(3000)]);
+}
+// 停用時按到還看得到的按鈕：說明原因，不送出去
+function stopIfSuspended() {
+  if (!accountStatus.suspended) return false;
+  showToast(SUSPENDED_TEXT, "error", { group: "suspended" });
+  return true;
+}
+function isSuspendedError(error) {
+  return error?.hint === "account_suspended";
+}
+// 用到一半才被停用：伺服器會拒絕，這時才知道。toast：說明要不要用提示顯示
+function refusedAsSuspended(error, { toast = true } = {}) {
+  if (!isSuspendedError(error)) return false;
+  setAccountSuspended(true);
+  loadAccountStatus();
+  if (toast) stopIfSuspended();
+  return true;
+}
+
 function finishRemoteLogin(user) {
   supabaseUser = user;
   sessionHandle = appData.user.handle;
@@ -1837,6 +1917,7 @@ function finishRemoteLogin(user) {
   renderCalendar();
   applyProfile();
   formatToday();
+  accountStatus.ready = loadAccountStatus();
   loadSocialState();
   loadNotifications();
   setupReminderPush();
@@ -2804,7 +2885,7 @@ function openRecordEditor(record) {
   // 已經完成過的紀錄不再重複分享；選過分享的人預設勾選，還沒選過或選了只給自己看的人預設不勾
   // offerShare：剛用一鍵打卡完成、還沒分享出去，按「寫心得」進來時仍可分享（連同筆記一起）
   const shareToggle = document.getElementById("reflection-share");
-  const canShare = Boolean(supabaseEnabled && supabaseUser) && (log?.status !== "completed" || record.offerShare) && isToday;
+  const canShare = Boolean(supabaseEnabled && supabaseUser) && !accountSuspended() && (log?.status !== "completed" || record.offerShare) && isToday;
   shareToggle.checked = canShare && autoShareEnabled();
   record.canShare = canShare;
   syncReflectionShare();
@@ -2913,7 +2994,7 @@ function quickComplete(habit, date) {
   if (index >= 0) habit.logs[index] = applied;
   else habit.logs.push(applied);
   const isToday = date === currentDateKey();
-  const canShare = isToday && Boolean(supabaseEnabled && supabaseUser);
+  const canShare = isToday && Boolean(supabaseEnabled && supabaseUser) && !accountSuspended();
   const checkin = { habit, date, applied, previous, isToday, canShare };
   afterRecordSaved(habit);
   cheerCheckin(habit, date);
@@ -3125,8 +3206,8 @@ async function withShareLock(task) {
   }
 }
 async function shareCheckin(habit) {
-  // 等待的時候改成不分享了（在設定關掉，或別的裝置選了只給自己看）：不發
-  if (!autoShareEnabled()) {
+  // 等待的時候改成不分享了（在設定關掉，或別的裝置選了只給自己看），或帳號停用了：不發
+  if (!autoShareEnabled() || accountSuspended()) {
     setPendingShare(habit.id, false);
     return false;
   }
@@ -3157,9 +3238,14 @@ function pendingShareIds() {
     .map(([id]) => id);
 }
 async function resumeSharesLocked() {
+  await accountStatusReady();
   // 等鎖的時候別的分頁可能已經發完了，重新看一次
   const ids = supabaseUser ? pendingShareIds() : [];
   if (!ids.length) return;
+  if (accountSuspended()) {
+    ids.forEach((id) => setPendingShare(id, false));
+    return;
+  }
   // 可能其實發出去了，只是還沒收到回覆 App 就關了：先看今天發過哪些，才不會重複
   const today = currentDateKey();
   const { data, error } = await supabaseClient.from("habitly_posts").select("habit").eq("user_id", supabaseUser.id).gte("created_at", keyToDate(today).toISOString());
@@ -4308,6 +4394,7 @@ function newPasswordReady() {
   const password = newPasswordInput.value;
   const problem = passwordTooShort(password) || password !== confirmPasswordInput.value
     ? "新密碼至少需要 8 個字元，且兩次輸入必須相同。"
+    : passwordTooLong(password) ? LONG_PASSWORD_TEXT
     : passwordTooCommon(password) ? COMMON_PASSWORD_TEXT : "";
   if (!problem) return true;
   showToast(problem, "error");
@@ -5102,7 +5189,7 @@ async function collectShareFiles(habit, date, media) {
   return Promise.race([gather, timeout]).catch(() => []);
 }
 async function shareHabitRecord(habit, date, log, status) {
-  const link = !supabaseEnabled ? "" : habit.groupId && supabaseUser ? inviteLink(habit.groupId) : appUrl();
+  const link = !supabaseEnabled ? "" : habit.groupId && supabaseUser && !accountSuspended() ? inviteLink(habit.groupId) : appUrl();
   const name = publicHabitName(habit);
   const text = `${name} · ${date}\n${tr("狀態：")}${tr(status)}${log?.note ? `\n${tr("筆記：")}${log.note}` : ""}${link ? `\n${tr("一起來養成：")}${link}` : ""}`;
   try {
@@ -5129,7 +5216,7 @@ function openHabitDetails(habit) {
   habitPageMonth = new Date();
   habitPageMonth.setDate(1);
   const groupButton = document.getElementById("open-habit-group");
-  groupButton.classList.toggle("hidden", !(supabaseEnabled && supabaseUser));
+  groupButton.classList.toggle("hidden", !(supabaseEnabled && supabaseUser) || (accountSuspended() && !habit.groupId));
   groupButton.textContent = habit.groupId ? "共同習慣" : "邀請朋友";
   renderHabitDetails();
   habitDetailsModal.classList.add("open");
@@ -5512,11 +5599,11 @@ habitSuggestions.addEventListener("click", (event) => {
 habitNameInput.addEventListener("input", syncHabitSuggestions);
 // 剛建立習慣時最想找人一起：提示上直接放「邀請朋友」
 function inviteToastOptions(habit) {
-  return supabaseEnabled && supabaseUser ? { actions: [{ label: "邀請朋友", onClick: () => openInviteShare(habit) }] } : {};
+  return supabaseEnabled && supabaseUser && !accountSuspended() ? { actions: [{ label: "邀請朋友", onClick: () => openInviteShare(habit) }] } : {};
 }
 // 還沒有夥伴一起養成任何習慣（名單讀到了才知道）
 function hasNoPartners() {
-  return Boolean(supabaseEnabled && supabaseUser) && groupState.loaded && ![...groupState.byId.values()].some((group) => Number(group.member_count) > 1);
+  return Boolean(supabaseEnabled && supabaseUser) && !accountSuspended() && groupState.loaded && ![...groupState.byId.values()].some((group) => Number(group.member_count) > 1);
 }
 document.addEventListener("click", (event) => {
   if (event.target.closest("[data-today-community]")) {
@@ -6653,7 +6740,7 @@ function setupAskWanted() {
 }
 // 等一下要跳視窗，或今天跳過了：總覽的卡片（補 Email、通知、安裝）先不出現
 function nudgesQuiet() {
-  return Boolean(supabaseUser) && (reminderNudgeMemo().quietOn === currentDateKey() || setupAskWanted());
+  return Boolean(supabaseUser) && (!document.getElementById("suspended-overview-note").hidden || reminderNudgeMemo().quietOn === currentDateKey() || setupAskWanted());
 }
 function queueSetupAsk() {
   clearTimeout(setupAsk.timer);
@@ -6830,6 +6917,8 @@ function pollNotifications() {
   if (!supabaseUser) return;
   loadNotifications();
   loadSocialState();
+  // 停用中的人：恢復後不用重新整理，按鈕就會回來
+  if (accountStatus.suspended || !accountStatus.known) loadAccountStatus();
 }
 setInterval(pollNotifications, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotifications(); });
@@ -6913,7 +7002,7 @@ const renderSocialState = () => {
     ...socialState.requests.filter((request) => waiting.has(request.id) || socialState.confirmed.has(request.id))
   ];
   const requestCount = supabaseUser ? socialState.incoming.length : 0;
-  communityRequests.hidden = !requestCount;
+  communityRequests.hidden = !requestCount || accountSuspended();
   document.getElementById("community-requests-text").textContent = requestCount ? `有 ${requestCount} 個人想追蹤你` : "";
   updateHtml(notificationsList, socialState.requests.length
     ? `<h3 class="group-section-title">追蹤要求</h3>${renderEach(socialState.requests, (request) => `<div class="notification-item" data-request="${escapeHtml(request.id)}"><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(request.handle || "")}">${escapeHtml(request.name || request.handle || "使用者")}</button></strong><span>@${escapeHtml(request.handle || "")} 想要追蹤你</span></div><div class="notification-actions">${requestActionsHtml(request)}</div></div>`, "追蹤要求").join("")}`
@@ -6930,7 +7019,7 @@ const renderSocialState = () => {
   updateHtml(friendsList, following.length
     ? renderEach(following.slice(0, 8), (card) => personRowHtml({ ...card, following: card.status || "accepted" }, { compact: true }), "追蹤名單").join("")
       + (following.length > 8 ? `<button class="link-btn" type="button" data-follow-list="following" data-handle="${myHandle}">查看全部 ${following.length} 人</button>` : "")
-    : '<p class="modal-help">還沒有追蹤任何人。按「＋ 找人追蹤」開始吧！</p>');
+    : `<p class="modal-help">${accountSuspended() ? "還沒有追蹤任何人。" : "還沒有追蹤任何人。按「＋ 找人追蹤」開始吧！"}</p>`);
 };
 // 手機版社群頁上方：粉絲／追蹤中數字，加上追蹤中的人的頭像（可以左右滑）
 const communityStrip = document.getElementById("community-strip");
@@ -6986,6 +7075,7 @@ const loadSocialState = async () => {
 };
 async function respondFollowRequest(requestId, decision) {
   const { data, error } = await supabaseClient.rpc("respond_habitly_follow_request", { request_id: requestId, decision });
+  if (refusedAsSuspended(error)) return false;
   if (error || !data) {
     showToast(`追蹤要求處理失敗：${error ? friendlyError(error.message) : "要求已失效"}`, "error");
     await loadSocialState();
@@ -7054,6 +7144,7 @@ friendIdInput.addEventListener("keydown", (event) => {
   loadPeople();
 });
 function openPeopleModal() {
+  if (stopIfSuspended()) return;
   friendIdInput.value = "";
   peopleState.items = [];
   peopleState.query = "";
@@ -7146,7 +7237,7 @@ function renderFollowList() {
   const followersOfMine = mine && followState.kind === "followers";
   const empty = followState.kind === "following"
     ? (mine ? "你還沒有追蹤任何人。" : "還沒有追蹤任何人。")
-    : (mine ? "還沒有粉絲。分享你的個人頁，讓朋友追蹤你吧！" : "還沒有粉絲。");
+    : (mine && !accountSuspended() ? "還沒有粉絲。分享你的個人頁，讓朋友追蹤你吧！" : "還沒有粉絲。");
   followBody.innerHTML = followState.items.length
     ? renderEach(followState.items, (card) => personRowHtml(card, {
       extra: followersOfMine ? `<button class="person-remove" type="button" data-follow-action="remove" data-handle="${escapeHtml(card.handle || "")}">移除</button>` : ""
@@ -7179,7 +7270,7 @@ document.addEventListener("click", async (event) => {
   if (!button || !supabaseEnabled || !supabaseUser) return;
   const handle = cleanHandle(button.dataset.handle);
   const action = button.dataset.followAction;
-  if (!handle) return;
+  if (!handle || (action === "follow" && stopIfSuspended())) return;
   if (action === "unfollow" && !window.confirm(`確定要取消追蹤 @${handle} 嗎？\n之後要重新送出要求、經對方核准，才看得到他的動態。`)) return;
   if (action === "remove" && !window.confirm(`要把 @${handle} 從你的粉絲移除嗎？\n對方不會收到通知。`)) return;
   const area = document.activeElement === button ? button.closest(".modal-backdrop, #community, main") : null;
@@ -7189,6 +7280,7 @@ document.addEventListener("click", async (event) => {
   else if (action === "remove") result = await supabaseClient.rpc("remove_habitly_follower", { follower_handle: handle });
   else result = await supabaseClient.rpc("unfollow_habitly_user", { target_handle: handle });
   setBusy(button, false);
+  if (refusedAsSuspended(result.error)) return;
   if (result.error) {
     showToast(`${action === "follow" ? "追蹤失敗" : "操作失敗"}：${friendlyError(result.error.message)}`, "error");
     return;
@@ -7459,6 +7551,12 @@ function closeAboveInvite() {
 // 連結和 App 內的邀請通知都從這裡打開
 async function openInvite(groupId, from) {
   if (inviteMustWait()) return holdInvite(groupId, from);
+  // 停用時不能加入：說明原因，邀請也不用再留著
+  await accountStatusReady();
+  if (stopIfSuspended()) {
+    localStorage.removeItem(PENDING_INVITE_KEY);
+    return false;
+  }
   const { data, error } = await supabaseClient.rpc("get_habitly_invite", { target_group: groupId, inviter_handle: from || null });
   // 查詢的時候才打開的也一樣要等
   if (inviteMustWait()) return holdInvite(groupId, from);
@@ -7548,7 +7646,7 @@ function returnInviteFocus(opener, { habit, groupId }) {
 }
 // 分享自己的習慣。變成共同習慣後，別人就看得到習慣和過去的完成日期，所以還不是的先說清楚，按了確認才建立
 function openInviteShare(habit) {
-  if (!habit || !supabaseEnabled || !supabaseUser) return;
+  if (!habit || !supabaseEnabled || !supabaseUser || stopIfSuspended()) return;
   Object.assign(inviteState, { mode: "share", data: null, from: "", habit, link: "", groupId: "", people: null, linkId: "", onConfirm: null, opener: rememberOpener() });
   document.getElementById("invite-eyebrow").textContent = "邀請朋友";
   document.getElementById("invite-title").textContent = "邀請朋友一起養成";
@@ -7597,7 +7695,7 @@ async function createInviteGroup(habit) {
   }
   button.disabled = false;
   button.textContent = "變成共同習慣";
-  document.getElementById("invite-confirm-error").textContent = "沒有建立成功，請確認網路後再試一次。";
+  document.getElementById("invite-confirm-error").textContent = groupFailureText(groupFailures.get(habit.id), "沒有建立成功，請確認網路後再試一次。");
   if (inviteModal.classList.contains("open")) button.focus({ preventScroll: true });
 }
 function showInviteShare(habit) {
@@ -7653,6 +7751,7 @@ async function invitePerson(button) {
   setBusy(button, true);
   const { data, error } = await supabaseClient.rpc("invite_habitly_user", { target_group: inviteState.groupId, target_handle: person.handle });
   setBusy(button, false);
+  if (refusedAsSuspended(error)) return;
   if (error) {
     showToast(`邀請失敗：${friendlyError(error.message)}`, "error");
     return;
@@ -7883,8 +7982,8 @@ function renderUserProfile() {
     return `<div class="user-group"><span class="habit-icon ${safeHabitIcon(template.icon)}">${habitGlyph(template)}</span><div class="group-member-main"><strong>${escapeHtml(template.name || "共同習慣")}</strong><span>${progressText} · ${Number(group.member_count) || 1} 人一起養成</span></div>${action}</div>`;
   }, "共同習慣").join("");
   const posts = renderEach(data.posts, profilePostHtml, "貼文").join("");
-  const emptyGroups = isMe ? "你還沒有共同習慣。在習慣詳情按「邀請朋友」就能建立。" : "還沒有共同習慣。";
-  const emptyPosts = isMe ? "你還沒有發過貼文。完成習慣時勾選「分享給粉絲」，或按「✦ 分享進度」。" : "還沒有分享過動態。";
+  const emptyGroups = isMe && !accountSuspended() ? "你還沒有共同習慣。在習慣詳情按「邀請朋友」就能建立。" : "還沒有共同習慣。";
+  const emptyPosts = isMe && !accountSuspended() ? "你還沒有發過貼文。完成習慣時勾選「分享給粉絲」，或按「✦ 分享進度」。" : "還沒有分享過動態。";
   // 共同習慣放前面：貼文可以一直往下載，放後面才不會把共同習慣擠到看不到
   userBody.innerHTML = `${head}<h3 class="group-section-title">${isMe ? "我的共同習慣" : "一起養成中"}</h3><div class="group-members">${groups || `<p class="modal-help">${emptyGroups}</p>`}</div><h3 class="group-section-title">${isMe ? "我的貼文" : "動態"}</h3><div class="group-posts" id="user-posts">${posts || `<p class="modal-help">${emptyPosts}</p>`}</div>${userPostsFooterHtml(data)}`;
   observeUserPostsMore();
@@ -8204,6 +8303,7 @@ function postImageUrl(path) {
   return supabaseClient.storage.from(POST_IMAGE_BUCKET).getPublicUrl(path).data?.publicUrl || "";
 }
 function openPostModal(habitId = "") {
+  if (stopIfSuspended()) return;
   if (!supabaseEnabled || !supabaseUser) {
     showToast("請先登入雲端帳號後再分享。");
     return;
@@ -8259,6 +8359,11 @@ submitPost.addEventListener("click", async () => {
   if (error) {
     if (imagePath) supabaseClient.storage.from(POST_IMAGE_BUCKET).remove([imagePath]);
     updatePostComposer();
+    // 寫好的內容留著，恢復後還能發
+    if (refusedAsSuspended(error)) {
+      postModal.classList.remove("open");
+      return;
+    }
     showToast(`分享失敗：${friendlyError(error.message)}`, "error");
     return;
   }
@@ -8299,6 +8404,7 @@ function feedEmptyState(title, detail, extra = "") {
 function feedStartHtml(relation) {
   const button = (action, label, primary) => `<button class="${primary ? "primary-btn" : "secondary-btn"}" type="button" data-social-action="${action}">${label}</button>`;
   const actions = (...buttons) => `<div class="empty-actions">${buttons.join("")}</div>`;
+  if (accountSuspended()) return feedEmptyState("還沒有動態", "下拉或重新整理再看看。");
   if (relation === "none") return feedEmptyState("這裡等你的朋友來", "追蹤朋友，對方核准後，就看得到他的動態。", actions(button("find", "找人追蹤", true), button("share-profile", "分享我的個人頁")));
   if (relation === "pending") {
     const people = renderEach(socialState.following.slice(0, 3), (card) => personRowHtml({ ...card, following: "pending" }), "追蹤名單").join("");
@@ -8365,7 +8471,7 @@ function renderFeed() {
   renderOverviewFeed();
   const relation = followRelation();
   // 沒追蹤任何人，動態裡只有自己的貼文
-  feedAlone.hidden = !(supabaseEnabled && supabaseUser && relation === "none" && !feedState.error && feedState.posts.length && feedState.posts.every((post) => post.is_mine));
+  feedAlone.hidden = !(supabaseEnabled && supabaseUser && relation === "none" && !accountSuspended() && !feedState.error && feedState.posts.length && feedState.posts.every((post) => post.is_mine));
   if (!supabaseEnabled || !supabaseUser) {
     setFeedHtml(feedEmptyState("登入雲端帳號後即可查看社群動態", "離線模式不會連線到社群。"), "empty");
     return;
@@ -8537,6 +8643,8 @@ async function loadGroups({ resync = false } = {}) {
   renderGroupSide();
   renderHabitViews();
 }
+// 上次沒建立成功的原因：習慣編號 → 錯誤
+const groupFailures = new Map();
 // 正在建立的共同習慣：習慣編號 → 進行中的建立。同一個習慣同時要建立好幾次，都等同一個結果，不會建立兩個
 const groupCreations = new Map();
 async function ensureHabitGroup(habit) {
@@ -8549,6 +8657,7 @@ async function createHabitGroup(habit) {
   const { data, error } = await supabaseClient.rpc("create_habitly_group", { habit_data: habitPayload(habit) });
   if (error || !isGroupId(data)) {
     console.warn("無法建立共同習慣：", error?.message || "沒有回傳編號");
+    groupFailures.set(habit.id, error);
     return null;
   }
   habit.groupId = data;
@@ -8584,7 +8693,7 @@ function groupTodayText(group) {
 function groupMemberLabel(group) {
   const others = (group.members || []).filter((member) => !member.is_me);
   const total = Number(group.member_count) || 1;
-  if (!others.length) return "只有你，邀請朋友一起";
+  if (!others.length) return accountSuspended() ? "只有你" : "只有你，邀請朋友一起";
   const names = others.slice(0, 2).map((member) => member.name || member.handle || "朋友");
   return `你和 ${names.join("、")}${total - 1 > names.length ? ` 等 ${total} 人` : ""}`;
 }
@@ -8639,7 +8748,7 @@ function renderGroupSide() {
   if (!groups.length && groupState.error) {
     body = `<p class="modal-help">共同習慣暫時無法載入：${escapeHtml(friendlyError(groupState.error))}</p>`;
   } else if (!groups.length) {
-    body = '<div class="empty-state compact"><span>還沒有共同習慣。分享你的習慣，或在動態按「＋ 一起養成」加入別人的習慣。</span></div>';
+    body = `<div class="empty-state compact"><span>${accountSuspended() ? "還沒有共同習慣。" : "還沒有共同習慣。分享你的習慣，或在動態按「＋ 一起養成」加入別人的習慣。"}</span></div>`;
   } else {
     body = `<div class="group-side-list">${renderEach(groups, (group) => {
       const avatars = renderEach((group.members || []).filter((member) => !member.is_me).slice(0, 3),
@@ -8894,7 +9003,7 @@ function renderCommentsHtml(post) {
   let list;
   if (state.error) list = `<p class="comment-empty">留言暫時無法載入：${escapeHtml(friendlyError(state.error))}</p>`;
   else if (state.loading && state.items.length === 0) list = '<p class="comment-empty">載入留言中…</p>';
-  else if (state.items.length === 0) list = '<p class="comment-empty">還沒有留言，留下第一句鼓勵吧。</p>';
+  else if (state.items.length === 0) list = `<p class="comment-empty">${accountSuspended() ? "還沒有留言。" : "還沒有留言，留下第一句鼓勵吧。"}</p>`;
   else list = renderEach(state.items, (comment) => {
     const name = comment.name || comment.handle || "使用者";
     const color = avatarColors.includes(comment.color) ? comment.color : "avatar-indigo";
@@ -8996,7 +9105,7 @@ function renderOverviewFeed() {
   }, "貼文").filter(Boolean).slice(0, 3);
   container.innerHTML = previews.length
     ? previews.join("")
-    : `<div class="empty-state compact"><span>${feedState.error ? "社群動態暫時無法載入" : OVERVIEW_FEED_EMPTY[relation] || "還沒有動態"}</span></div>`;
+    : `<div class="empty-state compact"><span>${feedState.error ? "社群動態暫時無法載入" : (!accountSuspended() && OVERVIEW_FEED_EMPTY[relation]) || "還沒有動態"}</span></div>`;
 }
 // 打卡完成時分享：貼文附上習慣資訊，別人看到可以一鍵加入
 // 名稱加了對方暱稱的習慣（privateHabitName），對外一律用共同習慣的原名；自己改過名稱後就用改的
@@ -9042,6 +9151,7 @@ async function shareHabitToFeed(habit, note, { auto = false } = {}) {
   }
   if (auto) setPendingShare(habit.id, false);
   shareRateLimited = isRateLimitError(error);
+  if (refusedAsSuspended(error)) return false;
   if (error) {
     showToast(`紀錄已儲存，但分享失敗：${friendlyError(error.message)}`, "error");
     return false;
@@ -9109,15 +9219,19 @@ function createHabitFromTemplate(source, extra) {
 function missingInDatabase(error) {
   return /schema cache|does not exist|could not find/i.test(error?.message || "");
 }
-// 加入共同習慣失敗時的說法：次數用完不是網路問題，要請人等一下再試
-function joinFailureText(error) {
-  if (!isRateLimitError(error)) return "沒有加入成功，請確認網路後再試一次。";
+// 建立、加入共同習慣失敗時的說法：帳號停用、次數用完都不是網路問題
+function groupFailureText(error, networkText) {
+  if (refusedAsSuspended(error, { toast: false })) return SUSPENDED_TEXT;
+  if (!isRateLimitError(error)) return networkText;
   return /次數已經用完/.test(error.message || "") ? "今天的次數已經用完，明天再繼續。" : "動作太快了，請稍後再試。";
+}
+function joinFailureText(error) {
+  return groupFailureText(error, "沒有加入成功，請確認網路後再試一次。");
 }
 // linkId：已經看過說明、同意接上的習慣；onJoined：加入成功後要做的事（中間可能先停下來確認）；
 // onFailed：沒加入成功時怎麼告訴使用者，沒給就用提示；original：已經查到的共同習慣內容
 async function joinHabitFromPost(post, { linkId = "", original = null, onJoined, onFailed = (message) => showToast(message, "error") } = {}) {
-  if (!post?.habit?.name) return;
+  if (!post?.habit?.name || stopIfSuspended()) return;
   const groupId = isGroupId(post.habit.group_id) ? post.habit.group_id : null;
   const alreadyIn = () => {
     if (!groupId || !appData.habits.some((habit) => habit.groupId === groupId)) return false;
@@ -9258,6 +9372,7 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (!supabaseUser || !hiddenSince || Date.now() - hiddenSince < 60000) return;
+  loadAccountStatus();
   loadGroups();
   if (currentViewId !== "community" || window.scrollY < 200) loadFeed();
 });
@@ -9409,7 +9524,7 @@ function clearEditState() {
   Object.assign(editState, { kind: "", id: "", postId: "", draft: "", saving: false });
 }
 function startEdit(kind, id, postId) {
-  if (editState.saving) return;
+  if (editState.saving || stopIfSuspended()) return;
   const target = findEditTarget(kind, id, postId);
   if (!target) return;
   const previous = { kind: editState.kind, postId: editState.postId };
@@ -9456,6 +9571,7 @@ feedList.addEventListener("submit", async (event) => {
   if (error) {
     editState.saving = false;
     setEditFormBusy(false);
+    if (refusedAsSuspended(error)) return;
     showToast(`儲存失敗：${friendlyError(error.message)}`, "error");
     focusEditInput();
     return;
@@ -9501,6 +9617,7 @@ feedList.addEventListener("submit", async (event) => {
     commentSending.delete(postId);
     setCommentFormBusy(postId, false);
   }
+  if (refusedAsSuspended(error)) return;
   if (error) {
     showToast(`留言失敗：${postActionError(error)}`, "error");
     return;
@@ -9570,7 +9687,8 @@ feedList.addEventListener("click", async (event) => {
   const likeButton = event.target.closest(".like-btn[data-post-id]");
   if (likeButton) {
     const post = feedState.posts.find((item) => item.id === likeButton.dataset.postId);
-    if (!post || likePending.has(post.id)) return;
+    // 停用時只能收回以前按的讚
+    if (!post || likePending.has(post.id) || (!post.liked && stopIfSuspended())) return;
     // 先在畫面上換好（愛心彈一下），再送到伺服器；送出中再點不會重複送
     likePending.add(post.id);
     const wasLiked = Boolean(post.liked);
@@ -9593,6 +9711,7 @@ feedList.addEventListener("click", async (event) => {
       post.liked = wasLiked;
       post.like_count = Math.max(0, (Number(post.like_count) || 0) + (wasLiked ? 1 : -1));
       updateLikeButton(post);
+      if (refusedAsSuspended(error)) return;
       showToast(`按讚失敗：${postActionError(error)}`, "error");
     }
     return;
@@ -9650,12 +9769,13 @@ function openPostMenu(button) {
   if (!post || (button.dataset.commentId && !comment)) return;
   const handle = cleanHandle(post.handle);
   let items;
+  const canEdit = !accountSuspended();
   if (comment) {
     items = [
-      ...(comment.is_mine ? [["edit", "編輯留言"]] : [["report", "檢舉留言", true]]),
+      ...(comment.is_mine ? (canEdit ? [["edit", "編輯留言"]] : []) : [["report", "檢舉留言", true]]),
       ...(comment.can_delete ? [["delete", "刪除留言", true]] : [])
     ];
-  } else if (post.is_mine) items = [["edit", "編輯貼文"], ["delete", "刪除貼文", true]];
+  } else if (post.is_mine) items = [...(canEdit ? [["edit", "編輯貼文"]] : []), ["delete", "刪除貼文", true]];
   else items = [["report", "檢舉貼文", true], ...(handle ? [["block", `封鎖 @${handle}`, true]] : [])];
   postMenu.innerHTML = items.map(([action, label, danger]) => `<button type="button" role="menuitem" tabindex="-1" class="${danger ? "danger" : ""}" data-post-action="${action}">${escapeHtml(label)}</button>`).join("");
   Object.assign(postMenuState, { postId: post.id, commentId: comment?.id || "", button });

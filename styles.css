@@ -1137,7 +1137,7 @@ span.user-count{cursor:default}
 .habit-suggestions[hidden]{display:none}
 .habit-suggestions::-webkit-scrollbar{display:none}
 .habit-suggestions button{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:36px;padding:0 13px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font:500 13px inherit;font-family:inherit;white-space:nowrap;cursor:pointer}
-.habit-suggestions button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-strong)}
+.habit-suggestions button[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);color:var(--btn-strong)}
 .dark-theme .habit-suggestions button[aria-pressed="true"]{color:#5cc0ff}
 @media(min-width:621px){.habit-suggestions{flex-wrap:wrap;margin:-4px 0 0;padding:0;overflow:visible}
   /* 名稱很長時折行，視窗才不會變寬要左右捲 */
@@ -1615,3 +1615,9 @@ button.community-note{cursor:pointer}
 .empty-people .follow-btn,.notification-actions .follow-btn{min-height:44px}
 .notification-item>div:first-child{min-width:0;overflow-wrap:anywhere}
 .notification-actions .user-badge{align-self:center;margin:0}
+
+/* 帳號停用：說明，以及收起發文、留言、追蹤、邀請的入口（app.js 的 setAccountSuspended） */
+.suspended-note{flex-wrap:nowrap}
+.suspended-note p{text-wrap:pretty}
+.suspended-note a{color:inherit;font-weight:600;overflow-wrap:anywhere}
+.account-suspended :is(#open-friend,#share-post,#followers-only-note,#feed-alone,.comment-form,.comment-cheers,.accept-request,.join-habit:not(.joined),[data-social-action],[data-follow-action="follow"],[data-user-action="accept"],[data-user-action="share-profile"],[data-group-action="invite"]){display:none!important}
