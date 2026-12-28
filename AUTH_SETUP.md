@@ -137,7 +137,7 @@ Facebook 帳號沒有設定 Email 時會登入失敗，App 會提示改用其他
 
 `supabase-migration-2026-12-19.sql` 已經在正式資料庫執行過，網頁的部分在 `index.html` 和 `app.js`。
 
-- **私人帳號**：貼文和按讚紀錄，直接呼叫 API 也只有自己和好友讀得到；看不到的貼文也不能按讚。
+- **誰看得到貼文**：貼文和按讚紀錄，直接呼叫 API 也只有看得到的人讀得到；看不到的貼文也不能按讚。執行第 25 節的 SQL 後，看得到的只有自己和核准的粉絲。
 - **使用者 ID**：資料庫裡不分大小寫也不能重複，別人沒辦法改資料冒用你的 ID。
 - **函式權限**：沒登入的訪客不能呼叫 Habitly 的資料庫函式，觸發器函式不能被直接呼叫。之後新增函式時，如果只給登入的人用，記得加上 `revoke execute on function ... from public, anon;`（Supabase 預設會開放給訪客）。
 - **兩步驟驗證在伺服器端強制**：開了驗證器的帳號，這次登入沒完成驗證（`aal2`），資料 API 一律回 403，照片和影片也讀寫不到。做法是資料 API 的「請求前檢查」（`pgrst.db_pre_request` → `public.habitly_check_request`）加上 Storage 的限制規則。要關掉時執行：
@@ -238,7 +238,7 @@ SQL 是 `supabase-migration-2026-12-20-blocks-reports.sql`，已經在 Supabase 
 
 遷移檔：`supabase-migration-2026-12-22-social-push.sql`；程式：`supabase/functions/habitly-reminders`（`social.js` 整理文字，`index.ts` 負責送）
 
-- 按讚、留言、追蹤、邀請、加入習慣，以及私人帳號收到的追蹤要求，App 關著也收得到。使用者要在設定打開「社群通知」，並允許瀏覽器通知。
+- 按讚、留言、追蹤、邀請、加入習慣，以及追蹤要求，App 關著也收得到。使用者要在設定打開「社群通知」，並允許瀏覽器通知。
 - 沿用每分鐘執行的 `habitly-reminders` 排程，所以最慢約一分鐘會送到。只送 15 分鐘內、還沒讀過的；處理過的記在 `habitly_notifications.pushed_at`、`habitly_follows.request_pushed_at`，不會重複送。
 - 同一篇貼文的讚、留言會合併；同一分鐘超過 3 則就合併成一則，只寫有幾則。沒有每天的上限。封鎖的人不會送。
 - 點通知會打開那篇貼文（`?post=`）、對方的個人頁（`?u=`）、習慣邀請（`?join=`）或通知列表（`?notifications=1`）。
@@ -485,6 +485,33 @@ from public.habitly_feedback where mailed_at is null group by 1;
 
 **退回**：網頁先收起入口，再部署 git `0d05e36` 的四個檔案。資料表和函式留著沒有影響，已經收到的意見也不會不見。舊版函式不會清滿 180 天的意見，長期退回時要另外手動清，才符合隱私權政策。只想先停寄信的話，刪掉 `RESEND_API_KEY` 這個密鑰就好，意見會繼續存著。
 
+## 25. 只有核准的粉絲看得到（2026-12-28 已上線）
+
+沒有公開帳號了。追蹤一律先送要求，對方核准後才看得到貼文、參加的共同習慣、完成日期、粉絲和追蹤中名單。追蹤是單向的。
+
+- 伺服器不看設定裡的 `private`，舊版網頁存什麼都不會變回公開。設定的內容沒有動。
+- 已經核准的追蹤全部保留。共同習慣的夥伴互看完成日期、邀請、封鎖、檢舉、搜尋都不變。
+- 每次核准都會通知對方，同兩個人一天最多 3 次。
+
+**上線**（一定要先資料庫、後網頁；反過來的話，實際會比畫面說的更公開）
+
+1. 執行 `supabase-migration-2026-12-28-followers-only.sql`。推播函式不用重新部署。
+2. 執行下面這段，確認三個數字：`看得到` 是 0、`已核准` 和執行前一樣、`私人` 是 true。
+3. 接著上網頁。
+
+```sql
+-- 用一個不存在的人當陌生人，只讀不寫
+begin;
+set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000000","role":"authenticated"}';
+select
+  (select count(*) from public.habitly_posts where public.habitly_can_view_post(id)) as 看得到,
+  (select count(*) from public.habitly_follows where status = 'accepted') as 已核准,
+  (select bool_and(public.habitly_is_private(user_id)) from public.habitly_profiles) as 私人;
+rollback;
+```
+
+**退回**：網頁可以退回舊版。資料庫的函式出問題時，執行 `supabase-rollback-2026-12-28-followers-only.sql`，它換回舊函式，但仍然只有粉絲看得到。**不可以把資料庫退回公開規則**：大家以為只有粉絲看得到才發的貼文，會馬上變成所有登入的人都看得到。
+
 ## 已知風險與之後可以做的事
 
 1. **舊帳號的系統 Email 已改到自己的網域。**
@@ -500,7 +527,7 @@ from public.habitly_feedback where mailed_at is null group by 1;
    - DMARC 報告已開啟（2026-12-20）：`rua=` 是 Cloudflare **Email → DMARC Management** 提供的專用收件地址，不是個人信箱（DNS 是公開的，不要把自己的 Email 寫進去）。報告在 Cloudflare 後台的 DMARC Management 頁面看，會列出哪些服務用這個網域寄信，以及每個來源的通過率。
    - 要改 `p=` 之類的設定時，保留 `rua=` 那段，不然報告會斷掉。
    - 之後如果用別的服務（例如電子報）以 `@habitlyclub.com` 寄信，要先在那個服務設定好這個網域的 SPF/DKIM，不然信會進垃圾郵件。
-6. **公開的貼文照片和大頭貼**：貼文照片和大頭貼放在公開的儲存空間，拿到網址的人不用登入也看得到（貼文照片網址是隨機的，猜不到；大頭貼的網址包含使用者 id 和上傳時間）。私人帳號的照片也一樣。
+6. **公開的貼文照片和大頭貼**：貼文照片和大頭貼放在公開的儲存空間，拿到網址的人不用登入也看得到（貼文照片網址是隨機的，猜不到；大頭貼的網址包含使用者 id 和上傳時間）。不是粉絲的人拿到網址也打得開。
 7. **本機帳號模式的密碼**：沒有連上雲端時（或很早期的本機帳號），密碼是明文存在瀏覽器的 localStorage 裡，只用來把舊資料搬進雲端帳號。正式網站一律用雲端登入，不受影響。
 
 ## 部署後怎麼確認
