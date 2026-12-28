@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 // ───────────── 剛更新時，網頁和程式可能不是同一版 ─────────────
 // 瀏覽器會把 index.html 留 10 分鐘，剛上新版時可能是舊網頁配新程式（或反過來）。
 // 這個號碼要和 index.html 的三個 ?v= 一樣，改的時候四個一起改
-const APP_VERSION = "2026122804";
+const APP_VERSION = "2026122805";
 const pageVersion = /[?&]v=(\w+)/.exec(document.currentScript?.src || "")?.[1] || "";
 const openedUrl = window.location.href;
 const VERSION_REFRESH_KEY = "habitly-version-refresh";
@@ -656,7 +656,7 @@ const AUTH_ERROR_TEXT = {
   email_not_confirmed: "這個 Email 還沒完成驗證，請先到信箱點確認連結。",
   user_already_exists: "這個 Email 已經被其他帳號使用了。",
   email_exists: "這個 Email 已經被其他帳號使用了。",
-  weak_password: "密碼太容易被猜到，請換一個更長、更複雜的密碼。",
+  weak_password: "這組密碼不夠安全，請用至少 8 個字元，並避開常見的密碼。",
   same_password: "新密碼不能和目前的密碼一樣。",
   current_password_required: "請輸入目前密碼。",
   current_password_invalid: "目前密碼不正確。",
@@ -690,6 +690,35 @@ const AUTH_ERROR_TEXT = {
   bad_oauth_callback: "第三方登入沒有完成，請再試一次。",
   bad_oauth_state: "第三方登入沒有完成，請再試一次。"
 };
+// 新密碼的規定：註冊、重設、更改或設定密碼時檢查。登入不檢查，以前設的短密碼照樣能用。
+// 後台的最短長度（AUTH_SETUP.md 第 3 節）不能比這裡長，否則會被伺服器退回
+const PASSWORD_MIN_LENGTH = 8;
+// 公開的常見密碼清單（SecLists）裡 8 個字元以上、最常見的 200 個。整組比對，不分大小寫，所以都用小寫
+const COMMON_PASSWORDS = new Set(`
+  12345678 123456789 password aa123456 1234567890 pass@123 admin123 12345678910 p@ssw0rd aa@123456 admintelecom admin@123 abcd1234 qwerty123 abcd@1234
+  pass@1234 11223344 87654321 987654321 123123123 1q2w3e4r aa112233 12341234 qwertyuiop password@123 aboy1234 demo@123 1q2w3e4r5t admin1234 asdf1234
+  guru123456 welcome@123 password1 123456789a kapler123 administrator 1122334455 test@123 qwer1234 asdfghjkl global123@ 10203040 1234qwer india@123
+  abcd@123 1qaz2wsx 12345678a aa123123 12344321 123456aa@ 1234abcd admin123456 12121212 abc12345 abc@1234 admin12345 12345678900 aa123456789 12345678901
+  q1w2e3r4 password123 heslo1234 22446688 vodafone bismillah a123456789 user1234 1234567891 1234512345 adminisp 1234567899 p@$$w0rd aa12345678 passw0rd
+  adminadmin qwerty12345 gvt12345 minecraft pakistan welcome1 theworldinyourhand aabb1122 a1b2c3d4 abc@12345 aa102030 pass@12345 aa@12345 lol123456
+  147258369 123456aa aa@1234567 admin@1234 1234554321 12qwaszx a12345678 qwer4321 a1234567 qwerty@123 12345679 ab123456 aa@123456789 abcd1234@ 123qweasd
+  pakistan123 a123456a qwerty1234 1234567a abc123456 turktelekom test1234 123456788 contraseña 1qazxsw2 password@1 qwerty123456 11112222 aaaa1111
+  q1w2e3r4t5 azerty123 aa1234567 changeme 12345678@ p@55w0rd asd12345 zxcvbnm123 123admin iloveyou target123 qwerty123! qwerty1! q1w2e3r4t5y6 football
+  princess sunshine qwerty12 computer baseball superman dearbook 111222tianya 1qaz2wsx3edc qwerty1? 789456123 qwerty123? michelle liverpool starwars
+  jennifer trustno1 jonathan basketball cambiami chocolate internet asdfasdf blink182 whatever g_czechout indya123 samantha alexander qazwsxedc jordan23
+  qq123456 123456123 babygirl butterfly 123654789 benjamin myspace1 facebook hello123 eliska81 123meklozed aa123456@ ar123455 1029384756 jimjim30
+  cindylee1 azertyuiop kumar@123 flores123 123mudar 868689849 motorola undefined 2402301978 adam2312 aa195043 zaq12wsx 123456a@ mm123456 1a2b3c4d
+  senha123 12345qwert corvette maverick steelers mercedes bigdaddy
+`.trim().split(/\s+/));
+function passwordTooShort(password) {
+  return [...password].length < PASSWORD_MIN_LENGTH;
+}
+// 太常見，或整組都是同一個字元（例如 11111111）
+function passwordTooCommon(password) {
+  const lower = password.toLowerCase();
+  return COMMON_PASSWORDS.has(lower) || new Set(lower).size === 1;
+}
+const COMMON_PASSWORD_TEXT = "這組密碼太常見，很容易被猜到，請換一組。";
 // 連不上網路時，瀏覽器丟出來的是英文，而且每一家寫法不同
 const OFFLINE_TEXT = "連不上伺服器，請檢查網路後再試。";
 function isNetworkError(error) {
@@ -1094,7 +1123,8 @@ document.getElementById("register-form").addEventListener("submit", async (event
     if (!EMAIL_PATTERN.test(email)) return setAuthError("register-error", "請輸入正確的 Email。", emailInput);
     if (isLegacyEmail(email)) return setAuthError("register-error", "這個 Email 收不到信，請換一個你自己的 Email。", emailInput);
   }
-  if (password.length < 6) return setAuthError("register-error", "密碼至少需要 6 個字元。", passwordInput);
+  if (passwordTooShort(password)) return setAuthError("register-error", "密碼至少需要 8 個字元。", passwordInput);
+  if (passwordTooCommon(password)) return setAuthError("register-error", COMMON_PASSWORD_TEXT, passwordInput);
   if (supabaseEnabled) {
     const adultInput = document.getElementById("register-adult");
     if (!adultInput.checked) return setAuthError("register-error", AGE_CHECK_TEXT, adultInput);
@@ -1233,7 +1263,8 @@ document.getElementById("recovery-form").addEventListener("submit", async (event
   const passwordInput = document.getElementById("recovery-password");
   const confirmInput = document.getElementById("recovery-confirm");
   setAuthError("recovery-error", "");
-  if (passwordInput.value.length < 6) return setAuthError("recovery-error", "新密碼至少需要 6 個字元。", passwordInput);
+  if (passwordTooShort(passwordInput.value)) return setAuthError("recovery-error", "新密碼至少需要 8 個字元。", passwordInput);
+  if (passwordTooCommon(passwordInput.value)) return setAuthError("recovery-error", COMMON_PASSWORD_TEXT, passwordInput);
   if (passwordInput.value !== confirmInput.value) return setAuthError("recovery-error", "兩次輸入的密碼不一樣。", confirmInput);
   setBusy(button, true);
   const { data, error } = await updateOwnAccount(authState.user?.id, { password: passwordInput.value });
@@ -4272,13 +4303,20 @@ function refreshPasswordFields() {
   showPasswordFields(!supabaseEnabled || (known ? passwordAnswer.has : !pendingOAuthProvider(supabaseUser)));
   if (supabaseEnabled) fetchHasPassword();
 }
+// 編輯個人檔案裡的新密碼能不能用；不能用就說明原因，並回到那一格
+function newPasswordReady() {
+  const password = newPasswordInput.value;
+  const problem = passwordTooShort(password) || password !== confirmPasswordInput.value
+    ? "新密碼至少需要 8 個字元，且兩次輸入必須相同。"
+    : passwordTooCommon(password) ? COMMON_PASSWORD_TEXT : "";
+  if (!problem) return true;
+  showToast(problem, "error");
+  newPasswordInput.focus();
+  return false;
+}
 // 換雲端帳號的密碼：先用另一個不留登入狀態的連線確認目前密碼，不會動到現在的登入
 async function changeCloudPassword() {
-  if (newPasswordInput.value.length < 6 || newPasswordInput.value !== confirmPasswordInput.value) {
-    showToast("新密碼至少需要 6 個字元，且兩次輸入必須相同。", "error");
-    newPasswordInput.focus();
-    return false;
-  }
+  if (!newPasswordReady()) return false;
   const [{ hasPassword, error: passwordError }, { data: fresh, error: userError }] = await Promise.all([fetchHasPassword(), supabaseClient.auth.getUser()]);
   if (passwordError || userError || !fresh?.user) {
     showToast(authErrorMessage(passwordError || userError, "密碼更新失敗，請稍後再試。"), "error");
@@ -4648,9 +4686,7 @@ document.getElementById("save-profile").addEventListener("click", async (event) 
       showToast("目前密碼不正確。", "error");
       currentPasswordInput.focus();
       return;
-    } else if (newPasswordInput.value.length < 6 || newPasswordInput.value !== confirmPasswordInput.value) {
-      showToast("新密碼至少需要 6 個字元，且兩次輸入必須相同。", "error");
-      newPasswordInput.focus();
+    } else if (!newPasswordReady()) {
       return;
     } else {
       account.password = newPasswordInput.value;
@@ -9651,18 +9687,19 @@ postMenu.addEventListener("click", async (event) => {
   const post = feedState.posts.find((entry) => entry.id === postMenuState.postId);
   const { commentId } = postMenuState;
   const comment = commentId ? findComment(post?.id, commentId) : null;
+  const opener = postMenuState.button;
   closePostMenu();
   if (!post || (commentId && !comment)) return;
   const action = item.dataset.postAction;
   if (comment) {
     if (action === "edit") startEdit("comment", comment.id, post.id);
     else if (action === "delete") deleteComment(comment.id, post.id);
-    else if (action === "report") openReportModal({ kind: "comment", id: comment.id, handle: comment.handle, postId: post.id });
+    else if (action === "report") openReportModal({ kind: "comment", id: comment.id, handle: comment.handle, postId: post.id, opener });
     return;
   }
   if (action === "edit") startEdit("post", post.id, post.id);
   else if (action === "delete") deletePost(post.id);
-  else if (action === "report") openReportModal({ kind: "post", id: post.id, handle: post.handle });
+  else if (action === "report") openReportModal({ kind: "post", id: post.id, handle: post.handle, opener });
   else if (action === "block") {
     const handle = cleanHandle(post.handle);
     if (!window.confirm(`要封鎖 @${handle} 嗎？\n你們會看不到彼此的貼文和個人頁，也會取消追蹤。對方不會收到通知。`)) return;
@@ -9889,9 +9926,12 @@ feedbackReply.addEventListener("change", () => {
 // 檢舉送到資料庫（只有管理者看得到），送出後那則內容就不再顯示給自己；勾選封鎖時一起封鎖作者
 const reportModal = document.getElementById("report-modal");
 const reportState = { kind: "post", id: "", handle: "", postId: "" };
+// 打開檢舉視窗的按鈕，關掉後焦點回到那裡（Safari 按按鈕時不會移動焦點，所以由呼叫的地方傳進來）
+let reportOpener = null;
 const REPORT_TITLES = { post: "檢舉這則貼文", comment: "檢舉這則留言", user: "檢舉這個人" };
-function openReportModal({ kind, id, handle, postId = "" }) {
+function openReportModal({ kind, id, handle, postId = "", opener = null }) {
   if (!supabaseEnabled || !supabaseUser || !id) return;
+  reportOpener = opener;
   Object.assign(reportState, { kind, id, handle: cleanHandle(handle), postId });
   document.getElementById("report-title").textContent = REPORT_TITLES[kind] || REPORT_TITLES.post;
   reportModal.querySelectorAll('input[name="report-reason"]').forEach((input) => { input.checked = false; });
@@ -9901,11 +9941,20 @@ function openReportModal({ kind, id, handle, postId = "" }) {
   document.getElementById("block-only").classList.toggle("hidden", !reportState.handle);
   document.getElementById("submit-report").disabled = true;
   reportModal.classList.add("open");
+  reportModal.querySelector(".modal").scrollTop = 0;
+  reportModal.querySelector(".modal").focus({ preventScroll: true });
 }
-function closeReportModal() {
+function closeReportModal(blocked = false) {
+  if (!reportModal.classList.contains("open")) return;
   reportModal.classList.remove("open");
+  // 從個人頁打開時，那一頁可能重畫過；剛封鎖的話，「檢舉或封鎖」等一下就會不見，改回到個人頁的「×」
+  const inProfile = userModal.classList.contains("open");
+  const profileButton = !blocked && userBody.querySelector('[data-user-action="report"]');
+  const back = inProfile ? profileButton || document.getElementById("close-user-modal") : reportOpener;
+  reportOpener = null;
+  back?.focus({ preventScroll: true });
 }
-document.getElementById("close-report-modal").addEventListener("click", closeReportModal);
+document.getElementById("close-report-modal").addEventListener("click", () => closeReportModal());
 reportModal.addEventListener("change", (event) => {
   if (event.target.name === "report-reason") document.getElementById("submit-report").disabled = false;
 });
@@ -9973,7 +10022,7 @@ document.getElementById("submit-report").addEventListener("click", async (event)
   }
   const blocked = alsoBlock ? await blockUser(target.handle) : false;
   setBusy(button, false);
-  closeReportModal();
+  closeReportModal(blocked);
   hideReportedContent(target);
   showToast(blocked ? "已送出檢舉，也封鎖了這個人" : "已送出檢舉，謝謝你幫忙維護社群", "success");
 });
@@ -9984,7 +10033,7 @@ document.getElementById("block-only").addEventListener("click", async (event) =>
   const blocked = await blockUser(reportState.handle);
   setBusy(button, false);
   if (!blocked) return;
-  closeReportModal();
+  closeReportModal(true);
   showToast("已封鎖這個人", "success");
 });
 

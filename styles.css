@@ -1245,7 +1245,7 @@ html[lang="en"] .group-day-label{min-width:58px}
 
 /* 第一次打卡：選公開或只給自己看 */
 .share-ask-modal .modal-header .eyebrow{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;line-height:1.5}
-.share-ask-modal:focus,.invite-modal:focus,.day-time-modal:focus,.push-ask-modal:focus,.install-modal:focus{outline:none}
+.share-ask-modal:focus,.invite-modal:focus,.day-time-modal:focus,.push-ask-modal:focus,.install-modal:focus,.report-modal:focus{outline:none}
 .share-choices{display:grid;grid-auto-rows:1fr;gap:10px}
 .share-choice{display:flex;align-items:flex-start;gap:12px;width:100%;min-height:72px;padding:14px;border:1px solid var(--muted);border-radius:12px;background:var(--surface);color:var(--ink);font-family:inherit;text-align:left;cursor:pointer}
 .share-choice .icon-svg{flex:none;width:22px;height:22px;margin-top:1px}
@@ -1607,7 +1607,8 @@ html[lang="en"] .auth-intro h1{font-size:36px}
 .community-note .email-nudge-close{flex:none;width:44px;height:44px;margin:-4px -8px -4px 0}
 .community-note .primary-btn{flex:none;min-height:44px}
 button.community-note{cursor:pointer}
-.community-note-link{flex:none;font-size:13px;font-weight:600;color:var(--accent)}
+.community-note-link{flex:none;font-size:13px;font-weight:600;color:var(--btn-strong)}
+.dark-theme .community-note-link{color:var(--accent)}
 .empty-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:8px}
 .empty-actions button{min-height:44px}
 .empty-people{width:100%;max-width:340px;margin-top:4px;text-align:left}

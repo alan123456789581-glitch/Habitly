@@ -55,7 +55,7 @@ Supabase 後台 → **Authentication → Sign In / Providers → Email**
   打開之後，新註冊的人會看到「請到信箱確認」，點信裡的連結就會自動建立個人檔案。
 - **Secure email change：關掉。**
   開著時改 Email 要新、舊兩個信箱都點確認。舊帳號的登入 Email 是 `ID@users.habitlyclub.com`（以前是 `ID@habitly.app`），收不到信，就沒辦法在設定裡補上真的 Email。
-- 密碼最短長度：App 要求至少 6 個字元，和 Supabase 預設一樣。如果在後台改得更長，App 的提示也要一起改。
+- 密碼最短長度：設成 **8**，和 App 一樣（Supabase 預設是 6）。要等 App 改成 8 碼的版本（2026122805）上線後再改，順序反過來的話，畫面會收 6 碼，伺服器卻退回。以後要再加長，也是先改 App（`app.js` 的 `PASSWORD_MIN_LENGTH` 和畫面上的「8 個字元」），再改後台。「必須包含的字元」維持不要求。舊的短密碼照樣能登入。
 
 ## 4. Supabase：信件範本（建議）
 
