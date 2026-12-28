@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 // ───────────── 剛更新時，網頁和程式可能不是同一版 ─────────────
 // 瀏覽器會把 index.html 留 10 分鐘，剛上新版時可能是舊網頁配新程式（或反過來）。
 // 這個號碼要和 index.html 的三個 ?v= 一樣，改的時候四個一起改
-const APP_VERSION = "2026122803";
+const APP_VERSION = "2026122804";
 const pageVersion = /[?&]v=(\w+)/.exec(document.currentScript?.src || "")?.[1] || "";
 const openedUrl = window.location.href;
 const VERSION_REFRESH_KEY = "habitly-version-refresh";
@@ -283,7 +283,7 @@ const initialAppData = {
     challenges: []
   },
   friends: [],
-  settings: { notifications: true, sounds: true, theme: "light", weekStart: "星期一", language: "zh", private: false, autoShare: true }
+  settings: { notifications: true, sounds: true, theme: "light", weekStart: "星期一", language: "zh", autoShare: true }
 };
 // 照片和影片會存進 localStorage，容量滿了 setItem 會丟錯誤；統一在這裡攔下並提醒一次
 let storageWarningShown = false;
@@ -1650,10 +1650,11 @@ function refreshAfterSync() {
   renderHabitViews();
   renderHabitDetails();
   renderCalendar();
-  // 別的裝置剛改了分享的選擇或私人帳號：打開中的開關和詢問視窗跟著更新
+  // 別的裝置剛改了分享的選擇或習慣名稱：打開中的開關和詢問視窗跟著更新
   document.getElementById("setting-auto-share").checked = autoShareEnabled();
   refreshShareAsk();
-  refreshInviteConfirm();
+  // 正在加入時不動，按下去之前看到的說明才是準的
+  if (!inviteBody.querySelector('[data-invite-action="join"].is-busy')) refreshJoinInvite();
   renderNotificationSettings();
   checkPushDevice();
 }
@@ -1809,6 +1810,7 @@ function finishRemoteLogin(user) {
   loadNotifications();
   setupReminderPush();
   updateEmailNudge();
+  updateFollowersOnlyNote();
   loadGroups({ resync: true });
   loadFeed();
   migrateInlineMedia();
@@ -2768,20 +2770,17 @@ function openRecordEditor(record) {
   reflectionMedia = logMediaItems(log).map((item) => ({ ...item }));
   reflectionUploads = [];
   document.getElementById("reflection-media-hint").textContent = MEDIA_HINT;
-  // 已經完成過的紀錄不再重複分享；選過公開的人預設勾選，還沒選過或選了只給自己看的人預設不勾
+  // 已經完成過的紀錄不再重複分享；選過分享的人預設勾選，還沒選過或選了只給自己看的人預設不勾
   // offerShare：剛用一鍵打卡完成、還沒分享出去，按「寫心得」進來時仍可分享（連同筆記一起）
   const shareToggle = document.getElementById("reflection-share");
   const canShare = Boolean(supabaseEnabled && supabaseUser) && (log?.status !== "completed" || record.offerShare) && isToday;
   shareToggle.checked = canShare && autoShareEnabled();
   record.canShare = canShare;
-  document.getElementById("reflection-share-hint").textContent = settings.private
-    ? "只有你核准的粉絲看得到，包括這個習慣的完成日期。心得會一起發出去，照片和影片不會。"
-    : "登入 Habitly 的人都看得到，包括這個習慣的完成日期。心得會一起發出去，照片和影片不會。";
   syncReflectionShare();
   const groupHint = document.getElementById("reflection-group-hint");
   const sharedHabit = Boolean(record.habit.groupId && supabaseEnabled && supabaseUser);
   groupHint.classList.toggle("hidden", !sharedHabit);
-  groupHint.textContent = sharedHabit ? "這是共同習慣：夥伴會看到你這天有沒有完成，不會看到筆記和照片。" : "";
+  groupHint.textContent = sharedHabit ? "這是共同習慣：夥伴和你核准的粉絲，會看到你這天有沒有完成。沒有分享的筆記和照片，只有你看得到。" : "";
   renderReflectionMedia();
   record.initial = reflectionSnapshot();
   reflectionModal.classList.add("open");
@@ -2804,7 +2803,7 @@ reflectionModal.addEventListener("change", (event) => {
 function reflectionSnapshot() {
   return JSON.stringify([reflectionStatus(), document.getElementById("reflection-note").value.trim(), reflectionMedia.map((item) => item.path || item.preview || item.src || item.name || "")]);
 }
-// 打卡自動分享：一定要自己選過公開才算開。預設值也會存成 autoShare: true，所以不能只看它；
+// 打卡自動分享：一定要自己選過分享才算開。預設值也會存成 autoShare: true，所以不能只看它；
 // 沒選過的人沒有 autoShareChosen 這個欄位（不要放進 initialAppData 的預設值，合併時會蓋掉別台裝置的選擇）
 function autoShareEnabled() {
   return settings.autoShareChosen === true && settings.autoShare !== false;
@@ -2932,8 +2931,8 @@ function showQuickCompleteToast({ habit, date, applied, previous, isToday, canSh
   }, isToday);
   if (sharing) pendingShareToast = toast;
 }
-// ───────────── 第一次打卡：公開或只給自己看 ─────────────
-// 還沒選過的人一鍵打今天的卡時問一次。打卡在問之前就存好了；沒有明確選公開（關掉、離開、登出）就不發，之後也不補發。
+// ───────────── 第一次打卡：分享給粉絲或只給自己看 ─────────────
+// 還沒選過的人一鍵打今天的卡時問一次。打卡在問之前就存好了；沒有明確選分享（關掉、離開、登出）就不發，之後也不補發。
 const SHARE_ASK_GUARD = 700;
 const SHARE_ASK_AFTER = 400;
 const shareAskModal = document.getElementById("share-ask-modal");
@@ -2947,20 +2946,12 @@ let shareAskedOn = "";
 document.getElementById("share-ask-public").insertAdjacentHTML("afterbegin", uiIcon("people"));
 document.getElementById("share-ask-private").insertAdjacentHTML("afterbegin", uiIcon("person"));
 function renderShareAsk() {
-  const followersOnly = Boolean(settings.private);
-  const shown = `${followersOnly}|${shareAsk.checkin.habit.name}`;
-  if (shareAsk.shown === shown) return;
-  // 剛打開，或開著的時候別的裝置改了私人帳號：文字換了就重新算 0.7 秒，才不會按到剛變成「公開」的按鈕
-  shareAsk.shown = shown;
+  const { name } = shareAsk.checkin.habit;
+  if (shareAsk.shown === name) return;
+  // 剛打開，或開著的時候別的裝置改了習慣名稱：文字換了就重新算 0.7 秒，看清楚了才按得到
+  shareAsk.shown = name;
   shareAsk.readyFrom = performance.now();
-  document.getElementById("share-ask-habit").textContent = shareAsk.checkin.habit.name;
-  document.getElementById("share-ask-public-title").textContent = followersOnly ? "分享給粉絲" : "公開";
-  document.getElementById("share-ask-public-text").textContent = followersOnly
-    ? "習慣名稱、頻率和時間會發到社群動態，只有你核准的粉絲看得到，也能加入。他們也看得到這個習慣的完成日期，包括以前的。"
-    : "習慣名稱、頻率和時間會發到社群動態，登入 Habitly 的人都看得到，也能加入。這個習慣的完成日期也會公開，包括以前的。";
-  document.getElementById("share-ask-shared-note").textContent = followersOnly
-    ? "共同習慣例外：夥伴和你核准的粉絲，仍看得到你完成的日期。"
-    : "共同習慣例外：夥伴和其他登入的人，仍看得到你完成的日期。";
+  document.getElementById("share-ask-habit").textContent = name;
 }
 function openShareAsk(checkin) {
   shareAsk = { checkin, userId: supabaseUser.id, shown: "", readyFrom: 0 };
@@ -5608,7 +5599,6 @@ function openSettings() {
   document.getElementById("setting-language").value = settings.language === "en" ? "en" : "zh";
   renderNotificationSettings();
   syncSettingSegments.forEach((sync) => sync());
-  document.getElementById("setting-private").checked = settings.private;
   settingsModal.classList.add("open");
   refreshAccountSecurity();
 }
@@ -5665,11 +5655,6 @@ const settingHandlers = {
     renderHabitViews();
     renderHabitDetails();
     renderCalendar();
-  },
-  "setting-private": (input) => {
-    settings.private = input.checked;
-    saveSettings();
-    showToast(input.checked ? "已改成私人帳號，只有粉絲看得到你的貼文和習慣" : "已改成公開帳號，所有人都看得到你的貼文和習慣", "success");
   },
   "setting-social-alerts": (input) => saveNotificationSettings({ socialAlerts: input.checked }, input.checked)
 };
@@ -5740,6 +5725,20 @@ document.getElementById("email-nudge-later").addEventListener("click", () => {
   safeSetItem(EMAIL_NUDGE_KEY, String(Date.now() + EMAIL_NUDGE_SNOOZE));
   emailNudgeClosedFor = `${supabaseUser?.id}|${currentDateKey()}`;
   updateEmailNudge();
+});
+
+// 改成只有粉絲看得到之前就有帳號的人，在社群頁說明一次；按 × 後這台裝置不再出現
+const FOLLOWERS_ONLY_SINCE = Date.parse("2026-12-28T13:30:00+08:00");
+const FOLLOWERS_ONLY_KEY = "habitly-followers-only-told";
+function updateFollowersOnlyNote() {
+  const joined = Date.parse(supabaseUser?.created_at);
+  document.getElementById("followers-only-note").hidden = !(joined < FOLLOWERS_ONLY_SINCE) || Boolean(localStorage.getItem(FOLLOWERS_ONLY_KEY));
+}
+document.getElementById("close-followers-only-note").addEventListener("click", () => {
+  safeSetItem(FOLLOWERS_ONLY_KEY, "1");
+  // 空間滿了記不住，這次也先收起來
+  document.getElementById("followers-only-note").hidden = true;
+  document.getElementById("open-friend").focus({ preventScroll: true });
 });
 
 // 安裝到主畫面：手機上還沒從主畫面打開時，在總覽提醒（和補 Email 的提醒一次只出現一個）
@@ -6164,7 +6163,8 @@ const notificationsModal = document.getElementById("notifications-modal");
 const notificationsList = document.getElementById("notifications-list");
 const notificationCount = document.getElementById("notification-count");
 const friendsList = document.getElementById("friends-list");
-const socialState = { incoming: [], following: [], followerCount: 0, followingCount: 0 };
+// loaded：追蹤名單載入過了；error：還沒載入過就失敗。requests：通知視窗裡的追蹤要求，剛確認的留到關掉視窗
+const socialState = { incoming: [], following: [], followerCount: 0, followingCount: 0, loaded: false, error: false, acceptedKey: "", requests: [], confirmed: new Set() };
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
@@ -6730,18 +6730,25 @@ function updateNotificationBadge() {
   // 有新通知時紅點跳一下
   if (total > previous) popElement(notificationCount, 1.35);
 }
+// 內容一樣就不重畫：每分鐘自動更新時，正在操作的按鈕和捲動位置才不會跑掉
+const lastHtml = new WeakMap();
+function updateHtml(element, html) {
+  if (lastHtml.get(element) === html) return;
+  element.innerHTML = html;
+  lastHtml.set(element, html);
+}
 function renderActivity() {
   if (notificationState.items.length) {
-    activityList.innerHTML = renderEach(notificationState.items, (item) => {
+    updateHtml(activityList, renderEach(notificationState.items, (item) => {
       const name = item.name || item.handle || "使用者";
       const color = avatarColors.includes(item.color) ? item.color : "avatar-indigo";
       const invite = item.type === "invite" ? `<span class="activity-invite${item.joined ? " joined" : ""}">${item.joined ? "已加入" : "查看"}</span>` : "";
       return `<button class="activity-item${item.read ? "" : " unread"}" type="button" data-notification-type="${escapeHtml(item.type)}" data-handle="${escapeHtml(item.handle || "")}" data-post-id="${escapeHtml(item.post_id || "")}" data-group-id="${escapeHtml(item.group_id || "")}"><span class="avatar ${color}">${avatarFace(item, name)}</span><span class="activity-text"><span><strong>${escapeHtml(name)}</strong> ${notificationText(item)}</span><small>${formatRelativeTime(item.created_at)}</small></span>${invite}</button>`;
-    }, "通知").join("");
+    }, "通知").join(""));
   } else if (notificationState.error) {
-    activityList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(notificationState.error))}</p>`;
+    updateHtml(activityList, `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(notificationState.error))}</p>`);
   } else {
-    activityList.innerHTML = socialState.incoming.length ? "" : '<p class="modal-help">目前沒有新通知。有人按讚、留言或加入你的習慣時會出現在這裡。</p>';
+    updateHtml(activityList, socialState.requests.length ? "" : '<p class="modal-help">目前沒有新通知。有人按讚、留言或加入你的習慣時會出現在這裡。</p>');
   }
 }
 async function loadNotifications() {
@@ -6782,8 +6789,14 @@ async function markNotificationsRead() {
   notificationState.unread = 0;
   updateNotificationBadge();
 }
-setInterval(() => { if (supabaseUser) loadNotifications(); }, 60000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden && supabaseUser) loadNotifications(); });
+// 每分鐘一起更新通知和追蹤要求：有人想追蹤你、有人核准了你，不用重新整理就看得到
+function pollNotifications() {
+  if (!supabaseUser) return;
+  loadNotifications();
+  loadSocialState();
+}
+setInterval(pollNotifications, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotifications(); });
 activityList.addEventListener("click", (event) => {
   const item = event.target.closest(".activity-item");
   if (!item) return;
@@ -6797,11 +6810,6 @@ activityList.addEventListener("click", (event) => {
 async function focusPostInFeed(postId, { openCommentsToo = false, createdAt = "" } = {}) {
   showView("community");
   if (!postId) return;
-  const allTab = document.querySelector('[data-feed-scope="all"]');
-  if (feedState.scope !== "all" && allTab) {
-    document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.classList.toggle("selected", tab === allTab));
-    feedState.scope = "all";
-  }
   await loadFeed();
   // 比較舊的貼文還沒載入：一頁一頁往下載，載過那則的時間（或最多 25 頁）就停
   const targetTime = Date.parse(createdAt);
@@ -6836,7 +6844,7 @@ function followButtonHtml(card, { compact = false } = {}) {
   if (!card || card.is_me || !card.handle) return "";
   const handle = escapeHtml(card.handle);
   const className = `follow-btn${compact ? " compact" : ""}`;
-  if (card.following === "accepted") return `<button class="${className} following" type="button" data-follow-action="unfollow" data-handle="${handle}" data-private="${card.is_private ? "1" : ""}">追蹤中</button>`;
+  if (card.following === "accepted") return `<button class="${className} following" type="button" data-follow-action="unfollow" data-handle="${handle}">追蹤中</button>`;
   if (card.following === "pending") return `<button class="${className} following" type="button" data-follow-action="cancel" data-handle="${handle}">已送出要求</button>`;
   return `<button class="${className}" type="button" data-follow-action="follow" data-handle="${handle}">${card.follows_me === "accepted" ? "追蹤回去" : "追蹤"}</button>`;
 }
@@ -6844,24 +6852,49 @@ function personRowHtml(card, { note = "", extra = "", compact = false } = {}) {
   const name = card.name || card.handle || "使用者";
   return `<div class="person-row"><button class="person-main" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${avatarFace(card, name)}</span><span class="person-text"><strong>${escapeHtml(name)}${card.is_me ? "（你）" : ""}</strong><small>@${escapeHtml(card.handle || "")}</small>${note ? `<small class="person-note">${escapeHtml(note)}</small>` : ""}</span></button>${followButtonHtml(card, { compact })}${extra}</div>`;
 }
+// 我追蹤了哪些人：loading 還沒載入、unknown 載入失敗、none 沒有、pending 只有等待核准的、following 至少有一個人核准了
+function followRelation() {
+  if (!socialState.loaded) return socialState.error ? "unknown" : "loading";
+  if (socialState.following.some((card) => (card.status || "accepted") === "accepted")) return "following";
+  return socialState.following.length ? "pending" : "none";
+}
+function followStatusOf(handle) {
+  const card = socialState.following.find((item) => cleanHandle(item.handle) === cleanHandle(handle));
+  return card ? card.status || "accepted" : "none";
+}
+function requestActionsHtml(request) {
+  if (socialState.confirmed.has(request.id)) return `<span class="user-badge">已確認</span>${followButtonHtml({ handle: request.handle, following: followStatusOf(request.handle), follows_me: "accepted" })}`;
+  return `<button class="primary-btn accept-request" type="button" data-request-id="${escapeHtml(request.id)}">確認</button><button class="secondary-btn decline-request" type="button" data-request-id="${escapeHtml(request.id)}">刪除</button>`;
+}
+const communityRequests = document.getElementById("community-requests");
 const renderSocialState = () => {
   updateNotificationBadge();
-  notificationsList.innerHTML = socialState.incoming.length
-    ? `<h3 class="group-section-title">追蹤要求</h3>${renderEach(socialState.incoming, (request) => `<div class="notification-item"><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(request.handle || "")}">${escapeHtml(request.name || request.handle || "使用者")}</button></strong><span>@${escapeHtml(request.handle || "")} 想要追蹤你</span></div><div class="notification-actions"><button class="primary-btn accept-request" type="button" data-request-id="${escapeHtml(request.id)}">確認</button><button class="secondary-btn decline-request" type="button" data-request-id="${escapeHtml(request.id)}">刪除</button></div></div>`, "追蹤要求").join("")}`
-    : "";
+  // 剛確認的留在原位，新的要求加在最上面
+  const waiting = new Set(socialState.incoming.map((request) => request.id));
+  const shown = new Set(socialState.requests.map((request) => request.id));
+  socialState.requests = [
+    ...socialState.incoming.filter((request) => !shown.has(request.id)),
+    ...socialState.requests.filter((request) => waiting.has(request.id) || socialState.confirmed.has(request.id))
+  ];
+  const requestCount = supabaseUser ? socialState.incoming.length : 0;
+  communityRequests.hidden = !requestCount;
+  document.getElementById("community-requests-text").textContent = requestCount ? `有 ${requestCount} 個人想追蹤你` : "";
+  updateHtml(notificationsList, socialState.requests.length
+    ? `<h3 class="group-section-title">追蹤要求</h3>${renderEach(socialState.requests, (request) => `<div class="notification-item" data-request="${escapeHtml(request.id)}"><div><strong><button class="user-name-link" type="button" data-user-handle="${escapeHtml(request.handle || "")}">${escapeHtml(request.name || request.handle || "使用者")}</button></strong><span>@${escapeHtml(request.handle || "")} 想要追蹤你</span></div><div class="notification-actions">${requestActionsHtml(request)}</div></div>`, "追蹤要求").join("")}`
+    : "");
   renderActivity();
   const myHandle = escapeHtml(appData.user?.handle || "");
   if (followSummary) {
-    followSummary.innerHTML = supabaseEnabled && supabaseUser
+    updateHtml(followSummary, supabaseEnabled && supabaseUser
       ? `<button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong><span>粉絲</span></button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong><span>追蹤中</span></button>`
-      : "";
+      : "");
   }
   renderCommunityStrip();
   const following = socialState.following;
-  friendsList.innerHTML = following.length
+  updateHtml(friendsList, following.length
     ? renderEach(following.slice(0, 8), (card) => personRowHtml({ ...card, following: card.status || "accepted" }, { compact: true }), "追蹤名單").join("")
       + (following.length > 8 ? `<button class="link-btn" type="button" data-follow-list="following" data-handle="${myHandle}">查看全部 ${following.length} 人</button>` : "")
-    : '<p class="modal-help">還沒有追蹤任何人。按「＋ 找人追蹤」開始吧！</p>';
+    : '<p class="modal-help">還沒有追蹤任何人。按「＋ 找人追蹤」開始吧！</p>');
 };
 // 手機版社群頁上方：粉絲／追蹤中數字，加上追蹤中的人的頭像（可以左右滑）
 const communityStrip = document.getElementById("community-strip");
@@ -6874,22 +6907,31 @@ function renderCommunityStrip() {
   const myHandle = escapeHtml(me.handle || "");
   const people = socialState.following.filter((card) => (card.status || "accepted") === "accepted");
   communityStrip.hidden = false;
-  communityStrip.innerHTML = `<div class="strip-counts"><button class="strip-me" type="button" data-user-handle="${myHandle}"><span class="avatar ${safeAvatarColor(me.color)}">${avatarFace(me, me.name || "我")}</span><span>我的個人頁</span></button><button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong> 粉絲</button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong> 追蹤中</button></div>${people.length
+  updateHtml(communityStrip, `<div class="strip-counts"><button class="strip-me" type="button" data-user-handle="${myHandle}"><span class="avatar ${safeAvatarColor(me.color)}">${avatarFace(me, me.name || "我")}</span><span>我的個人頁</span></button><button type="button" data-follow-list="followers" data-handle="${myHandle}"><strong>${socialState.followerCount}</strong> 粉絲</button><button type="button" data-follow-list="following" data-handle="${myHandle}"><strong>${socialState.followingCount}</strong> 追蹤中</button></div>${people.length
     ? `<div class="strip-people">${renderEach(people, (card) => `<button class="strip-person" type="button" data-user-handle="${escapeHtml(card.handle || "")}"><span class="avatar ${safeAvatarColor(card.color)}">${avatarFace(card, card.name || card.handle || "?")}</span><span>${escapeHtml(card.name || card.handle || "")}</span></button>`, "追蹤名單").join("")}</div>`
-    : ""}`;
+    : ""}`);
 }
 communityStrip.addEventListener("click", (event) => {
   const person = event.target.closest("[data-user-handle]");
   if (person) openUserProfile(person.dataset.userHandle);
 });
+let socialRequest = 0;
 const loadSocialState = async () => {
   if (!supabaseEnabled || !supabaseUser) return;
+  const request = ++socialRequest;
   const { data, error } = await supabaseClient.rpc("get_habitly_social_state");
+  // 比較慢才回來的舊結果不要蓋掉新的
+  if (request !== socialRequest) return;
   if (error) {
     console.warn("無法載入社群通知：", error.message);
-    notificationsList.innerHTML = `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(error.message))}</p>`;
+    // 已經載入過就留著舊的，下一分鐘會再試
+    if (socialState.loaded) return;
+    socialState.error = true;
+    updateHtml(notificationsList, `<p class="modal-help">通知暫時無法載入：${escapeHtml(friendlyError(error.message))}</p>`);
+    renderFeed();
     return;
   }
+  const before = followRelation();
   socialState.incoming = rows(data?.incoming);
   // 資料庫還沒更新成追蹤制時，退回用好友名單
   socialState.following = Array.isArray(data?.following)
@@ -6897,7 +6939,14 @@ const loadSocialState = async () => {
     : (Array.isArray(data?.friends) ? rows(data.friends).map((friend) => ({ ...friend, status: "accepted" })) : []);
   socialState.followingCount = Number(data?.following_count ?? socialState.following.filter((card) => card.status !== "pending").length) || 0;
   socialState.followerCount = Number(data?.follower_count) || 0;
+  // 看得到的人變了（對方核准、取消追蹤、被移除）：動態整串重新載入
+  const acceptedKey = socialState.following.filter((card) => (card.status || "accepted") === "accepted").map((card) => card.handle).sort().join("|");
+  if (socialState.loaded && acceptedKey !== socialState.acceptedKey) feedState.stale = true;
+  Object.assign(socialState, { loaded: true, error: false, acceptedKey });
   renderSocialState();
+  // 正在往下看的話先不動，免得貼文突然跳走；下一分鐘再看一次
+  if (feedState.stale && (currentViewId !== "community" || window.scrollY < 200)) loadFeed();
+  else if (before !== followRelation() || !feedState.posts.length) renderFeed();
 };
 async function respondFollowRequest(requestId, decision) {
   const { data, error } = await supabaseClient.rpc("respond_habitly_follow_request", { request_id: requestId, decision });
@@ -6906,6 +6955,13 @@ async function respondFollowRequest(requestId, decision) {
     await loadSocialState();
     return false;
   }
+  // 先更新畫面，不用等重新載入
+  if (decision === "accepted") {
+    socialState.confirmed.add(requestId);
+    socialState.followerCount += 1;
+  }
+  socialState.incoming = socialState.incoming.filter((request) => request.id !== requestId);
+  renderSocialState();
   showToast(decision === "accepted" ? "已確認，對方現在看得到你的動態了。" : "已刪除這個追蹤要求。", decision === "accepted" ? "success" : undefined);
   await loadSocialState();
   return true;
@@ -6947,7 +7003,7 @@ function renderPeople() {
   }
   peopleResults.innerHTML = items.length
     ? `<h3 class="group-section-title">推薦追蹤</h3>${renderEach(items, (card) => personRowHtml(card, { note: suggestionNote(card) }), "推薦").join("")}`
-    : '<p class="modal-help">輸入朋友的使用者 ID 或暱稱來找人。和你一起養成共同習慣的夥伴也會出現在這裡。</p><p class="modal-help">還沒有朋友在用？先到「推薦」看看大家在做什麼。</p>';
+    : '<p class="modal-help">輸入朋友的使用者 ID 或暱稱來找人。和你一起養成共同習慣的夥伴也會出現在這裡。</p><p class="modal-help">還沒有朋友在用？把你的個人頁傳給他。</p><button class="secondary-btn full" type="button" data-social-action="share-profile">分享我的個人頁</button>';
 }
 let peopleSearchTimer = 0;
 friendIdInput.addEventListener("input", () => {
@@ -6977,14 +7033,22 @@ peopleResults.addEventListener("click", (event) => {
   friendModal.classList.remove("open");
   openUserProfile(row.dataset.userHandle);
 });
-document.getElementById("open-notifications").addEventListener("click", async () => {
+async function openNotifications() {
+  // 上次確認過的，關掉視窗後就不用再列
+  if (!notificationsModal.classList.contains("open")) {
+    socialState.confirmed.clear();
+    socialState.requests = [];
+    if (socialState.loaded) renderSocialState();
+  }
   notificationsModal.classList.add("open");
   const firstLoad = !notificationState.loaded;
-  if (firstLoad) activityList.innerHTML = skeletonRows(3);
+  if (firstLoad) updateHtml(activityList, skeletonRows(3));
   await Promise.all([loadSocialState(), loadNotifications()]);
   if (firstLoad) slideIn(activityList, { dy: 4, duration: 240 });
   await markNotificationsRead();
-});
+}
+document.getElementById("open-notifications").addEventListener("click", openNotifications);
+communityRequests.addEventListener("click", openNotifications);
 document.getElementById("close-notifications").addEventListener("click", () => notificationsModal.classList.remove("open"));
 notificationsList.addEventListener("click", async (event) => {
   const who = event.target.closest("[data-user-handle]");
@@ -6995,9 +7059,15 @@ notificationsList.addEventListener("click", async (event) => {
   }
   const button = event.target.closest("[data-request-id]");
   if (!button || !supabaseEnabled || !supabaseUser) return;
+  const hadFocus = document.activeElement === button;
   setBusy(button, true);
   await respondFollowRequest(button.dataset.requestId, button.classList.contains("accept-request") ? "accepted" : "declined");
   setBusy(button, false);
+  // 按過的按鈕換掉了：鍵盤的位置放到同一列的追蹤按鈕，或下一個要求
+  if (!hadFocus || !focusLost() || !notificationsModal.classList.contains("open")) return;
+  const row = notificationsList.querySelector(`[data-request="${CSS.escape(button.dataset.requestId)}"]`);
+  const next = row?.querySelector(".notification-actions button") || notificationsList.querySelector(".accept-request") || document.getElementById("close-notifications");
+  next.focus({ preventScroll: true });
 });
 
 // 粉絲／追蹤中名單
@@ -7028,7 +7098,7 @@ async function loadFollowList() {
   const { data, error } = await supabaseClient.rpc("get_habitly_follow_list", { target_handle: handle, kind });
   if (seq !== followState.seq) return;
   followState.items = rows(data);
-  followState.error = error ? `名單暫時無法載入：${friendlyError(error.message)}` : data ? "" : "這是私人帳號，追蹤並經對方核准後才看得到名單。";
+  followState.error = error ? `名單暫時無法載入：${friendlyError(error.message)}` : data ? "" : "追蹤並經對方核准後，才看得到名單。";
   renderFollowList();
 }
 function renderFollowList() {
@@ -7074,8 +7144,9 @@ document.addEventListener("click", async (event) => {
   const handle = cleanHandle(button.dataset.handle);
   const action = button.dataset.followAction;
   if (!handle) return;
-  if (action === "unfollow" && button.dataset.private && !window.confirm(`確定要取消追蹤 @${handle} 嗎？\n這是私人帳號，之後要重新送出要求、經對方核准，才看得到他的動態。`)) return;
+  if (action === "unfollow" && !window.confirm(`確定要取消追蹤 @${handle} 嗎？\n之後要重新送出要求、經對方核准，才看得到他的動態。`)) return;
   if (action === "remove" && !window.confirm(`要把 @${handle} 從你的粉絲移除嗎？\n對方不會收到通知。`)) return;
+  const area = document.activeElement === button ? button.closest(".modal-backdrop, #community, main") : null;
   setBusy(button, true);
   let result;
   if (action === "follow") result = await supabaseClient.rpc("follow_habitly_user", { target_handle: handle });
@@ -7086,10 +7157,28 @@ document.addEventListener("click", async (event) => {
     showToast(`${action === "follow" ? "追蹤失敗" : "操作失敗"}：${friendlyError(result.error.message)}`, "error");
     return;
   }
-  const status = action === "follow" ? (result.data?.status || "accepted") : "none";
+  const status = action === "follow" ? (result.data?.status || "pending") : "none";
   if (action === "follow") showToast(status === "pending" ? "已送出追蹤要求，對方核准後就看得到他的動態。" : `已追蹤 @${handle}`, "success");
   else if (action === "remove") showToast(`已把 @${handle} 從粉絲移除。`);
   applyFollowChange(handle, action, status);
+  // 按鈕重畫過：鍵盤的位置放回同一個人的按鈕
+  if (area && focusLost()) {
+    const buttons = [...area.querySelectorAll("[data-follow-action]")].filter((item) => item.getClientRects().length);
+    (buttons.find((item) => cleanHandle(item.dataset.handle) === handle) || [...area.querySelectorAll("[data-social-action], .close-modal")].find((item) => item.getClientRects().length))?.focus({ preventScroll: true });
+  }
+});
+// 找人追蹤、分享我的個人頁、分享進度：動態的空白畫面和找人視窗都會用到
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-social-action]");
+  if (!button) return;
+  const action = button.dataset.socialAction;
+  if (action === "find") openPeopleModal();
+  else if (action === "post") openPostModal();
+  else if (action === "share-profile") {
+    setBusy(button, true);
+    await shareProfileLink();
+    setBusy(button, false);
+  }
 });
 function applyFollowChange(handle, action, status) {
   const same = (card) => cleanHandle(card.handle) === handle;
@@ -7097,13 +7186,25 @@ function applyFollowChange(handle, action, status) {
     followState.items = followState.items.filter((card) => !same(card));
     peopleState.items.filter(same).forEach((card) => { card.follows_me = "none"; });
   } else {
-    [...peopleState.items, ...followState.items].filter(same).forEach((card) => { card.following = status; });
+    const known = [...peopleState.items, ...followState.items];
+    known.filter(same).forEach((card) => { card.following = status; });
+    // 追蹤名單先改好，不用等重新載入
+    const listed = socialState.following.find(same);
+    if (status === "none") socialState.following = socialState.following.filter((card) => !same(card));
+    else if (listed) listed.status = status;
+    else {
+      const card = [...known, ...socialState.requests, userModalState.data].find((item) => item && same(item)) || { handle };
+      socialState.following = [{ handle: card.handle, name: card.name, color: card.color, avatar: card.avatar, status }, ...socialState.following];
+    }
+    // 取消追蹤後看不到他的貼文了，馬上拿掉
+    if (action === "unfollow") feedState.posts = feedState.posts.filter((post) => !same(post));
+    renderSocialState();
+    renderFeed();
   }
   if (friendModal.classList.contains("open")) renderPeople();
   if (followModal.classList.contains("open")) renderFollowList();
   if (userModal.classList.contains("open")) loadUserProfile();
   loadSocialState();
-  if (feedState.scope === "following") loadFeed();
 }
 renderSocialState();
 if (supabaseUser) loadSocialState();
@@ -7343,10 +7444,10 @@ async function openInvite(groupId, from) {
   openJoinInvite(data, from);
   return true;
 }
-// 共同習慣的完成日期誰看得到：私人帳號是核准的粉絲，一般帳號是登入的人
+// 共同習慣的完成日期誰看得到：夥伴和你核准的粉絲
 function sharedHabitAudience({ past = false } = {}) {
   const days = past ? "看得到你哪幾天有完成，包括以前的，" : "看得到你哪幾天有完成，";
-  return `${settings.private ? "夥伴和你核准的粉絲" : "夥伴和其他登入 Habitly 的人"}，${days}看不到你的筆記和照片。`;
+  return `夥伴（包括之後加入的人）和你核准的粉絲，${days}看不到你的筆記和照片。`;
 }
 // 加入這個共同習慣時會接上的習慣：還不是共同習慣，而且以前就在這個共同習慣裡，或是同名
 function habitToLink(name, groupId) {
@@ -7428,22 +7529,10 @@ function focusInviteModal() {
 function ownHabitSummaryHtml(habit) {
   return `<div class="group-summary"><span class="habit-icon ${habitColor(habit)}">${habitGlyph(habit)}</span><div><strong>${escapeHtml(habit.name)}</strong><span>${escapeHtml(habitScheduleText(habit) || "共同習慣")}</span></div></div>`;
 }
-function inviteConfirmText() {
-  return settings.private
-    ? "邀請朋友前，這個習慣要先變成共同習慣。夥伴和你核准的粉絲，都會看到這個習慣和你的完成日期，包括以前的。"
-    : "邀請朋友前，這個習慣要先變成共同習慣。夥伴和其他登入 Habitly 的人，都會看到這個習慣和你的完成日期，包括以前的。";
-}
 function showInviteConfirm(habit) {
-  inviteBody.innerHTML = `${ownHabitSummaryHtml(habit)}<p class="modal-help" id="invite-confirm-text">${inviteConfirmText()}</p><p class="modal-help">拿到邀請連結的人不用登入，就看得到習慣內容、參加人數，以及你的暱稱、使用者 ID 和大頭貼。心得和照片不會因此公開。</p><p class="auth-error" id="invite-confirm-error" role="alert"></p><div class="invite-actions"><button class="primary-btn" id="invite-confirm" type="button" data-invite-action="create">變成共同習慣</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
+  inviteBody.innerHTML = `${ownHabitSummaryHtml(habit)}<p class="modal-help" id="invite-confirm-text">邀請朋友前，這個習慣要先變成共同習慣。夥伴（包括之後加入的人）和你核准的粉絲，都會看到這個習慣和你的完成日期，包括以前的。</p><p class="modal-help">拿到邀請連結的人不用登入，就看得到習慣內容、參加人數，以及你的暱稱、使用者 ID 和大頭貼。心得和照片不會因此公開。</p><p class="auth-error" id="invite-confirm-error" role="alert"></p><div class="invite-actions"><button class="primary-btn" id="invite-confirm" type="button" data-invite-action="create">變成共同習慣</button><button class="secondary-btn" type="button" data-invite-action="close">先不要</button></div>`;
   // 上次按了確認、還沒建立好就關掉視窗：接著等同一次的結果，不會再建立一個
   if (groupCreations.has(habit.id)) createInviteGroup(habit);
-}
-// 開著確認畫面時，別的裝置改了私人帳號：說明跟著換
-function refreshInviteConfirm() {
-  const text = document.getElementById("invite-confirm-text");
-  if (text) text.textContent = inviteConfirmText();
-  // 正在加入時不動，按下去之前看到的說明才是準的
-  if (!inviteBody.querySelector('[data-invite-action="join"].is-busy')) refreshJoinInvite();
 }
 async function createInviteGroup(habit) {
   const button = document.getElementById("invite-confirm");
@@ -7714,7 +7803,6 @@ function renderUserProfile() {
   const card = {
     handle: data.handle,
     is_me: isMe,
-    is_private: data.is_private,
     following: data.following || (data.relation === "friend" ? "accepted" : data.relation === "outgoing" ? "pending" : "none"),
     follows_me: data.follows_me || (data.relation === "incoming" ? "pending" : "none")
   };
@@ -7723,11 +7811,9 @@ function renderUserProfile() {
   const countItem = (kind, value, label) => data.can_view
     ? `<button class="user-count" type="button" data-follow-list="${kind}" data-handle="${handle}"><strong>${count(value)}</strong><span>${label}</span></button>`
     : `<span class="user-count"><strong>${count(value)}</strong><span>${label}</span></span>`;
-  const counts = `<div class="user-counts"><span class="user-count"><strong>${count(data.post_count)}</strong><span>貼文</span></span>${countItem("followers", data.follower_count ?? data.friend_count, "粉絲")}${countItem("following", data.following_count, "追蹤中")}</div>`;
-  const badges = [
-    data.is_private ? "🔒 私人帳號" : "",
-    !isMe && card.follows_me === "accepted" ? "追蹤了你" : ""
-  ].filter(Boolean).map((text) => `<span class="user-badge">${text}</span>`).join("");
+  // 看不到對方的貼文時不顯示貼文數：寫「0 貼文」會讓人以為他沒發過
+  const counts = `<div class="user-counts">${data.can_view ? `<span class="user-count"><strong>${count(data.post_count)}</strong><span>貼文</span></span>` : ""}${countItem("followers", data.follower_count ?? data.friend_count, "粉絲")}${countItem("following", data.following_count, "追蹤中")}</div>`;
+  const badges = !isMe && card.follows_me === "accepted" ? '<span class="user-badge">追蹤了你</span>' : "";
   const actions = isMe
     ? '<div class="user-actions"><button class="secondary-btn" type="button" data-user-action="edit">編輯個人檔案</button><button class="secondary-btn" type="button" data-user-action="share-profile">分享我的個人頁</button></div>'
     : data.blocked
@@ -7742,7 +7828,7 @@ function renderUserProfile() {
     return;
   }
   if (!data.can_view) {
-    userBody.innerHTML = `${head}<div class="user-locked">🔒 這是私人帳號，追蹤並經對方核准後，才看得到貼文和習慣。</div>`;
+    userBody.innerHTML = `${head}<div class="user-locked">${card.following === "pending" ? "已送出要求。對方核准後，就看得到貼文和習慣。" : "追蹤並經對方核准後，才看得到貼文和習慣。"}</div>`;
     return;
   }
   const groups = renderEach(rows(data.groups), (group) => {
@@ -7762,7 +7848,7 @@ function renderUserProfile() {
   }, "共同習慣").join("");
   const posts = renderEach(data.posts, profilePostHtml, "貼文").join("");
   const emptyGroups = isMe ? "你還沒有共同習慣。在習慣詳情按「邀請朋友」就能建立。" : "還沒有共同習慣。";
-  const emptyPosts = isMe ? "你還沒有發過貼文。完成習慣時勾選「分享到社群」，或按「✦ 分享進度」。" : "還沒有分享過動態。";
+  const emptyPosts = isMe ? "你還沒有發過貼文。完成習慣時勾選「分享給粉絲」，或按「✦ 分享進度」。" : "還沒有分享過動態。";
   // 共同習慣放前面：貼文可以一直往下載，放後面才不會把共同習慣擠到看不到
   userBody.innerHTML = `${head}<h3 class="group-section-title">${isMe ? "我的共同習慣" : "一起養成中"}</h3><div class="group-members">${groups || `<p class="modal-help">${emptyGroups}</p>`}</div><h3 class="group-section-title">${isMe ? "我的貼文" : "動態"}</h3><div class="group-posts" id="user-posts">${posts || `<p class="modal-help">${emptyPosts}</p>`}</div>${userPostsFooterHtml(data)}`;
   observeUserPostsMore();
@@ -8155,7 +8241,8 @@ const feedList = document.getElementById("feed-list");
 // done：已經載到最舊的那則；重新整理時已載入的貼文一起更新（最多 60 則），更舊的沿用
 const FEED_PAGE = 20;
 const FEED_REFRESH_MAX = 60;
-const feedState = { scope: "all", posts: [], loading: false, loadingMore: false, done: false, error: "", lastHtml: null, lastKind: "" };
+// stale：看得到的人變了，下次載入時整串換新，不沿用舊的貼文
+const feedState = { stale: false, posts: [], loading: false, loadingMore: false, done: false, error: "", lastHtml: null, lastKind: "" };
 const feedMoreButton = document.getElementById("feed-more");
 const feedEnd = document.getElementById("feed-end");
 let feedRequest = 0;
@@ -8169,9 +8256,22 @@ function formatRelativeTime(value) {
   const date = new Date(value);
   return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
 }
-function feedEmptyState(title, detail) {
-  return `<div class="empty-state"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span></div>`;
+function feedEmptyState(title, detail, extra = "") {
+  return `<div class="empty-state"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(detail)}</span>${extra}</div>`;
 }
+// 還沒有任何貼文：依照追蹤了誰，說明接下來可以做什麼
+function feedStartHtml(relation) {
+  const button = (action, label, primary) => `<button class="${primary ? "primary-btn" : "secondary-btn"}" type="button" data-social-action="${action}">${label}</button>`;
+  const actions = (...buttons) => `<div class="empty-actions">${buttons.join("")}</div>`;
+  if (relation === "none") return feedEmptyState("這裡等你的朋友來", "追蹤朋友，對方核准後，就看得到他的動態。", actions(button("find", "找人追蹤", true), button("share-profile", "分享我的個人頁")));
+  if (relation === "pending") {
+    const people = renderEach(socialState.following.slice(0, 3), (card) => personRowHtml({ ...card, following: "pending" }), "追蹤名單").join("");
+    return feedEmptyState("等對方核准", "核准後，他的動態就會出現在這裡。", `<div class="empty-people">${people}</div>${actions(button("find", "找人追蹤", true))}`);
+  }
+  if (relation === "following") return feedEmptyState("朋友還沒發動態", "你先來？追蹤你的人就看得到。", actions(button("post", "分享進度", true)));
+  return feedEmptyState("還沒有動態", "下拉或重新整理再看看。");
+}
+const feedAlone = document.getElementById("feed-alone");
 // 載入中的骨架：先排出貼文的形狀，資料到了直接換上
 function feedSkeleton() {
   return '<div class="post skeleton-post" aria-hidden="true"><div class="post-head"><span class="sk sk-avatar"></span><div><span class="sk sk-line" style="width:34%"></span><span class="sk sk-line" style="width:22%"></span></div></div><div class="sk-body"><span class="sk sk-line" style="width:92%"></span><span class="sk sk-line" style="width:68%"></span></div></div>'.repeat(3);
@@ -8227,6 +8327,9 @@ function setFeedHtml(html, kind) {
 }
 function renderFeed() {
   renderOverviewFeed();
+  const relation = followRelation();
+  // 沒追蹤任何人，動態裡只有自己的貼文
+  feedAlone.hidden = !(supabaseEnabled && supabaseUser && relation === "none" && !feedState.error && feedState.posts.length && feedState.posts.every((post) => post.is_mine));
   if (!supabaseEnabled || !supabaseUser) {
     setFeedHtml(feedEmptyState("登入雲端帳號後即可查看社群動態", "離線模式不會連線到社群。"), "empty");
     return;
@@ -8235,14 +8338,13 @@ function renderFeed() {
     setFeedHtml(feedEmptyState("社群動態暫時無法載入", feedState.error), "error");
     return;
   }
-  if (feedState.loading && feedState.posts.length === 0) {
+  // 追蹤名單也載入完，才知道要顯示哪一種空白畫面
+  if (feedState.posts.length === 0 && (feedState.loading || relation === "loading")) {
     setFeedHtml(feedSkeleton(), "loading");
     return;
   }
   if (feedState.posts.length === 0) {
-    setFeedHtml(feedState.scope === "following"
-      ? feedEmptyState("你追蹤的人還沒有分享任何動態", "按「＋ 找人追蹤」找朋友，或先分享你自己的進度吧。")
-      : feedEmptyState("目前還沒有社群動態", "完成第一個習慣後，分享你的進步吧。"), "empty");
+    setFeedHtml(feedStartHtml(relation), "empty");
     return;
   }
   const html = renderEach(feedState.posts, renderPostHtml, "貼文").join("");
@@ -8832,15 +8934,21 @@ function openComments(postId, focusInput = false) {
     if (input) input.focus();
   });
 }
+const OVERVIEW_FEED_EMPTY = {
+  none: "追蹤朋友，這裡會出現他們的動態。",
+  pending: "等對方核准後，動態會出現在這裡。",
+  following: "朋友還沒發動態。"
+};
 // 總覽頁只放最新 3 則，點了直接到社群頁
 function renderOverviewFeed() {
   const container = document.getElementById("overview-feed");
   if (!container) return;
   if (!supabaseEnabled || !supabaseUser) {
-    container.innerHTML = '<div class="empty-state compact"><span>登入雲端帳號後，就能看到大家的習慣動態。</span></div>';
+    container.innerHTML = '<div class="empty-state compact"><span>登入雲端帳號後，就能看到朋友的習慣動態。</span></div>';
     return;
   }
-  if (feedState.loading && !feedState.posts.length) {
+  const relation = followRelation();
+  if (!feedState.posts.length && !feedState.error && (feedState.loading || relation === "loading")) {
     container.innerHTML = skeletonRows(3);
     return;
   }
@@ -8852,7 +8960,7 @@ function renderOverviewFeed() {
   }, "貼文").filter(Boolean).slice(0, 3);
   container.innerHTML = previews.length
     ? previews.join("")
-    : '<div class="empty-state compact"><span>還沒有人分享動態，完成習慣時勾選「分享到社群」吧。</span></div>';
+    : `<div class="empty-state compact"><span>${feedState.error ? "社群動態暫時無法載入" : OVERVIEW_FEED_EMPTY[relation] || "還沒有動態"}</span></div>`;
 }
 // 打卡完成時分享：貼文附上習慣資訊，別人看到可以一鍵加入
 // 名稱加了對方暱稱的習慣（privateHabitName），對外一律用共同習慣的原名；自己改過名稱後就用改的
@@ -9076,15 +9184,15 @@ async function loadFeed() {
     updateFeedMore();
     return;
   }
-  const scope = feedState.scope;
   const request = ++feedRequest;
-  const wasDone = feedState.done && feedState.posts.length > 0;
+  const { stale } = feedState;
+  const wasDone = !stale && feedState.done && feedState.posts.length > 0;
   feedState.loading = true;
   feedState.error = "";
   renderFeed();
   const count = Math.min(FEED_REFRESH_MAX, Math.max(FEED_PAGE, feedState.posts.length));
-  const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { scope, max_count: count });
-  if (request !== feedRequest || scope !== feedState.scope) return;
+  const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { max_count: count });
+  if (request !== feedRequest) return;
   feedState.loading = false;
   feedState.loadingMore = false;
   if (error) {
@@ -9097,9 +9205,10 @@ async function loadFeed() {
     const freshIds = new Set(fresh.map((post) => post.id));
     // 已經往下載過的更舊貼文接在後面，畫面不會因為重新整理又縮回前 20 則
     const received = Array.isArray(data) ? data.length : 0;
-    const older = received < count || !oldest ? [] : feedState.posts.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest));
+    const older = stale || received < count || !oldest ? [] : feedState.posts.filter((post) => !freshIds.has(post.id) && postIsOlder(post, oldest));
     feedState.posts = fresh.concat(older);
     feedState.done = received < count || wasDone;
+    if (stale) feedState.stale = false;
   }
   renderFeed();
   updateFeedMore();
@@ -9186,15 +9295,14 @@ function loadMoreFeed() {
   return feedMorePromise;
 }
 async function fetchMoreFeed() {
-  const scope = feedState.scope;
   const request = feedRequest;
   const last = feedState.posts[feedState.posts.length - 1];
   feedState.loadingMore = true;
   setBusy(feedMoreButton, true);
-  const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { scope, max_count: FEED_PAGE, before_at: last.created_at, before_id: last.id });
+  const { data, error } = await supabaseClient.rpc("get_habitly_feed_page", { max_count: FEED_PAGE, before_at: last.created_at, before_id: last.id });
   setBusy(feedMoreButton, false);
   feedState.loadingMore = false;
-  if (request !== feedRequest || scope !== feedState.scope) return;
+  if (request !== feedRequest) return;
   if (error) {
     showToast(`更多動態載入失敗：${friendlyError(error.message)}`, "error");
     return;
@@ -9218,14 +9326,6 @@ if ("IntersectionObserver" in window) {
     if (entries.some((entry) => entry.isIntersecting) && !feedMoreButton.hidden) loadMoreFeed();
   }, { rootMargin: "0px 0px 600px 0px" }).observe(feedMoreButton);
 }
-document.querySelectorAll("[data-feed-scope]").forEach((tab) => tab.addEventListener("click", () => {
-  document.querySelectorAll("[data-feed-scope]").forEach((item) => item.classList.toggle("selected", item === tab));
-  feedState.scope = tab.dataset.feedScope;
-  feedState.posts = [];
-  feedState.done = false;
-  updateFeedMore();
-  loadFeed();
-}));
 feedList.addEventListener("input", (event) => {
   if (event.target.matches(".comment-input")) commentState.drafts.set(event.target.dataset.postId, event.target.value);
   if (event.target.matches(".edit-input")) editState.draft = event.target.value;
@@ -9605,7 +9705,8 @@ const feedbackBody = document.getElementById("feedback-body");
 const feedbackReply = document.getElementById("feedback-reply");
 // attempt：上次送的編號、內容和勾選。內容一樣就沿用編號，第一次其實已經存好時才不會變成兩則
 // stored：草稿有沒有寫進這台裝置；空間滿了就只留在這個分頁
-const feedbackState = { userId: "", canReply: false, attempt: null, stored: true, sending: false, error: "" };
+// replyChosen：打開 App 之後自己按過「可以回覆我」。重新整理會變回不勾，那不算改過勾選
+const feedbackState = { userId: "", canReply: false, replyChosen: false, attempt: null, stored: true, sending: false, error: "" };
 // 資料庫只收標準格式的編號；舊瀏覽器沒有 randomUUID 時自己組
 function newFeedbackId() {
   if (window.crypto.randomUUID) return window.crypto.randomUUID();
@@ -9634,6 +9735,19 @@ Object.keys(localStorage).filter((key) => key.startsWith(FEEDBACK_DRAFT_PREFIX))
   const userId = key.slice(FEEDBACK_DRAFT_PREFIX.length);
   if (!readFeedbackDraft(userId)) removeFeedbackDraft(userId);
 });
+// 字數和資料庫的算法一樣：一個表情符號算 1 個字（用好幾個符號拼起來的，例如全家福，每個符號各算 1 個）
+function feedbackLength() {
+  return [...feedbackBody.value].length;
+}
+// 超過上限時，拿掉剛打進去或貼上的最後幾個字，不會把表情符號切成一半
+function limitFeedbackLength() {
+  const over = feedbackLength() - FEEDBACK_MAX_LENGTH;
+  if (over <= 0) return;
+  const caret = feedbackBody.selectionEnd;
+  const before = [...feedbackBody.value.slice(0, caret)].slice(0, -over).join("");
+  feedbackBody.value = before + feedbackBody.value.slice(caret);
+  feedbackBody.setSelectionRange(before.length, before.length);
+}
 function renderFeedback() {
   const { sending, canReply, error } = feedbackState;
   const user = accountSecurity.user || supabaseUser;
@@ -9643,7 +9757,7 @@ function renderFeedback() {
   feedbackReply.disabled = sending || !hasEmail;
   feedbackReply.checked = hasEmail && canReply;
   document.getElementById("feedback-reply-hint").textContent = !hasEmail ? "想收到回覆，先到設定補上 Email" : canReply ? `會附上你的 Email：${user.email}` : "";
-  const left = FEEDBACK_MAX_LENGTH - feedbackBody.value.length;
+  const left = FEEDBACK_MAX_LENGTH - feedbackLength();
   document.getElementById("feedback-count").textContent = left <= 100 ? `還可以寫 ${Math.max(0, left)} 字` : "";
   document.getElementById("feedback-error").textContent = error;
   const button = document.getElementById("submit-feedback");
@@ -9654,7 +9768,7 @@ function renderFeedback() {
 function openFeedback() {
   const userId = supabaseUser?.id || "";
   if (!feedbackState.sending) {
-    if (feedbackState.userId !== userId) Object.assign(feedbackState, { userId, canReply: false, attempt: null, stored: true });
+    if (feedbackState.userId !== userId) Object.assign(feedbackState, { userId, canReply: false, replyChosen: false, attempt: null, stored: true });
     if (feedbackState.stored) {
       const draft = readFeedbackDraft(userId);
       feedbackBody.value = draft?.body || "";
@@ -9667,9 +9781,11 @@ function openFeedback() {
   if (canAutoFocus()) feedbackBody.focus({ preventScroll: true });
 }
 function closeFeedback() {
-  const focusInside = feedbackModal.contains(document.activeElement);
+  // 送出時按鈕不能按，鍵盤的位置會跑掉（變成 body）：關掉後一樣放回「寫給我們」
+  const active = document.activeElement;
+  const restoreFocus = !active || active === document.body || feedbackModal.contains(active);
   feedbackModal.classList.remove("open");
-  if (focusInside) document.getElementById("open-feedback").focus({ preventScroll: true });
+  if (restoreFocus) document.getElementById("open-feedback").focus({ preventScroll: true });
 }
 // 自動附上的資訊：只有這幾項，不附完整的瀏覽器識別文字
 function feedbackContext() {
@@ -9714,7 +9830,8 @@ async function sendFeedback() {
   const canReply = feedbackReply.checked;
   const last = feedbackState.attempt;
   // 改過內容或勾選就是新的一則：沿用舊編號的話，伺服器會以為已經收過，改的部分就不見了
-  if (last?.body !== body || last.canReply !== canReply) feedbackState.attempt = { id: newFeedbackId(), body, canReply };
+  const changed = last?.body !== body || (last.canReply !== canReply && feedbackState.replyChosen);
+  feedbackState.attempt = { id: changed ? newFeedbackId() : last.id, body, canReply };
   // 送出前先記下編號：沒等到回應就重新整理，再送也是同一則
   saveFeedbackDraft();
   Object.assign(feedbackState, { sending: true, error: "" });
@@ -9738,7 +9855,7 @@ async function sendFeedback() {
   const open = feedbackModal.classList.contains("open");
   if (sent) {
     feedbackBody.value = "";
-    Object.assign(feedbackState, { canReply: false, attempt: null, stored: true });
+    Object.assign(feedbackState, { canReply: false, replyChosen: false, attempt: null, stored: true });
     renderFeedback();
     if (open) closeFeedback();
     showToast("收到了，謝謝你！", "success");
@@ -9753,13 +9870,18 @@ async function sendFeedback() {
 document.getElementById("open-feedback").addEventListener("click", openFeedback);
 document.getElementById("close-feedback").addEventListener("click", closeFeedback);
 document.getElementById("submit-feedback").addEventListener("click", sendFeedback);
-feedbackBody.addEventListener("input", () => {
+function feedbackTyped(event) {
+  // 用注音、拼音選字的途中先不刪字，選好再算
+  if (!event.isComposing) limitFeedbackLength();
   feedbackState.error = "";
   saveFeedbackDraft();
   renderFeedback();
-});
+}
+feedbackBody.addEventListener("input", feedbackTyped);
+feedbackBody.addEventListener("compositionend", feedbackTyped);
 feedbackReply.addEventListener("change", () => {
   feedbackState.canReply = feedbackReply.checked;
+  feedbackState.replyChosen = true;
   renderFeedback();
 });
 
