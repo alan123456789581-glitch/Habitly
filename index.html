@@ -14,10 +14,10 @@
     <script defer src="supabase-config.js"></script>
     <!-- 固定版本＋完整性檢查（SRI）：CDN 上的檔案被改過就不會執行。升級版本時要一起更新 integrity 和上面的 CSP -->
     <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script defer fetchpriority="low" src="app.js?v=2026122901"></script>
+    <script defer fetchpriority="low" src="app.js?v=2026122902"></script>
     <!-- 樣式要在 i18n.js 前面，兩個才會一起下載 -->
-    <link rel="stylesheet" href="styles.css?v=2026122901" />
-    <script src="i18n.js?v=2026122901"></script>
+    <link rel="stylesheet" href="styles.css?v=2026122902" />
+    <script src="i18n.js?v=2026122902"></script>
     <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png" />
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
@@ -55,12 +55,25 @@
         <h1 id="auth-title">Habitly</h1>
         <p class="auth-subtitle" id="auth-subtitle">正在確認登入狀態…</p>
         <div class="invite-banner hidden" id="invite-banner" role="status"></div>
+        <div class="auth-panel hidden" data-auth-panel="going"><div class="auth-loading"><span class="spinner" aria-hidden="true"></span></div><p class="going" role="status">正在前往 Google…</p></div>
         <div class="auth-panel" data-auth-panel="loading"><div class="auth-loading"><span class="spinner" aria-hidden="true"></span></div></div>
         <div class="oauth-block cloud-only hidden" id="oauth-block">
           <div class="oauth-group">
             <button class="oauth-btn" type="button" data-oauth-provider="google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2A11.9 11.9 0 0 1 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3a12 12 0 0 1-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg><span>使用 Google 繼續</span></button>
             <button class="oauth-btn" type="button" data-oauth-provider="facebook"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#1877F2" d="M24 12.07C24 5.4 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.5h-2.8V24C19.62 23.1 24 18.1 24 12.07"/></svg><span>使用 Facebook 繼續</span></button>
           </div>
+          <p class="oauth-hint hidden" id="oauth-hint">會換到瀏覽器</p>
+          <section class="browser-steps hidden" id="browser-steps" tabindex="-1" aria-labelledby="browser-steps-title">
+            <h2 id="browser-steps-title">再兩步就能用 Google 登入</h2>
+            <ol>
+              <li><svg class="step-art" viewBox="0 0 112 84" aria-hidden="true"><path class="a-face" d="M10 84V22a12 12 0 0 1 12-12h68a12 12 0 0 1 12 12v62Z"/><path class="a-line" d="M10 84V22a12 12 0 0 1 12-12h68a12 12 0 0 1 12 12v62"/><path class="a-line" d="M10 40h92"/><path class="a-ink" d="m20.500 21.500 7 7m0-7-7 7"/><rect class="a-bar" x="36" y="21.500" width="32" height="7" rx="3.500"/><rect class="a-bar" x="22" y="52" width="68" height="7" rx="3.500"/><rect class="a-bar" x="22" y="66" width="44" height="7" rx="3.500"/><circle class="a-hit" cx="88" cy="25" r="13.500"/><g class="a-on"><circle cx="81.800" cy="25" r="2.100"/><circle cx="88" cy="25" r="2.100"/><circle cx="94.200" cy="25" r="2.100"/></g></svg><span><b>1</b><span id="browser-step-menu">點畫面角落的「⋯」</span></span></li>
+              <li><svg class="step-art" viewBox="0 0 112 84" aria-hidden="true"><path class="a-face" d="M10 0v62a12 12 0 0 0 12 12h68a12 12 0 0 0 12-12V0Z"/><path class="a-line" d="M10 0v62a12 12 0 0 0 12 12h68a12 12 0 0 0 12-12V0"/><g class="a-bar"><rect x="21" y="5" width="11" height="11" rx="3.500"/><rect x="40" y="7" width="38" height="7" rx="3.500"/><rect x="21" y="56" width="11" height="11" rx="3.500"/><rect x="40" y="58" width="30" height="7" rx="3.500"/></g><rect class="a-hit" x="4" y="22" width="104" height="28" rx="9"/><path class="a-out" d="M25.500 30.500h-3a2.500 2.500 0 0 0-2.500 2.500v7a2.500 2.500 0 0 0 2.500 2.500h7a2.500 2.500 0 0 0 2.500-2.500v-3M28 29h5.500v5.500M33 29.500l-7 7"/><rect class="a-on" x="40" y="32.500" width="54" height="7" rx="3.500"/></svg><span><b>2</b><span>選「用瀏覽器開啟」</span></span></li>
+              <li class="auto"><svg class="step-art" viewBox="0 0 112 84" aria-hidden="true"><rect class="a-face" x="10" y="8" width="92" height="68" rx="10"/><rect class="a-line" x="10" y="8" width="92" height="68" rx="10"/><path class="a-line" d="M10 26h92"/><g class="a-bar"><circle cx="19" cy="17" r="2.500"/><circle cx="27" cy="17" r="2.500"/><rect x="36" y="13.500" width="54" height="7" rx="3.500"/></g><circle class="a-track" cx="56" cy="51" r="17"/><path class="a-spin" d="M56 34a17 17 0 0 1 17 17"/><circle cx="56" cy="51" r="14" fill="#fff"/><g transform="translate(45.500 40.500) scale(.4375)"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2A11.9 11.9 0 0 1 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3a12 12 0 0 1-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></g></svg><span>會自動接著用 Google 登入</span></li>
+            </ol>
+            <p class="copy-help">找不到的話，複製連結，貼到 Safari 或 Chrome。</p>
+            <input class="hidden" id="webview-link" type="text" readonly aria-label="Habitly 連結" />
+            <button class="secondary-btn" id="webview-copy" type="button">複製連結</button>
+          </section>
           <div class="auth-divider"><span>或</span></div>
         </div>
         <form id="login-form" class="auth-form auth-panel hidden" data-auth-panel="login" novalidate>
@@ -136,11 +149,6 @@
         <div class="auth-footer hidden" id="auth-footer">
           <button class="auth-switch" id="toggle-auth" type="button">還沒有帳號？註冊</button>
           <p class="auth-hint local-only">目前是本機帳號模式，資料只存在這台裝置。Google、Facebook 登入和找回密碼要連上雲端才能使用。</p>
-        </div>
-        <div class="webview-note hidden" id="webview-note" role="note">
-          <p id="webview-note-text"></p>
-          <div class="webview-actions"><a class="secondary-btn hidden" id="webview-open" href="./">用瀏覽器開啟</a><button class="secondary-btn" id="webview-copy" type="button">複製連結</button></div>
-          <input class="hidden" id="webview-link" type="text" readonly aria-label="Habitly 連結" />
         </div>
         <p class="auth-hint auth-legal"><a href="privacy.html" target="_blank" rel="noopener">隱私權政策</a><a href="mailto:support@habitlyclub.com?subject=Habitly%20%E5%9B%9E%E9%A5%8B">聯絡我們</a></p>
       </div>

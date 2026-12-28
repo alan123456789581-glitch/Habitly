@@ -648,13 +648,6 @@ html.modal-locked body{padding-right:var(--scrollbar-gap,0px)}
 .oauth-btn:hover{background:var(--surface-2)}
 .oauth-btn:active:not(:disabled){transform:scale(.97)}
 .oauth-btn svg{width:18px;height:18px;flex:none}
-.webview-note{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--ink);font-size:13px;line-height:1.6}
-.webview-note p{margin:0;color:var(--muted);font-size:12px}
-.webview-actions{display:flex;flex-wrap:wrap;gap:8px}
-.webview-actions>*{flex:1;min-height:44px;display:inline-flex;align-items:center;justify-content:center;text-align:center;text-decoration:none}
-.webview-note{margin-top:20px}
-.webview-note p{color:var(--ink);font-size:13px}
-.webview-note input{width:100%;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-size:12px}
 .auth-divider{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12px;margin:20px 0 2px}
 .auth-divider::before,.auth-divider::after{content:"";flex:1;border-top:1px solid var(--line)}
 .auth-form select{display:block;width:100%;margin-top:7px;border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit;background:var(--surface);color:var(--ink);outline:0}
@@ -1621,3 +1614,36 @@ button.community-note{cursor:pointer}
 .suspended-note p{text-wrap:pretty}
 .suspended-note a{color:inherit;font-weight:600;overflow-wrap:anywhere}
 .account-suspended :is(#open-friend,#share-post,#followers-only-note,#feed-alone,.comment-form,.comment-cheers,.accept-request,.join-habit:not(.joined),[data-social-action],[data-follow-action="follow"],[data-user-action="accept"],[data-user-action="share-profile"],[data-group-action="invite"]){display:none!important}
+
+/* Google 登入：內建瀏覽器裡的小字和步驟 */
+.oauth-hint{margin:8px 0 0;color:var(--muted);font-size:13px;line-height:1.5;text-align:center}
+.browser-steps{margin-top:14px;padding:16px;border-radius:12px;background:var(--surface-2);color:var(--ink)}
+.browser-steps h2{margin:0 0 14px;font-size:16px;line-height:1.4;text-wrap:balance}
+.browser-steps ol{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.browser-steps li{display:grid;grid-template-columns:112px minmax(0,1fr);align-items:center;gap:14px;font-size:14px;font-weight:600;line-height:1.45}
+.browser-steps li>span{min-width:0;overflow-wrap:anywhere}
+.browser-steps li b{display:grid;place-items:center;width:22px;height:22px;margin-bottom:5px;border-radius:50%;background:var(--ink);color:var(--surface);font-size:12px}
+.browser-steps .nb{white-space:nowrap}
+.browser-steps .dots{display:inline-block;width:18px;height:18px;vertical-align:-4px;fill:currentColor}
+.browser-steps li.auto{color:var(--step-muted);font-weight:500}
+.step-art{display:block;width:112px;height:84px;border-radius:10px;background:var(--art-bg)}
+.browser-steps{--art-bg:#e4e4e8;--art-bar:#dcdce1;--art-line:#c9c9d0;--art-accent:var(--accent-strong);--step-muted:#5d6470}
+.dark-theme .browser-steps{--art-bg:#303036;--art-bar:#3a3a41;--art-line:#4a4a52;--art-accent:var(--accent);--step-muted:var(--muted)}
+.a-face{fill:var(--surface)}.a-bar{fill:var(--art-bar)}
+.a-line{fill:none;stroke:var(--art-line);stroke-width:1.5}
+.a-ink{fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}
+.a-hit{fill:var(--accent-soft);stroke:var(--art-accent);stroke-width:2.5}
+.a-on{fill:var(--art-accent)}
+.a-out{fill:none;stroke:var(--art-accent);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.a-track{fill:none;stroke:var(--art-bar);stroke-width:3}
+.a-spin{fill:none;stroke:var(--art-accent);stroke-width:3;stroke-linecap:round}
+.browser-steps .copy-help{margin:16px 0 10px;padding-top:14px;border-top:1px solid var(--line);color:var(--step-muted);font-size:13px;line-height:1.55;text-wrap:pretty}
+.browser-steps .secondary-btn{width:100%;min-height:44px}
+.oauth-btn .spinner{width:18px;height:18px}
+@media(max-width:360px){.browser-steps{padding:14px}.browser-steps li{grid-template-columns:88px minmax(0,1fr);gap:12px}.step-art{width:88px;height:66px}}
+.browser-steps input{width:100%;min-width:0;min-height:44px;margin:0 0 10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;font-size:16px}
+.oauth-btn[aria-busy="true"]{cursor:default}
+.oauth-btn .spinner+svg{display:none}
+/* 到了瀏覽器，接著去 Google：只留標誌、轉圈和一句話 */
+.auth-card[data-going]>:not(.auth-logo):not([data-auth-panel="going"]){display:none}
+.going{text-align:center;margin:0 0 10px;font-size:15px;font-weight:600}

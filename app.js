@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 // ───────────── 剛更新時，網頁和程式可能不是同一版 ─────────────
 // 瀏覽器會把 index.html 留 10 分鐘，剛上新版時可能是舊網頁配新程式（或反過來）。
 // 這個號碼要和 index.html 的三個 ?v= 一樣，改的時候四個一起改
-const APP_VERSION = "2026122901";
+const APP_VERSION = "2026122902";
 const pageVersion = /[?&]v=(\w+)/.exec(document.currentScript?.src || "")?.[1] || "";
 const openedUrl = window.location.href;
 const VERSION_REFRESH_KEY = "habitly-version-refresh";
@@ -370,6 +370,8 @@ function storePendingProfile(handle, to = "") {
 }
 // 換到別的瀏覽器或裝置時，localStorage 帶不過去：把還沒處理的邀請、個人頁放回網址，讓對方那邊接著打開。
 // 只放驗證過的編號和 ID，不會有任何登入資訊。openExternalBrowser=1 是 LINE 的參數，會直接改用手機的瀏覽器開
+// googleWanted：在 IG、LINE 這類 App 裡按過 Google。網址多帶 login=google，換到瀏覽器後自動接著登入
+let googleWanted = false;
 function continueUrl() {
   const query = new URLSearchParams();
   // 網址只能帶一個收件代碼：照打開的順序，只放和第一個同一個收件人的
@@ -388,6 +390,7 @@ function continueUrl() {
     query.set("notifications", "1");
   }
   if (to) query.set("to", to);
+  if (googleWanted) query.set("login", "google");
   query.set("openExternalBrowser", "1");
   return `${appUrl()}?${query}`;
 }
@@ -449,8 +452,10 @@ function capturePushTarget(query, to = "") {
 }
 (function captureInviteFromUrl() {
   const query = new URLSearchParams(window.location.search);
-  if (!["join", "u", "post", "notifications", "openExternalBrowser", "to"].some((key) => query.has(key))) return;
+  if (!["join", "u", "post", "notifications", "openExternalBrowser", "to", "login"].some((key) => query.has(key))) return;
   if (supabaseEnabled) {
+    // 一讀到就從網址拿掉（下面）：上一頁、重新整理或取消，都不會又被送去 Google
+    googleWanted = query.get("login") === "google";
     const to = recipientOf(query.get("to"));
     capturePushTarget(query, to);
     storePendingInvite(query, "", to);
@@ -463,6 +468,7 @@ function capturePushTarget(query, to = "") {
   query.delete("comments");
   query.delete("notifications");
   query.delete("to");
+  query.delete("login");
   query.delete("openExternalBrowser");
   const rest = query.toString();
   history.replaceState(history.state, "", `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`);
@@ -618,6 +624,7 @@ document.body.classList.toggle("authenticated", Boolean(sessionHandle && authAcc
 // 登入卡片有好幾個面板（登入、註冊、忘記密碼、兩步驟驗證…），一次只顯示一個；標題跟著面板換
 const authPanelText = {
   loading: ["請稍候", "Habitly", "正在確認登入狀態…"],
+  going: ["請稍候", "Habitly", ""],
   login: ["建立你的日常", "登入 Habitly", "登入後繼續管理你的習慣與日程。"],
   register: ["記錄習慣，和朋友一起養成", "建立 Habitly 帳號", "做完點一下就打卡，不用下載。要不要發到社群，你自己選。"],
   forgot: ["找回密碼", "忘記密碼了嗎？", "輸入註冊時用的 Email，我們會寄一封重設密碼的信給你。"],
@@ -796,36 +803,103 @@ function providerEnabled(provider) {
 function oauthAvailable() {
   return supabaseEnabled && Object.keys(OAUTH_PROVIDERS).some(providerEnabled);
 }
-// 在 LINE、IG 這類 App 裡，Google 登入一定會被擋：整塊收起來，表單放最上面
+// 在 LINE、IG 這類 App 裡只留 Google：按了會先換到瀏覽器（openBrowserForGoogle）
 function updateOauthBlock() {
   const entry = authState.panel === "login" || authState.panel === "register";
-  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !oauthAvailable() || inAppBrowser());
+  const inApp = inAppBrowser();
+  document.getElementById("oauth-block").classList.toggle("hidden", !entry || !(inApp ? supabaseEnabled && providerEnabled("google") : oauthAvailable()));
+  document.querySelectorAll("[data-oauth-provider]").forEach((button) => button.classList.toggle("hidden", !providerEnabled(button.dataset.oauthProvider) || (inApp && button.dataset.oauthProvider !== "google")));
+  document.getElementById("oauth-hint").classList.toggle("hidden", !inApp || !browserSteps.classList.contains("hidden"));
 }
 function applyProviderAvailability() {
-  document.querySelectorAll("[data-oauth-provider]").forEach((button) => button.classList.toggle("hidden", !providerEnabled(button.dataset.oauthProvider)));
   document.querySelectorAll("[data-provider-row]").forEach((row) => row.classList.toggle("hidden", !providerEnabled(row.dataset.providerRow)));
   updateOauthBlock();
-  updateWebviewNote();
 }
-// 在 LINE、Instagram 這類 App 的內建瀏覽器裡：說明 Google 登入要換瀏覽器，並給做得到的辦法
-function updateWebviewNote() {
-  const kind = inAppBrowserKind();
+// ───────────── 在其他 App 裡用 Google 登入 ─────────────
+// Google 不允許在 App 的內建瀏覽器裡登入，所以先換到手機的瀏覽器，到了那邊再自動接著登入。
+// 換不過去就在按鈕下面顯示步驟
+const browserSteps = document.getElementById("browser-steps");
+const googleButton = document.querySelector('[data-oauth-provider="google"]');
+const HANDOFF_WAIT = 2000;
+const HANDOFF_WAIT_ASKING = 8000;
+let handingOff = false;
+// 從 App 的選單「用瀏覽器開啟」時，用的是目前的網址：把邀請、要不要接著登入放回網址上，換過去才不會弄丟
+function keepLinksInUrl() {
   const entry = authState.panel === "login" || authState.panel === "register";
-  const show = Boolean(kind) && entry && supabaseEnabled && providerEnabled("google");
-  document.getElementById("webview-note").classList.toggle("hidden", !show);
-  if (!show) return;
+  if (inAppBrowser() && entry && supabaseEnabled) history.replaceState(history.state, "", continueUrl());
+}
+// 每種 App 換到瀏覽器的網址（2026-12-28 用 iPhone 實際試過 Instagram、Threads、Facebook）。沒有辦法的回傳空字串
+function browserHandoffUrl(url) {
+  const agent = navigator.userAgent;
+  // LINE 的官方參數：openExternalBrowser=1（continueUrl 已經加了）
+  if (inAppBrowserKind() === "line") return url;
+  if (isAndroidDevice()) {
+    const { protocol, host, pathname, search } = new URL(url);
+    return `intent://${host}${pathname}${search}#Intent;scheme=${protocol.slice(0, -1)};package=com.android.chrome;end`;
+  }
+  if (!isIOSDevice()) return "";
+  // Threads 的代號是 Barcelona
+  if (/Barcelona/i.test(agent)) return `barcelona://extbrowser/?url=${encodeURIComponent(url)}`;
+  if (/Instagram/i.test(agent)) return `instagram://extbrowser/?url=${encodeURIComponent(url)}`;
+  return `x-safari-${url}`;
+}
+function setHandingOff(busy) {
+  handingOff = busy;
+  googleButton.setAttribute("aria-busy", String(busy));
+  googleButton.querySelector(".spinner")?.remove();
+  if (busy) googleButton.insertAdjacentHTML("afterbegin", '<span class="spinner" aria-hidden="true"></span>');
+  googleButton.querySelector("span:not(.spinner)").textContent = busy ? "正在打開瀏覽器…" : "使用 Google 繼續";
+}
+function showBrowserSteps() {
+  const dots = '<svg class="dots" viewBox="0 0 18 18" role="img" aria-label="⋯"><circle cx="3.5" cy="9" r="1.7"/><circle cx="9" cy="9" r="1.7"/><circle cx="14.5" cy="9" r="1.7"/></svg>';
+  // 「⋯」用小圖：英文字型會把它畫在字的底部，看起來像「…」
+  document.getElementById("browser-step-menu").innerHTML = escapeHtml(tr("點畫面角落的「⋯」")).replace(/「?⋯」?/, (mark) => `<span class="nb">${mark.replace("⋯", dots)}</span>`);
+  browserSteps.classList.remove("hidden");
+  updateOauthBlock();
+  browserSteps.focus({ preventScroll: true });
+  browserSteps.scrollIntoView({ block: "nearest" });
+}
+function openBrowserForGoogle() {
+  if (handingOff) return;
+  googleWanted = true;
   const url = continueUrl();
-  document.getElementById("webview-note-text").textContent = kind === "line"
-    ? "Google 登入要換到瀏覽器。"
-    : "想用 Google 登入，點畫面角落的「⋯」，選「用瀏覽器開啟」。";
-  const open = document.getElementById("webview-open");
-  open.classList.toggle("hidden", kind !== "line");
-  open.href = url;
-  // LINE 按了就會換過去；其他 App 網頁沒辦法自己換，只能複製連結
-  document.getElementById("webview-copy").classList.toggle("hidden", kind === "line");
-  document.getElementById("webview-link").value = url;
-  // 從選單「用瀏覽器開啟」時，App 會用目前的網址：把邀請放回網址上，換過去才不會弄丟
   history.replaceState(history.state, "", url);
+  const target = browserHandoffUrl(url);
+  if (!target) {
+    showBrowserSteps();
+    return;
+  }
+  setHandingOff(true);
+  const link = document.createElement("a");
+  link.href = target;
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // 畫面被蓋掉就是換過去了。只是失去焦點的話，可能正在問要不要打開，多等一下
+  let started = Date.now();
+  let left = false;
+  let asking = false;
+  const watch = (event) => {
+    if (document.hidden) left = true;
+    if (event.type === "blur") asking = true;
+    if (event.type === "focus" && asking) {
+      // 剛回答完：再等一下，看有沒有真的換過去
+      asking = false;
+      started = Date.now();
+    }
+  };
+  const events = [[document, "visibilitychange"], [window, "blur"], [window, "focus"]];
+  events.forEach(([target, type]) => target.addEventListener(type, watch));
+  const timer = setInterval(() => {
+    if (document.hidden) left = true;
+    if (left ? document.hidden : Date.now() - started < (asking ? HANDOFF_WAIT_ASKING : HANDOFF_WAIT)) return;
+    clearInterval(timer);
+    events.forEach(([target, type]) => target.removeEventListener(type, watch));
+    setHandingOff(false);
+    // 換過去又回來的，按鈕恢復原樣就好；等的時候已經改用 Email 登入的也不用再顯示
+    if (!left && !document.getElementById("oauth-block").classList.contains("hidden")) showBrowserSteps();
+  }, 250);
 }
 document.getElementById("webview-copy").addEventListener("click", async () => {
   const input = document.getElementById("webview-link");
@@ -839,6 +913,34 @@ document.getElementById("webview-copy").addEventListener("click", async () => {
   input.select();
   showToast("請長按連結手動複製。");
 });
+function signInWithProvider(provider) {
+  const options = { redirectTo: appUrl() };
+  if (provider === "google") options.queryParams = { prompt: "select_account" };
+  return supabaseClient.auth.signInWithOAuth({ provider, options });
+}
+// 從 App 換到瀏覽器後，自動接著到 Google。去過一次就記著：按上一頁回來時停在登入頁，不從介紹重新開始
+const GOOGLE_TRIED_KEY = "habitly-google-tried";
+async function goToGoogle() {
+  googleWanted = false;
+  try {
+    sessionStorage.setItem(GOOGLE_TRIED_KEY, "1");
+  } catch {
+    // 記不住也沒關係，只是回來時會先看到介紹
+  }
+  showAuthPanel("going");
+  const { error } = await signInWithProvider("google").catch((failure) => ({ error: failure }));
+  if (error) {
+    leaveGoing();
+    showToast(authErrorMessage(error, "沒辦法用 Google 登入，請稍後再試。"), "error");
+    return;
+  }
+  // 網路太慢、一直沒過去：回到登入頁，還能再按一次或改用 Email
+  setTimeout(leaveGoing, 10000);
+}
+function leaveGoing() {
+  if (authState.panel === "going") showEntryPanel();
+}
+
 // 公開的 /auth/v1/settings 會列出後台開了哪些登入方式；還沒開的就不顯示按鈕，免得按了跳到錯誤頁
 async function loadAuthProviderSettings() {
   try {
@@ -870,11 +972,12 @@ function showAuthPanel(name, { subtitle, inviteFirst = false } = {}) {
   });
   const entry = name === "login" || name === "register";
   updateOauthBlock();
-  updateWebviewNote();
+  keepLinksInUrl();
   document.getElementById("auth-footer").classList.toggle("hidden", !entry);
   const card = document.querySelector(".auth-card");
   if (entry) card.dataset.entry = name;
   else delete card.dataset.entry;
+  card.toggleAttribute("data-going", name === "going");
   // 這次要特別說明的事（登入過期、這台裝置有本機資料…），有介紹或邀請時也要看得到
   card.toggleAttribute("data-note", Boolean(note));
   // 等確認信時點了邀請連結：先看到邀請，收信的提醒放在下面
@@ -890,7 +993,7 @@ function showAuthPanel(name, { subtitle, inviteFirst = false } = {}) {
   if (changed || name === "onboarding") document.querySelectorAll("[data-age-check]").forEach((input) => { input.checked = false; });
   if (!changed) return;
   document.querySelectorAll(".auth-error").forEach((node) => { node.textContent = ""; });
-  if (name === "loading") return;
+  if (name === "loading" || name === "going") return;
   slideIn(shown, { dy: 8, duration: 240 });
   if (entry && !document.getElementById("oauth-block").classList.contains("hidden")) slideIn(document.getElementById("oauth-block"), { dy: 8, duration: 240 });
   if (canAutoFocus()) shown?.querySelector("input:not([type='hidden']), select")?.focus({ preventScroll: true });
@@ -1080,18 +1183,13 @@ function showHandleHint(form, wrongText = false) {
 document.querySelectorAll("[data-oauth-provider]").forEach((button) => {
   button.addEventListener("click", async () => {
     const provider = button.dataset.oauthProvider;
-    // 內建瀏覽器按 Google 只會看到 Google 的錯誤頁：留在這裡，指給他看怎麼換瀏覽器
+    // 內建瀏覽器按 Google 只會看到 Google 的錯誤頁：先換到手機的瀏覽器
     if (provider === "google" && inAppBrowser()) {
-      const note = document.getElementById("webview-note");
-      note.scrollIntoView({ block: "nearest" });
-      popElement(note, 1.03);
-      showToast("這裡不能用 Google 登入，請先換到瀏覽器，或改用 Email 登入。", "error", { group: "webview" });
+      openBrowserForGoogle();
       return;
     }
     setBusy(button, true);
-    const options = { redirectTo: appUrl() };
-    if (provider === "google") options.queryParams = { prompt: "select_account" };
-    const { error } = await supabaseClient.auth.signInWithOAuth({ provider, options });
+    const { error } = await signInWithProvider(provider);
     // 成功時瀏覽器會直接跳到 Google / Facebook
     if (error) {
       setBusy(button, false);
@@ -1101,6 +1199,7 @@ document.querySelectorAll("[data-oauth-provider]").forEach((button) => {
 });
 // 從第三方登入頁按「上一頁」回來時，瀏覽器可能直接還原舊畫面，按鈕要恢復可以按
 window.addEventListener("pageshow", (event) => {
+  if (event.persisted) leaveGoing();
   if (event.persisted) document.querySelectorAll(".oauth-btn.is-busy, [data-link-provider].is-busy").forEach((button) => setBusy(button, false));
 });
 
@@ -2107,6 +2206,17 @@ function knownDevice() {
 }
 
 // 開機：處理信件或第三方登入帶回來的結果，再決定顯示哪個畫面
+// 註冊或登入頁，有邀請或個人頁連結時上面說明是誰
+function showEntryPanel({ firstVisit = false } = {}) {
+  const invite = withoutRecipient(readPendingInvite());
+  const profileTarget = invite ? null : withoutRecipient(readPendingProfile());
+  showAuthPanel(invite || profileTarget || firstVisit ? "register" : "login");
+  showEntryBanner(invite, profileTarget);
+}
+function showEntryBanner(invite, profileTarget) {
+  if (invite) renderInviteBanner(invite);
+  else if (profileTarget) renderProfileBanner(profileTarget.handle);
+}
 async function bootSupabaseAuth() {
   showAuthPanel("loading");
   const providerSettingsReady = loadAuthProviderSettings();
@@ -2141,16 +2251,24 @@ async function bootSupabaseAuth() {
     // 從通知來的不顯示是誰邀請的：現在要登入的不一定是收件人
     const invite = withoutRecipient(readPendingInvite());
     const profileTarget = invite ? null : withoutRecipient(readPendingProfile());
-    const firstVisit = !(redirectProblem || error || knownDevice());
+    const triedGoogle = Boolean(sessionStorage.getItem(GOOGLE_TRIED_KEY));
+    sessionStorage.removeItem(GOOGLE_TRIED_KEY);
+    // 從其他 App 按了 Google 換過來的：接著登入。還在內建瀏覽器裡就是沒換成，留在這裡顯示步驟
+    if (googleWanted && !inAppBrowser() && !redirectProblem && !error && providerEnabled("google")) {
+      goToGoogle();
+      return;
+    }
+    const firstVisit = !(redirectProblem || error || triedGoogle || googleWanted || knownDevice());
     // 還沒點確認信就回來（或信件連結過期了）：接著顯示去收信。取消 Google 登入這類的照常回登入畫面
     const staleLink = Boolean(linkProblem) || authRedirect.errorCode === "otp_expired";
     const signupSent = ended || error || (redirectProblem && !staleLink) ? null : readSignupSent();
     if (!ended && !invite && !profileTarget && firstVisit) openAuthIntro();
-    if (ended) showSessionEnded(ended, { toast: !redirectProblem });
-    else if (signupSent) resumeSignupSent(signupSent, { inviteFirst: Boolean(invite) });
-    else showAuthPanel(invite || profileTarget || firstVisit ? "register" : "login");
-    if (invite) renderInviteBanner(invite);
-    else if (profileTarget) renderProfileBanner(profileTarget.handle);
+    if (ended || signupSent) {
+      if (ended) showSessionEnded(ended, { toast: !redirectProblem });
+      else resumeSignupSent(signupSent, { inviteFirst: Boolean(invite) });
+      showEntryBanner(invite, profileTarget);
+    } else showEntryPanel({ firstVisit });
+    if (googleWanted && inAppBrowser() && !document.getElementById("oauth-block").classList.contains("hidden")) showBrowserSteps();
     if (error && !ended) showToast(authErrorMessage(error, "無法取得登入狀態，請重新登入。"), "error");
     return;
   }
@@ -7376,7 +7494,7 @@ async function renderInviteBanner(invite) {
     // 連結失效就不用再提；只是暫時連不上的話先留著，登入後再試
     if (!error) {
       localStorage.removeItem(PENDING_INVITE_KEY);
-      updateWebviewNote();
+      keepLinksInUrl();
     }
     return;
   }
@@ -7397,7 +7515,7 @@ async function resumePendingLinks(user) {
   document.querySelector(".auth-card").classList.remove("has-invite");
   endAuthIntro();
   inviteBanner.classList.add("hidden");
-  // 內建瀏覽器裡把邀請放在網址上（updateWebviewNote），登入後就不需要了
+  // 內建瀏覽器裡把邀請放在網址上（keepLinksInUrl），登入後就不需要了
   if (inAppBrowser()) history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
   // 從通知來的先比對收件人，再接手邀請
   await admitPendingInvite();
